@@ -755,14 +755,19 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 }
 
 func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
+	a.startBotWorkerTurnWithAttachments(b, workerID, userText, nil)
+}
+
+func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText string, atts []Attachment) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil || b == nil {
 		return
 	}
 	user, _ := mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner · Step in",
-		Text:   userText,
+		Kind:        "user",
+		Sender:      "Owner · Step in",
+		Text:        userText,
+		Attachments: botAttachmentPaths(atts),
 	})
 	a.markOutgoingBubble(user.ID)
 	if a.Runner == nil {
@@ -803,11 +808,14 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 	if model == "" && a.DefaultModels != nil {
 		model = a.DefaultModels[Provider(prov)]
 	}
+	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
-		Prompt:       userText,
+		Prompt:       promptWithFiles,
 		SessionID:    wk.SessionID,
+		Images:       imgPaths,
+		Files:        filePaths,
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
@@ -851,32 +859,42 @@ func (a *App) startBotWorkerTurn(b *bots.Bot, workerID, userText string) {
 }
 
 func (a *App) startBotGroupTurn(groupID, userText string) {
+	a.startBotGroupTurnWithAttachments(groupID, userText, nil)
+}
+
+func (a *App) startBotGroupTurnWithAttachments(groupID, userText string, atts []Attachment) {
 	mgr := a.ensureBotsManager()
 	if mgr == nil {
 		return
 	}
+	attPaths := botAttachmentPaths(atts)
 	if a.Runner == nil {
-		_, _ = mgr.RouteGroupMessage(groupID, "Owner", userText)
+		_, _ = mgr.RouteGroupMessageWithAttachments(groupID, "Owner", userText, attPaths)
 		a.markBots()
 		return
 	}
 
 	user, _ := mgr.AppendGroupMessage(groupID, bots.BotMessage{
-		Kind:   "user",
-		Sender: "Owner",
-		Text:   userText,
+		Kind:        "user",
+		Sender:      "Owner",
+		Text:        userText,
+		Attachments: attPaths,
 	})
 	a.markOutgoingBubble(user.ID)
 	// Only mentions in the reply should address group members.
 	_, reply := splitQuote(userText)
 	responders := mgr.ResolveGroupResponders(groupID, reply)
 	for _, b := range responders {
-		a.startBotGroupReply(mgr, groupID, b, userText, "")
+		a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, "", atts)
 	}
 	a.markBots()
 }
 
 func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string) {
+	a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, sessionID, nil)
+}
+
+func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string, atts []Attachment) {
 	msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
 		Kind:      "assistant",
 		BotID:     b.ID,
@@ -891,11 +909,14 @@ func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot,
 	if model == "" && a.DefaultModels != nil {
 		model = a.DefaultModels[Provider(prov)]
 	}
+	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
 	req := agent.RunRequest{
 		Provider:     prov,
 		WorktreePath: workDir,
-		Prompt:       buildBotTurnPrompt(b, a.lang(), userText, sessionID == ""),
+		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == ""),
 		SessionID:    sessionID,
+		Images:       imgPaths,
+		Files:        filePaths,
 		Model:        model,
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),

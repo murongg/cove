@@ -3,7 +3,7 @@ package coveui
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -521,7 +522,29 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 			})
 		})
 
-		components.ComposerSurface(p).Children(func() {
+		dragOverSig := ui.NewSignal(false)
+		c := ui.Current()
+		surface := components.ComposerSurface(p).
+			Style(s.Dynamic(func() s.Attr {
+				if dragOverSig.Get() {
+					return s.Of(s.BorderWidth(1.5), s.BorderColor(p.PrimaryBg))
+				}
+				return s.Attr{}
+			}))
+		if id != "" {
+			surface.
+				OnFileDrop(func(dropped []string) {
+					dragOverSig.Set(false)
+					if len(dropped) > 0 && r.writable() {
+						r.addAttachmentPaths(id, dropped)
+					}
+				}).
+				OnFileDragOver(func(over bool) {
+					dragOverSig.Set(over && r.writable())
+				})
+		}
+		surface.Children(func() {
+			a.renderComposerDropBanner(p, dragOverSig)
 			var area *ui.TextAreaElement
 			area = ui.TextAreaBase(draft).Placeholder(func() string {
 				if id != "" {
@@ -537,7 +560,9 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 				default:
 					return a.t("blank.placeholderQuick")
 				}
-			}).Lines(2, 5).OnTextKey(func(k ui.TextKey) bool {
+			}).Lines(2, 5).OnPaste(func(text string) bool {
+				return r.handleComposerPaste(c, id, text)
+			}).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyTab && k.Mods == 0 && id != "" {
 					txt := draft.Peek()
 					if strings.HasPrefix(txt, "/") && !strings.Contains(txt, " ") {
@@ -606,6 +631,100 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 	})
 }
 
+func (r *remoteWorkspace) commitPreparedAttachments(id string, prepared []Attachment) int {
+	if id == "" || len(prepared) == 0 {
+		return 0
+	}
+	added := 0
+	for _, att := range prepared {
+		// Remote multipart upload transmits file bytes, so skip local directories.
+		if att.IsDir || att.Path == "" {
+			continue
+		}
+		if slices.ContainsFunc(r.attachments[id], func(existing Attachment) bool { return existing.Path == att.Path }) {
+			continue
+		}
+		if att.ID == "" {
+			att.ID = r.app.nextID("ratt")
+		}
+		r.attachments[id] = append(r.attachments[id], att)
+		added++
+	}
+	return added
+}
+
+func (r *remoteWorkspace) addAttachmentPaths(id string, paths []string) {
+	if id == "" || len(paths) == 0 {
+		return
+	}
+	a := r.app
+	if a.Win != nil {
+		copied := slices.Clone(paths)
+		go func() {
+			prepared := prepareAttachmentsFromPaths(copied)
+			if len(prepared) == 0 {
+				return
+			}
+			a.postOnUI(func() {
+				if r.commitPreparedAttachments(id, prepared) > 0 {
+					bumpSig(r.content)
+				}
+			})
+		}()
+		return
+	}
+	if r.commitPreparedAttachments(id, prepareAttachmentsFromPaths(paths)) > 0 {
+		bumpSig(r.content)
+	}
+}
+
+func (r *remoteWorkspace) handleComposerPaste(c *ui.Context, id, text string) bool {
+	if c == nil || id == "" || !r.writable() {
+		return false
+	}
+	a := r.app
+	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
+	if files, err := data.Files(); err == nil && len(files) > 0 {
+		if a.Win != nil {
+			r.addAttachmentPaths(id, files)
+			return true
+		}
+		if r.commitPreparedAttachments(id, prepareAttachmentsFromPaths(files)) > 0 {
+			bumpSig(r.content)
+			return true
+		}
+	}
+	if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || isLikelyImageURL(trimmed) {
+			if a.Win != nil {
+				dir := a.attachmentsCacheDir()
+				attID := a.nextID("rimg")
+				payload := slices.Clone(pngBytes)
+				go func() {
+					att, ok := preparePastedPNG(dir, attID, payload)
+					if !ok {
+						return
+					}
+					a.postOnUI(func() {
+						if r.commitPreparedAttachments(id, []Attachment{att}) > 0 {
+							bumpSig(r.content)
+						}
+					})
+				}()
+				return true
+			}
+			if att, ok := preparePastedPNG(a.attachmentsCacheDir(), a.nextID("rimg"), pngBytes); ok {
+				if r.commitPreparedAttachments(id, []Attachment{att}) > 0 {
+					bumpSig(r.content)
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, tab *ChatTab, id string, compact func() bool, modelMenuOpen, modeMenuOpen *ui.Signal[bool]) {
 	a := r.app
 	ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0), s.Grow(1), s.Height(30)).Children(func() {
@@ -620,14 +739,14 @@ func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, 
 					if err != nil || len(paths) == 0 {
 						return
 					}
+					prepared := prepareAttachmentsFromPaths(paths)
+					if len(prepared) == 0 {
+						return
+					}
 					a.postOnUI(func() {
-						for _, fp := range paths {
-							r.attachments[id] = append(r.attachments[id], Attachment{
-								Name: filepath.Base(fp),
-								Path: fp,
-							})
+						if r.commitPreparedAttachments(id, prepared) > 0 {
+							bumpSig(r.content)
 						}
-						bumpSig(r.content)
 					})
 				}()
 			})

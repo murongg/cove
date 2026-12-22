@@ -1949,21 +1949,17 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					func(from, to int) { a.moveBotQueuedMessage(runKey, from, to) },
 				)
 			})
-			surface := components.ComposerSurface(pal)
+			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderComposerDropBanner(pal, dragOverSig)
 					ui.Dynamic(func() {
 						a.sig.botsRev.Get()
 						if st.edit != nil && st.edit.queueKey == "" {
 							a.renderMessageEditBanner(pal, scrollKey, a.t("chat.editing"), func() { st.cancelEdit(); a.markBots() })
 						}
-						if len(st.composerAttachments) > 0 {
-							a.renderAttachmentStrip(pal, "bots-comp-att-"+botID, st.composerAttachments, true, func(attID string) {
-								st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
-								a.markBots()
-							})
-						}
 					})
+					a.renderBotComposerAttachmentStrip(pal, "bots-comp-att-"+botID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
@@ -3154,6 +3150,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 		})
 	})
 
+	c := ui.Current()
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
 			ui.Dynamic(func() {
@@ -3165,14 +3162,17 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 					wkRunKey,
 					a.isBotRunActive(wkRunKey),
 					func(idx int) { a.steerBotWorkerQueuedMessage(botID, workerID, idx) },
-					func(idx int) { a.editBotQueuedMessage(wkRunKey, idx, false) },
+					func(idx int) { a.editBotQueuedMessage(wkRunKey, idx, true) },
 					func(idx int) { a.removeBotQueuedMessage(wkRunKey, idx) },
 					func() { a.clearBotQueue(wkRunKey) },
 					func(from, to int) { a.moveBotQueuedMessage(wkRunKey, from, to) },
 				)
 			})
-			components.ComposerSurface(pal).Children(func() {
+			surface, dragOverSig := a.newBotComposerSurface(pal)
+			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderComposerDropBanner(pal, dragOverSig)
+					a.renderBotComposerAttachmentStrip(pal, "bots-wk-att-"+workerID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
@@ -3186,6 +3186,9 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							return a.tf("bots.workerPlaceholder", map[string]any{"id": workerID})
 						}).
 						Lines(2, 5).
+						OnPaste(func(text string) bool {
+							return a.handleBotComposerPaste(c, text)
+						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
 								return false
@@ -3215,6 +3218,12 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, false).
+									Key("bots-wk-attach").
+									Tooltip(a.t("chat.attachFiles")).
+									OnClick(func() {
+										a.openBotAttachmentPicker()
+									})
 								ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
 								ui.Text(curWk.RepoName+"/"+curWk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 								ui.Text("· "+a.botPermissionLabel(curBot.PermissionMode)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
@@ -3222,7 +3231,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							ui.Dynamic(func() {
 								a.sig.botsRev.Get()
 								_ = a.sig.locale.Get()
-								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != ""
+								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
 								wkRunKey := a.botRunKey(botViewWorker, workerID)
 								a.renderBotComposerCTA(
 									pal,
@@ -3391,6 +3400,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 	})
 
 	// Pinned Group Composer + floating above-composer @mention autocomplete popup
+	c := ui.Current()
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
 			ui.Dynamic(func() {
@@ -3403,7 +3413,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					grpQueueKey,
 					a.isBotGroupActive(curGrp),
 					func(idx int) { a.steerBotGroupQueuedMessage(groupID, idx) },
-					func(idx int) { a.editBotQueuedMessage(grpQueueKey, idx, false) },
+					func(idx int) { a.editBotQueuedMessage(grpQueueKey, idx, true) },
 					func(idx int) { a.removeBotQueuedMessage(grpQueueKey, idx) },
 					func() { a.clearBotQueue(grpQueueKey) },
 					func(from, to int) { a.moveBotQueuedMessage(grpQueueKey, from, to) },
@@ -3419,8 +3429,11 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 				a.renderBotGroupMentionMenu(pal, st, curGrp, mems)
 			})
 
-			components.ComposerSurface(pal).Children(func() {
+			surface, dragOverSig := a.newBotComposerSurface(pal)
+			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderComposerDropBanner(pal, dragOverSig)
+					a.renderBotComposerAttachmentStrip(pal, "bots-grp-att-"+groupID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
 					area := ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
@@ -3439,6 +3452,9 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							return a.tf("bots.groupPlaceholder", map[string]any{"name": name})
 						}).
 						Lines(2, 5).
+						OnPaste(func(text string) bool {
+							return a.handleBotComposerPaste(c, text)
+						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							_, mems := lookupGroup()
 							if a.handleBotMentionKey(st, mems, k) {
@@ -3486,6 +3502,12 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 										st.mentionSel.Set(0)
 										a.markBots()
 									})
+								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, false).
+									Key("bots-grp-attach").
+									Tooltip(a.t("chat.attachFiles")).
+									OnClick(func() {
+										a.openBotAttachmentPicker()
+									})
 								if isAll {
 									components.RemovableChip(pal, "grp-chip-all", "@"+a.t("bots.mentionAll"), icons.closeX).OnClick(func() {
 										a.removeBotMentionToken(st, "all")
@@ -3517,7 +3539,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						ui.Dynamic(func() {
 							a.sig.botsRev.Get()
 							_ = a.sig.locale.Get()
-							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != ""
+							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
 							curGrp, _ := lookupGroup()
 							if curGrp == nil {
 								return
@@ -3970,6 +3992,40 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	return wk, nil
 }
 
+func (a *App) newBotComposerSurface(pal components.Palette) (ui.Element, *ui.Signal[bool]) {
+	dragOverSig := ui.NewSignal(false)
+	surface := components.ComposerSurface(pal).
+		Style(s.Dynamic(func() s.Attr {
+			if dragOverSig.Get() {
+				return s.Of(s.BorderWidth(1.5), s.BorderColor(pal.PrimaryBg))
+			}
+			return s.Attr{}
+		})).
+		OnFileDrop(func(dropped []string) {
+			dragOverSig.Set(false)
+			if len(dropped) > 0 {
+				a.addBotAttachmentPaths(dropped)
+			}
+		}).
+		OnFileDragOver(func(over bool) {
+			dragOverSig.Set(over)
+		})
+	return surface, dragOverSig
+}
+
+func (a *App) renderBotComposerAttachmentStrip(pal components.Palette, keyPrefix string) {
+	st := a.ensureBotsState()
+	ui.Dynamic(func() {
+		a.sig.botsRev.Get()
+		if len(st.composerAttachments) > 0 {
+			a.renderAttachmentStrip(pal, keyPrefix, st.composerAttachments, true, func(attID string) {
+				st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
+				a.markBots()
+			})
+		}
+	})
+}
+
 func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 	st := a.ensureBotsState()
 	mgr := a.ensureBotsManager()
@@ -3977,7 +4033,8 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
@@ -3988,11 +4045,14 @@ func (a *App) sendBotWorkerPrompt(botID, workerID string) {
 	}
 	wkRunKey := a.botRunKey(botViewWorker, workerID)
 	if a.isBotRunActive(wkRunKey) {
-		a.enqueueBotMessage(wkRunKey, QueuedMessage{Text: txt})
+		a.enqueueBotMessage(wkRunKey, QueuedMessage{
+			Text:        txt,
+			Attachments: atts,
+		})
 		return
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, txt)
+	a.startBotWorkerTurnWithAttachments(b, workerID, txt, atts)
 }
 
 func (a *App) sendBotGroupPrompt(groupID string) {
@@ -4002,17 +4062,21 @@ func (a *App) sendBotGroupPrompt(groupID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
 	st.clearComposerDraft("grp:" + groupID)
 	if g := mgr.GroupByID(groupID); a.isBotGroupActive(g) {
-		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{Text: txt})
+		a.enqueueBotMessage(a.botRunKey(botViewGroup, groupID), QueuedMessage{
+			Text:        txt,
+			Attachments: atts,
+		})
 		return
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, txt)
+	a.startBotGroupTurnWithAttachments(groupID, txt, atts)
 }
 
 func (a *App) createQuickBotGroup() {

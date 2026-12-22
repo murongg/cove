@@ -3617,8 +3617,14 @@ func (m *Manager) CreateGroup(name string, memberBotIDs []string, replyMode stri
 // based on @mentions or coordinator replyMode, appends user + responder messages,
 // and persists the group.
 func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string, error) {
+	return m.RouteGroupMessageWithAttachments(groupID, senderName, text, nil)
+}
+
+// RouteGroupMessageWithAttachments behaves like RouteGroupMessage while also
+// persisting optional local attachment paths on the user message.
+func (m *Manager) RouteGroupMessageWithAttachments(groupID, senderName, text string, attachments []string) ([]string, error) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(attachments) == 0 {
 		return nil, errors.New("empty group message")
 	}
 	if err := m.beginEdit(); err != nil {
@@ -3637,12 +3643,17 @@ func (m *Manager) RouteGroupMessage(groupID, senderName, text string) ([]string,
 	}
 	g := &m.groups[idx]
 	now := time.Now().UTC()
+	var attCopy []string
+	if len(attachments) > 0 {
+		attCopy = append([]string(nil), attachments...)
+	}
 	g.Messages = append(g.Messages, BotMessage{
-		ID:        "gu-" + newID(),
-		Kind:      "user",
-		Sender:    senderName,
-		Text:      text,
-		CreatedAt: now,
+		ID:          "gu-" + newID(),
+		Kind:        "user",
+		Sender:      senderName,
+		Text:        text,
+		Attachments: attCopy,
+		CreatedAt:   now,
 	})
 
 	var members []*Bot

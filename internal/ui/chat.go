@@ -1535,8 +1535,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				OnFileDrop(func(dropped []string) {
 					dragOverSig.Set(false)
 					if len(dropped) > 0 {
-						a.addAttachmentPathsToTab(tab, dropped)
-						a.markChat()
+						a.addAttachmentPathsToTabAsync(tab, dropped)
 					}
 				}).
 				OnFileDragOver(func(over bool) {
@@ -1544,15 +1543,7 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 				})
 
 			surface.Children(func() {
-				ui.Show(dragOverSig, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-						ui.Text(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("chat.dropToAttach")
-						}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-					})
-				})
+				a.renderComposerDropBanner(pal, dragOverSig)
 
 				ui.Dynamic(func() {
 					_ = a.sig.chatRev.Get()
@@ -4417,8 +4408,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					OnFileDrop(func(dropped []string) {
 						dragOverSig.Set(false)
 						if len(dropped) > 0 {
-							a.addAttachmentPathsToTab(tab, dropped)
-							a.markChat()
+							a.addAttachmentPathsToTabAsync(tab, dropped)
 						}
 					}).
 					OnFileDragOver(func(over bool) {
@@ -4432,15 +4422,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 					return agent.IsGoalCommand(agent.Provider(t.Provider), composerSig.Get()) && surfaceSize.Get().Width < 560
 				}
 				surface.Children(func() {
-					ui.Show(dragOverSig, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Padding(4, 6), style.Radius(8), style.Background(pal.SurfaceMuted), style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Icon(icons.paperclip).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-							ui.Text(func() string {
-								_ = a.sig.locale.Get()
-								return a.t("chat.dropToAttach")
-							}).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
-						})
-					})
+					a.renderComposerDropBanner(pal, dragOverSig)
 
 					ui.Dynamic(func() {
 						_ = a.sig.chatRev.Get()

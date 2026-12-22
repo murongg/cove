@@ -857,19 +857,20 @@ func (r *remoteWorkspace) sendWithForce(id string, force bool) {
 			PermissionMode: string(th.PermissionMode),
 		}
 		if len(atts) > 0 {
-			var parts []struct {
-				Name string
-				Data []byte
-			}
-			for _, a := range atts {
-				if data, err := readAttachmentBytes(a.Path); err == nil {
-					parts = append(parts, struct {
-						Name string
-						Data []byte
-					}{Name: a.Name, Data: data})
-				}
-			}
+			pending := cloneAttachments(atts)
 			r.writeWithConflictRetry(func(ctx context.Context) error {
+				var parts []struct {
+					Name string
+					Data []byte
+				}
+				for _, att := range pending {
+					if data, err := readAttachmentBytes(att.Path); err == nil {
+						parts = append(parts, struct {
+							Name string
+							Data []byte
+						}{Name: att.Name, Data: data})
+					}
+				}
 				return h.SendAttachments(ctx, id, in, parts, force)
 			}, clearDraft, func() { r.sendWithForce(id, true) })
 			return

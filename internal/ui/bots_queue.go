@@ -257,7 +257,8 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
@@ -272,7 +273,7 @@ func (a *App) steerBotWorkerPrompt(botID, workerID string) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, txt)
+	a.startBotWorkerTurnWithAttachments(b, workerID, txt, atts)
 }
 
 func (a *App) steerBotWorkerQueuedMessage(botID, workerID string, idx int) {
@@ -297,7 +298,7 @@ func (a *App) steerBotWorkerQueuedMessage(botID, workerID string, idx int) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, qm.Text)
+	a.startBotWorkerTurnWithAttachments(b, workerID, qm.Text, qm.Attachments)
 }
 
 func (a *App) drainBotWorkerQueue(botID, workerID string) {
@@ -329,7 +330,7 @@ func (a *App) drainBotWorkerQueue(botID, workerID string) {
 		return
 	}
 	a.requestBotScrollBottom("wk:" + botID + ":" + workerID)
-	a.startBotWorkerTurn(b, workerID, next.Text)
+	a.startBotWorkerTurnWithAttachments(b, workerID, next.Text, next.Attachments)
 }
 
 func (a *App) steerBotGroupPrompt(groupID string) {
@@ -339,7 +340,8 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 		return
 	}
 	txt := strings.TrimSpace(st.composerDraft.Peek())
-	if txt == "" {
+	atts := cloneAttachments(st.composerAttachments)
+	if txt == "" && len(atts) == 0 {
 		return
 	}
 	txt = st.quote.take(txt)
@@ -352,7 +354,7 @@ func (a *App) steerBotGroupPrompt(groupID string) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, txt)
+	a.startBotGroupTurnWithAttachments(groupID, txt, atts)
 }
 
 func (a *App) steerBotGroupQueuedMessage(groupID string, idx int) {
@@ -376,7 +378,7 @@ func (a *App) steerBotGroupQueuedMessage(groupID string, idx int) {
 		a.showToast(a.t("toast.steeredMessage"))
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, qm.Text)
+	a.startBotGroupTurnWithAttachments(groupID, qm.Text, qm.Attachments)
 }
 
 func (a *App) drainBotGroupQueue(groupID string) {
@@ -398,7 +400,7 @@ func (a *App) drainBotGroupQueue(groupID string) {
 		return
 	}
 	a.requestBotScrollBottom("grp:" + groupID)
-	a.startBotGroupTurn(groupID, next.Text)
+	a.startBotGroupTurnWithAttachments(groupID, next.Text, next.Attachments)
 }
 
 func (a *App) renderBotComposerCTA(

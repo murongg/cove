@@ -5007,3 +5007,221 @@ func TestAddConnectorModalInputsKeepFocusWhileTyping(t *testing.T) {
 		})
 	}
 }
+
+func TestBotComposersDropFilesFoldersAndSend(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	a.InitBotsManager(mgr)
+	fake := &fakeBotRunner{reply: "Reviewed attachments.", sessionID: "sess_drop_01"}
+	a.Runner = fake
+
+	botA, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:      "Bot Drop",
+		Provider:  "claude",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := botA.Chats[0].ID
+	wk, err := mgr.RegisterWorker(botA.ID, bots.BotWorker{
+		ChatID:   chatID,
+		RepoName: "demo-repo",
+		Branch:   "bot/drop-test",
+		Title:    "Drop worker",
+		Status:   "waiting",
+	})
+	if err != nil {
+		t.Fatalf("RegisterWorker: %v", err)
+	}
+	grp, err := mgr.CreateGroup("Drop Squad", []string{botA.ID}, "mention")
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	folder := filepath.Join(tmpDir, "ref images.png")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noteFile := filepath.Join(folder, "notes.txt")
+	if err := os.WriteFile(noteFile, []byte("Synthetic bot notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imgFile := filepath.Join(tmpDir, "preview.png")
+	if err := os.WriteFile(imgFile, makeSyntheticPNG(t, 32, 32), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bot 1-on-1 Chat: drop image, file, and duplicate folder, remove folder, then send.
+	a.openBotChat(botA.ID, chatID)
+	tt.Frame()
+	chatPlaceholder := a.tf("bots.composerPlaceholder", map[string]any{"name": botA.Name})
+	bounds, ok := tt.Find(chatPlaceholder)
+	if !ok {
+		t.Fatalf("bot chat composer %q not found", chatPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, imgFile, noteFile, folder, folder) {
+		t.Fatalf("bot chat composer did not accept dropped files")
+	}
+	tt.Frame()
+	st := a.ensureBotsState()
+	if len(st.composerAttachments) != 3 {
+		t.Fatalf("expected 3 deduplicated attachments in bot chat, got %+v", st.composerAttachments)
+	}
+	if !st.composerAttachments[0].IsImage || st.composerAttachments[0].Thumb == nil {
+		t.Fatalf("expected decoded image thumbnail for dropped PNG, got %+v", st.composerAttachments[0])
+	}
+	if st.composerAttachments[2].IsImage || !st.composerAttachments[2].IsDir {
+		t.Fatalf("expected dropped folder to be IsDir=true, IsImage=false, got %+v", st.composerAttachments[2])
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tt.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "bot-composer-drop-light.png"), tt.Image())
+		a.ThemeMode = 2
+		a.Sync()
+		tt.Frame()
+		tt.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "bot-composer-drop-dark.png"), tt.Image())
+		a.ThemeMode = 1
+		a.Sync()
+		tt.Frame()
+		tt.Advance(260 * time.Millisecond)
+	}
+	if err := tt.Click("Remove " + filepath.Base(folder)); err != nil {
+		t.Fatalf("remove folder chip in bot chat: %v", err)
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 2 {
+		t.Fatalf("expected 2 attachments after removing folder, got %+v", st.composerAttachments)
+	}
+	st.composerDraft.Set("Check dropped chat files")
+	a.sendBotChatPrompt(botA.ID, chatID)
+	frameUntil(t, tt, "bot chat turn completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewChat, botA.ID+":"+chatID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected bot chat composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Images) != 1 || fake.seenReq.Images[0] != imgFile || len(fake.seenReq.Files) != 1 || fake.seenReq.Files[0] != noteFile {
+		t.Fatalf("unexpected bot chat runner attachments: images=%v files=%v", fake.seenReq.Images, fake.seenReq.Files)
+	}
+	if !strings.Contains(fake.seenReq.Prompt, "[Attached image: "+imgFile+"]") || !strings.Contains(fake.seenReq.Prompt, "[Attached file: "+noteFile+"]") {
+		t.Fatalf("expected attachment lines in bot chat prompt, got %q", fake.seenReq.Prompt)
+	}
+
+	// 2. Bot Worker: drop file + folder, send attachment-only message.
+	a.openBotWorker(botA.ID, wk.ID)
+	tt.Frame()
+	wkPlaceholder := a.tf("bots.workerPlaceholder", map[string]any{"id": wk.ID})
+	bounds, ok = tt.Find(wkPlaceholder)
+	if !ok {
+		t.Fatalf("bot worker composer %q not found", wkPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, noteFile, folder) {
+		t.Fatalf("bot worker composer did not accept dropped files")
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 2 {
+		t.Fatalf("expected 2 attachments in bot worker composer, got %+v", st.composerAttachments)
+	}
+	fake.seenReq = agent.RunRequest{}
+	a.sendBotWorkerPrompt(botA.ID, wk.ID)
+	frameUntil(t, tt, "bot worker turn completion", func() bool {
+		return !a.isBotRunActive(a.botRunKey(botViewWorker, wk.ID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected worker composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Files) != 1 || fake.seenReq.Files[0] != noteFile || !strings.Contains(fake.seenReq.Prompt, "[Attached folder: "+folder+"]") {
+		t.Fatalf("unexpected worker runner attachments: prompt=%q files=%v", fake.seenReq.Prompt, fake.seenReq.Files)
+	}
+
+	// 3. Bot Group: drop image, send to group, verify persisted message and runner request.
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	grpPlaceholder := a.tf("bots.groupPlaceholder", map[string]any{"name": grp.Name})
+	bounds, ok = tt.Find(grpPlaceholder)
+	if !ok {
+		t.Fatalf("bot group composer %q not found", grpPlaceholder)
+	}
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, imgFile) {
+		t.Fatalf("bot group composer did not accept dropped files")
+	}
+	tt.Frame()
+	if len(st.composerAttachments) != 1 || st.composerAttachments[0].Path != imgFile {
+		t.Fatalf("expected 1 image attachment in bot group composer, got %+v", st.composerAttachments)
+	}
+	fake.seenReq = agent.RunRequest{}
+	st.composerDraft.Set("@" + botA.Name + " inspect screenshot")
+	a.sendBotGroupPrompt(grp.ID)
+	frameUntil(t, tt, "bot group turn completion", func() bool {
+		return !a.isBotGroupActive(mgr.GroupByID(grp.ID))
+	})
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected group composer attachments cleared after send, got %+v", st.composerAttachments)
+	}
+	if len(fake.seenReq.Images) != 1 || fake.seenReq.Images[0] != imgFile || !strings.Contains(fake.seenReq.Prompt, "[Attached image: "+imgFile+"]") {
+		t.Fatalf("unexpected group runner attachments: prompt=%q images=%v", fake.seenReq.Prompt, fake.seenReq.Images)
+	}
+	updatedGrp := mgr.GroupByID(grp.ID)
+	foundUserAtt := false
+	for _, m := range updatedGrp.Messages {
+		if m.Kind == "user" && len(m.Attachments) == 1 && m.Attachments[0] == imgFile {
+			foundUserAtt = true
+			break
+		}
+	}
+	if !foundUserAtt {
+		t.Fatalf("expected persisted group user message with attachment %q, got %+v", imgFile, updatedGrp.Messages)
+	}
+
+	// 4. Draft-scoped commit never leaks into another bot conversation if the user switches views mid-decode.
+	botB, err := mgr.CreateBot(bots.CreateBotInput{
+		Name:      "Bot Other",
+		Provider:  "claude",
+		OwnerName: "Owner",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot B: %v", err)
+	}
+	a.openBotChat(botA.ID, chatID)
+	draftA := st.botDraft
+	a.openBotChat(botB.ID, botB.Chats[0].ID)
+	if added := a.commitPreparedBotAttachments(draftA, prepareAttachmentsFromPaths([]string{noteFile})); added != 1 {
+		t.Fatalf("expected 1 attachment committed for background bot A draft, got %d", added)
+	}
+	if len(st.composerAttachments) != 0 {
+		t.Fatalf("expected active bot B attachments to stay empty, got %+v", st.composerAttachments)
+	}
+	a.openBotChat(botA.ID, chatID)
+	if len(st.composerAttachments) != 1 || st.composerAttachments[0].Path != noteFile {
+		t.Fatalf("expected background attachment restored on bot A, got %+v", st.composerAttachments)
+	}
+	st.clearComposerDraft("chat:" + botA.ID + ":" + chatID)
+
+	// 5. Demo/headless mode (Runner == nil) supports attachment-only group sends.
+	a.Runner = nil
+	a.openBotGroup(grp.ID)
+	tt.Frame()
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, noteFile) {
+		t.Fatalf("bot group composer did not accept dropped file in headless mode")
+	}
+	a.sendBotGroupPrompt(grp.ID)
+	updatedGrp = mgr.GroupByID(grp.ID)
+	foundNoteAtt := false
+	for _, m := range updatedGrp.Messages {
+		if m.Kind == "user" && len(m.Attachments) == 1 && m.Attachments[0] == noteFile {
+			foundNoteAtt = true
+			break
+		}
+	}
+	if !foundNoteAtt {
+		t.Fatalf("expected attachment-only group message persisted in demo mode, got %+v", updatedGrp.Messages)
+	}
+}

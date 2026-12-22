@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"cove/internal/agent"
 	"cove/internal/core"
 	"cove/internal/remote"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -325,6 +327,7 @@ func TestRemoteActionsAndRevocation(t *testing.T) {
 	mux.HandleFunc("POST /api/v1/threads/chat/messages", func(w http.ResponseWriter, req *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	defer a.Close()
 	defer a.Close()
 	a.switchHost(remote.Host{Name: "Test", URL: srv.URL, Token: "fake"})
 	r := a.remoteWorkspace()
@@ -654,5 +657,113 @@ func TestRemotePairAfterDeviceListChanges(t *testing.T) {
 	frameUntil(t, tt, "pairing", func() bool { return !a.hosts.pairing.Peek() })
 	if len(a.hosts.saved) != 1 || a.hosts.saved[0].URL != server.URL || a.remoteWorkspace() != nil {
 		t.Fatal("background pairing restored a forgotten device or switched workspaces")
+	}
+}
+
+func TestRemoteComposerDropFilesAndPaste(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	a.attachmentDir = t.TempDir()
+
+	th := core.Thread{
+		ID:       "rth-drop-1",
+		RepoID:   "r1",
+		RepoName: "Sample",
+		Title:    "Remote Drop Thread",
+		Branch:   "feat/drop",
+		Provider: "codex",
+		Model:    "Example",
+		Status:   "ready",
+	}
+	var uploadedNames []string
+	var uploadedDone atomic.Bool
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(core.Snapshot{
+			Host:    core.HostInfo{Name: "Mock Host"},
+			Threads: []core.Thread{th},
+			Repos:   []core.Repo{{ID: "r1", Name: "Sample", BaseBranch: "main"}},
+			Agents:  []core.AgentInfo{{ID: "codex", Name: "Synthetic", Enabled: true, Installed: true}},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, ": connected\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/threads/"+th.ID, func(w http.ResponseWriter, r *http.Request) {
+		detail := th
+		detail.Messages = []core.Message{{ID: "m1", Role: "assistant", Text: "Ready for files."}}
+		json.NewEncoder(w).Encode(detail)
+	})
+	mux.HandleFunc("POST /api/v1/threads/"+th.ID+"/messages/attachments", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(16 << 20); err != nil {
+			t.Errorf("ParseMultipartForm: %v", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, hdr := range r.MultipartForm.File["file"] {
+			uploadedNames = append(uploadedNames, hdr.Filename)
+		}
+		uploadedDone.Store(true)
+		fmt.Fprint(w, "{}")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer a.Close()
+
+	a.switchHost(remote.Host{URL: srv.URL, Name: "Mock Host", Token: "synthetic"})
+	rw := a.remoteWorkspace()
+	if rw == nil {
+		t.Fatal("expected remote workspace active")
+	}
+	frameUntil(t, tt, "remote thread loaded", func() bool {
+		return rw.online && rw.details[th.ID] != nil
+	})
+	a.openRemoteTabInPane(a.focusedPane(), rw.host, th.ID)
+	tt.Frame()
+
+	tmpDir := t.TempDir()
+	folder := filepath.Join(tmpDir, "skip-folder")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noteFile := filepath.Join(tmpDir, "remote-note.txt")
+	if err := os.WriteFile(noteFile, []byte("Synthetic remote attachment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	placeholder := a.t("chat.composerPlaceholderQuick")
+	bounds, ok := tt.Find(placeholder)
+	if !ok {
+		t.Fatalf("remote composer %q not found", placeholder)
+	}
+	// Drop a file (twice for dedup) plus a folder (folders cannot be multipart-uploaded as files).
+	if !tt.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, noteFile, noteFile, folder) {
+		t.Fatalf("remote composer did not accept dropped files")
+	}
+	tt.Frame()
+	if got := rw.attachments[th.ID]; len(got) != 1 || got[0].Path != noteFile {
+		t.Fatalf("expected 1 deduplicated file attachment (folder skipped), got %+v", got)
+	}
+
+	// Paste a PNG screenshot into the focused remote composer.
+	if err := tt.Click(placeholder); err != nil {
+		t.Fatalf("focus remote composer: %v", err)
+	}
+	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, makeSyntheticPNG(t, 24, 24)))))
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if got := rw.attachments[th.ID]; len(got) != 2 || !got[1].IsImage {
+		t.Fatalf("expected pasted PNG added to remote attachments, got %+v", got)
+	}
+
+	// Send and verify both files are uploaded via multipart form.
+	rw.send(th.ID)
+	frameUntil(t, tt, "multipart upload complete", func() bool {
+		return uploadedDone.Load() && len(rw.attachments[th.ID]) == 0
+	})
+	if len(uploadedNames) != 2 || uploadedNames[0] != "remote-note.txt" || !strings.HasSuffix(uploadedNames[1], ".png") {
+		t.Fatalf("unexpected uploaded multipart filenames: %v", uploadedNames)
 	}
 }
