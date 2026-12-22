@@ -1273,9 +1273,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		a.applyGoalReport(th, msg, ev)
 		return
 	}
-	// Claude repeats the session ID on each chunk. A pending fork still
-	// needs the acknowledgement even when the ID happens to be unchanged.
-	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending {
+	// Claude repeats the ID on each chunk. Forks and new ACP workers can
+	// still require a fresh binding even when the session ID is unchanged.
+	if ev.Kind == agent.EventSession && ev.SessionID == th.SessionID && !th.ForkPending && ev.SessionTimers == th.sessionTimers {
 		return
 	}
 	defer func() {
@@ -1323,6 +1323,9 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.handoff = nil
 		}
 		a.setThreadSession(th, ev.SessionID)
+		if ev.SessionID != "" {
+			th.sessionTimers = ev.SessionTimers
+		}
 
 	case agent.EventSessionConfig:
 		if ev.SessionConfig != nil && ev.SessionID == th.SessionID {
@@ -1481,7 +1484,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				target.ExitCode = &code
 			}
 			if !target.Failed && target.Meta != "denied" && target.Meta != "stopped" {
-				if th.scheduleRev != nil && (strings.Contains(strings.ToLower(target.Label), "automation") || strings.Contains(ev.ToolDetail, "nextDueAt") || th.Provider == ProviderDSH && strings.Contains(strings.ToLower(target.Label), "schedule")) {
+				if th.scheduleRev != nil && scheduleTool(th.Provider, target.Label, ev.ToolDetail) {
 					bumpSig(th.scheduleRev)
 				}
 				if pr := extractCreatedPR(target.command, ev.ToolDetail); pr != nil {
@@ -1699,7 +1702,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		}
 
 	case agent.EventSchedules:
-		if th.Provider == ProviderClaude && ev.SessionID != "" && ev.SessionID == th.SessionID {
+		if ev.SessionID != "" && ev.SessionID == th.SessionID {
 			th.liveTimers = ev.Schedules
 		}
 	case agent.EventBackgroundTasks:
@@ -2434,6 +2437,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		}
 		th.SessionID = sessionID
 		th.liveTimers = nil
+		th.sessionTimers = nil
 		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""

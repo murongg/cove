@@ -100,6 +100,9 @@ func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopE
 	// Provider approval IDs can restart at one in every process. Both
 	// workspace readers need the same unique key, including on replay.
 	return c.watch(ctx, id, func(ev DesktopEvent) {
+		if ev.TimerThreadID != "" && ev.Agent != nil && ev.Agent.Kind == agent.EventSession {
+			ev.Agent.SessionTimers = &desktopTimers{c, "/threads/" + url.PathEscape(ev.TimerThreadID) + "/timers/" + url.PathEscape(id)}
+		}
 		if ev.Agent != nil && ev.Agent.ApprovalID != "" {
 			ev.Agent.ApprovalID = id + "-" + ev.Agent.ApprovalID
 		}
@@ -108,6 +111,29 @@ func (c *DesktopClient) Watch(ctx context.Context, id string, emit func(DesktopE
 		}
 		emit(ev)
 	}, c.ensure)
+}
+
+type desktopTimers struct {
+	client *DesktopClient
+	path   string
+}
+
+func (t *desktopTimers) Watch(ctx context.Context, yield func([]agent.Schedule) bool) {
+	response, err := t.client.request(ctx, http.MethodGet, t.path, nil)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return
+	}
+	dec := json.NewDecoder(response.Body)
+	for {
+		var jobs []agent.Schedule
+		if dec.Decode(&jobs) != nil || !yield(jobs) {
+			return
+		}
+	}
 }
 
 func (c *DesktopClient) watch(ctx context.Context, id string, emit func(DesktopEvent), ensure func(context.Context) error) error {
