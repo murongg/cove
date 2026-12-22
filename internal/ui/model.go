@@ -434,7 +434,7 @@ func (m *Message) syncSignals() {
 
 func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool) string {
 	if m == nil {
-		return formatMarkdownLinks(raw, worktreePath, streaming)
+		return formatAssistantMarkdown(raw, worktreePath, streaming)
 	}
 	if m.mdDisplayIn == raw && m.mdDisplayWorktree == worktreePath && m.mdDisplayStreaming == streaming && (raw == "" || m.mdDisplayOut != "") {
 		return m.mdDisplayOut
@@ -442,7 +442,7 @@ func (m *Message) formatDisplayMarkdown(raw, worktreePath string, streaming bool
 	m.mdDisplayIn = raw
 	m.mdDisplayWorktree = worktreePath
 	m.mdDisplayStreaming = streaming
-	m.mdDisplayOut = formatMarkdownLinks(raw, worktreePath, streaming)
+	m.mdDisplayOut = formatAssistantMarkdown(raw, worktreePath, streaming)
 	return m.mdDisplayOut
 }
 

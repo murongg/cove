@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"cove/internal/agent"
+
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -24,10 +26,28 @@ func (m *Message) SetTimelineActivities(activities []ToolCall, recorded bool) {
 	m.timelineRecorded = recorded
 }
 
+// DisplayMarkdown keeps download discovery and companion transcripts in sync.
+func (m Message) DisplayMarkdown() string {
+	if m.Role == "assistant" {
+		return agent.AssistantMarkdown(m.Text, nil)
+	}
+	return m.Text
+}
+
 func (m Message) MarshalJSON() ([]byte, error) {
 	// Projection parses Markdown. Do it during response encoding, outside
 	// the desktop UI thread and the headless engine's snapshot lock.
 	m.buildTimeline()
+	// Tool offsets refer to the original bytes, so project only after splitting.
+	if m.Role == "assistant" {
+		m.Text = m.DisplayMarkdown()
+		m.Timeline = slices.Clone(m.Timeline)
+		for i, entry := range m.Timeline {
+			if entry.Kind == "text" {
+				m.Timeline[i].Text = agent.AssistantMarkdown(entry.Text, nil)
+			}
+		}
+	}
 	type wireMessage Message
 	return json.Marshal(wireMessage(m))
 }

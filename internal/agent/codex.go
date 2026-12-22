@@ -809,6 +809,9 @@ func parseDirectiveAttrs(raw string) (map[string]string, bool) {
 			return nil, false
 		}
 		key := raw[keyStart:i]
+		if _, exists := attrs[key]; exists {
+			return nil, false
+		}
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
 			i++
 		}
@@ -828,7 +831,7 @@ func parseDirectiveAttrs(raw string) (map[string]string, bool) {
 			var val strings.Builder
 			closed := false
 			for i < len(raw) {
-				if raw[i] == '\\' && i+1 < len(raw) {
+				if raw[i] == '\\' && i+1 < len(raw) && (raw[i+1] == quote || raw[i+1] == '\\') {
 					i++
 					val.WriteByte(raw[i])
 					i++

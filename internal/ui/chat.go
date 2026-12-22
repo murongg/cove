@@ -2131,7 +2131,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					bindQuote(markdown.View(formatMarkdownLinks(text, t.WorktreePath, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
+					bindQuote(markdown.View(formatAssistantMarkdown(text, t.WorktreePath, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
 				}
 			})
 			if g.Peek().card != nil {
@@ -2179,7 +2179,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}
 			return m.withoutQuestionEcho(text, len(m.Text))
 		})
-		opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, t)
+		opts := a.assistantLinkOptions(pane, tab, t)
 		if jumping {
 			// Replaying existing prose would keep the list following the end
 			// and push the notification's question out of view.
@@ -2218,15 +2218,18 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				bindQuote(markdown.View(formatMarkdownLinks(afterText, wt, false), a.markdownLinkOptions(&a.MarkdownOpts, pane, t)).Style(style.FontWeight(components.WeightRegular)))
+				bindQuote(markdown.View(formatAssistantMarkdown(afterText, wt, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
 			}
-			linkedImages := ui.NewMemoFunc(func() []string {
+			linkedText := ui.NewMemo(func() string {
 				_ = textSig.Get()
+				return agent.AssistantMarkdown(displayMessageText(t, m), nil)
+			})
+			linkedImages := ui.NewMemoFunc(func() []string {
 				wt := ""
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				return extractLinkedLocalImages(displayMessageText(t, m), wt)
+				return extractLinkedLocalImages(linkedText.Get(), wt)
 			}, slices.Equal)
 			ui.Dynamic(func() {
 				paths := linkedImages.Get()
@@ -2236,12 +2239,11 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderMessageImageGalleryPaths(pal, t, m, paths)
 			})
 			linkedFiles := ui.NewMemoFunc(func() []string {
-				_ = textSig.Get()
 				wt := ""
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				return extractLinkedLocalDeliverableFiles(displayMessageText(t, m), wt)
+				return extractLinkedLocalDeliverableFiles(linkedText.Get(), wt)
 			}, slices.Equal)
 			ui.Dynamic(func() {
 				paths := linkedFiles.Get()

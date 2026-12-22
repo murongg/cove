@@ -432,7 +432,7 @@ func (c *acpReplayCollector) handleParams(wantSession string, raw json.RawMessag
 	case "agent_message_chunk":
 		c.flushUserLocked()
 		c.flushThoughtLocked()
-		if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
+		if txt := acpMessageText(upd.Content, upd.Text); txt != "" {
 			c.assistantBuf.WriteString(txt)
 		}
 	case "tool_call":

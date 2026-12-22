@@ -625,7 +625,7 @@ func startACP(
 				}
 
 			case "agent_message_chunk":
-				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
+				if txt := acpMessageText(upd.Content, upd.Text); txt != "" {
 					emit(Event{Kind: EventText, Text: txt})
 				}
 				emitImages(extractContentImages(upd.Content))
@@ -1897,24 +1897,69 @@ func formatBareACPToolLabel(tool string, rawIn json.RawMessage, locations []acpT
 	return ""
 }
 
+type acpTextBlock struct {
+	Type, Text, Name, URI, MimeType string
+	Resource                        *struct{ URI, Text, MimeType string }
+}
+
+func (b acpTextBlock) markdown() string {
+	uri, mime := b.URI, b.MimeType
+	switch b.Type {
+	case "resource_link":
+	case "resource":
+		if b.Resource == nil {
+			return b.Text
+		}
+		if text := b.Resource.Text; text != "" {
+			// Replay trims leading whitespace. Use a fence longer than any in the document.
+			width, run := 3, 0
+			for _, c := range text {
+				if c == '`' {
+					run++
+					width = max(width, run+1)
+				} else {
+					run = 0
+				}
+			}
+			fence := strings.Repeat("`", width)
+			return "\n\n" + fence + "text\n" + text + "\n" + fence + "\n\n"
+		}
+		uri, mime = b.Resource.URI, b.Resource.MimeType
+	default:
+		return b.Text
+	}
+	if isImageURI(uri) || extForImageMIME(mime) != "" && strings.HasPrefix(strings.ToLower(uri), "file://") {
+		return b.Text
+	}
+	if link := resourceMarkdown(resourceURL(uri, false), b.Name); link != "" {
+		return "\n\n" + link + "\n\n"
+	}
+	return b.Text
+}
+
+func acpMessageText(content json.RawMessage, fallback string) string {
+	return acpBlockText(content, fallback, acpTextBlock.markdown)
+}
+
 func extractACPTextContent(content json.RawMessage, fallback string) string {
+	return acpBlockText(content, fallback, func(b acpTextBlock) string { return b.Text })
+}
+
+func acpBlockText(content json.RawMessage, fallback string, render func(acpTextBlock) string) string {
 	if len(content) > 0 {
-		var obj struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+		var obj acpTextBlock
+		if json.Unmarshal(content, &obj) == nil {
+			if text := render(obj); text != "" {
+				return text
+			}
+			return fallback
 		}
-		if json.Unmarshal(content, &obj) == nil && obj.Text != "" {
-			return obj.Text
-		}
-		var arr []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
+		var arr []acpTextBlock
 		if json.Unmarshal(content, &arr) == nil && len(arr) > 0 {
 			var parts []string
 			for _, it := range arr {
-				if it.Text != "" {
-					parts = append(parts, it.Text)
+				if text := render(it); text != "" {
+					parts = append(parts, text)
 				}
 			}
 			if len(parts) > 0 {

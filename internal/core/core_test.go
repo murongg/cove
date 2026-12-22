@@ -93,6 +93,23 @@ func TestHeadlessSessionTitleFromLegacyTab(t *testing.T) {
 	}
 }
 
+func TestAssistantTimelineCitationProjection(t *testing.T) {
+	const marker = `:codex-file-citation{path=demo.pdf}`
+	msg := Message{Role: "assistant", Text: marker + "\n\nDone"}
+	msg.SetTimelineActivities([]ToolCall{{ID: "step", Kind: "command", TextOffset: len(marker)}}, true)
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire Message
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(msg.Text, marker) || len(wire.Timeline) != 3 || wire.Timeline[0].Text != "[demo.pdf](demo.pdf)" || strings.TrimSpace(wire.Timeline[2].Text) != "Done" {
+		t.Fatalf("citation timeline: %s", data)
+	}
+}
+
 func TestHeadlessTimelineKeepsMessageDeltasTogether(t *testing.T) {
 	m := Message{Role: "assistant"}
 	var run activeRun

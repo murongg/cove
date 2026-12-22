@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cove/internal/agent"
 	"cove/internal/components"
 
 	"github.com/egoist/mygo/style"
@@ -22,7 +23,7 @@ import (
 )
 
 const longWebURLThreshold = 52
-const codexCitationPrefix = `:codex-file-citation{`
+const followupPrefix = "#cove-followup="
 
 var (
 	reDigitsOnly       = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -30,7 +31,6 @@ var (
 	reGitHubLineFrag   = regexp.MustCompile(`^L[1-9][0-9]*(?:-L?[1-9][0-9]*)?$`)
 	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>"]+`)
 	reBareFileURLInTxt = regexp.MustCompile(`(?i)file://[^\s<>"]+`)
-	reCodexCitation    = regexp.MustCompile(regexp.QuoteMeta(codexCitationPrefix) + `[ \t]*(?:purpose="\w+"[ \t]+)?path="([^"\r\n]+)"(?:[ \t]+purpose="\w+")?[ \t]*}`)
 )
 
 // githubReservedTopRoutes lists top-level GitHub paths that are platform pages
@@ -477,26 +477,20 @@ func trimURLTrailingPunct(raw string) string {
 	return raw[:end]
 }
 
-func codexFileLink(path, worktreePath string) string {
-	if !filepath.IsAbs(path) {
-		return ""
-	}
-	slash := filepath.ToSlash(path)
-	if !strings.HasPrefix(slash, "/") {
-		// A Windows drive letter belongs in the URL path, after file:///.
-		slash = "/" + slash
-	}
-	dest := (&url.URL{Scheme: "file", Path: slash}).String()
-	return formatMarkdownLink(shortenLocalDisplayPath(path, worktreePath), dest)
+func formatAssistantMarkdown(src, worktreePath string, streaming bool) string {
+	src = agent.AssistantMarkdown(src, func(label, prompt string) string {
+		return formatMarkdownLink(label, followupPrefix+url.QueryEscape(prompt))
+	})
+	return formatMarkdownLinks(src, worktreePath, streaming)
 }
 
-// formatMarkdownLinks rewrites Codex file citations, bare GitHub, GitLab, Feishu/Lark doc, file://,
+// formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
 // and long web URLs (plus redundant links whose label repeats the raw URL) into
 // compact Markdown links for display. Parsing with mygo's Markdown parser
 // guarantees code blocks, inline code, custom link labels, and surrounding CJK
 // punctuation stay untouched.
 func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
-	if !hasLinkCandidate(src) && !strings.Contains(src, codexCitationPrefix) {
+	if !hasLinkCandidate(src) {
 		return src
 	}
 
@@ -556,19 +550,12 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 					text:  formatMarkdownLink(short, n.Dest),
 				})
 			case parser.Text:
-				// GFM leaves Codex citations and bare file:// URLs as plain text.
+				// GFM leaves bare file:// URLs as plain text.
 				n := &in[k]
 				if n.Start < 0 || n.End > len(src) || n.Start >= n.End {
 					continue
 				}
 				seg := src[n.Start:n.End]
-				if strings.Contains(seg, codexCitationPrefix) {
-					for _, loc := range reCodexCitation.FindAllStringSubmatchIndex(seg, -1) {
-						if link := codexFileLink(seg[loc[2]:loc[3]], worktreePath); link != "" {
-							reps = append(reps, mdReplacement{start: n.Start + loc[0], end: n.Start + loc[1], text: link})
-						}
-					}
-				}
 				if !strings.Contains(strings.ToLower(seg), "file://") {
 					continue
 				}
@@ -778,6 +765,9 @@ func (a *App) webLinkIconSVG(dest string) *ui.SVG {
 }
 
 func (a *App) linkIconSVG(dest string) *ui.SVG {
+	if strings.HasPrefix(dest, followupPrefix) {
+		return icons.sparkles
+	}
 	if svg := a.webLinkIconSVG(dest); svg != nil {
 		return svg
 	}
@@ -866,6 +856,29 @@ func cloneMarkdownOptions(base *markdown.Options) *markdown.Options {
 		Reveal:         base.Reveal,
 		ShareSelection: base.ShareSelection,
 	}
+}
+
+func (a *App) assistantLinkOptions(pane *ChatPane, tab *ChatTab, th *Thread) *markdown.Options {
+	opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, th)
+	open := opts.OnLink
+	opts.OnLink = func(dest string) {
+		encoded, ok := strings.CutPrefix(dest, followupPrefix)
+		if !ok {
+			open(dest)
+			return
+		}
+		prompt, err := url.QueryUnescape(encoded)
+		if err != nil || strings.TrimSpace(prompt) == "" || tab.edit != nil || pane.currentTab() != tab {
+			return
+		}
+		a.focusPane(pane)
+		if tab.ComposerInput != "" {
+			tab.ComposerInput += "\n\n"
+		}
+		tab.ComposerInput += prompt
+		a.Sync()
+	}
+	return opts
 }
 
 // A link click can occur after another pane has become active. Keep the

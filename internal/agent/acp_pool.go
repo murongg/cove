@@ -695,7 +695,7 @@ func startACPWithPool(
 					emit(Event{Kind: EventThinking, Text: txt})
 				}
 			case "agent_message_chunk":
-				if txt := extractACPTextContent(upd.Content, upd.Text); txt != "" {
+				if txt := acpMessageText(upd.Content, upd.Text); txt != "" {
 					if tasks != nil && req.Provider == ProviderQwen {
 						txt = tasks.qwen.message(env.Update, txt)
 					}

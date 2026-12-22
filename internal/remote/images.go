@@ -177,6 +177,7 @@ func messageImages(thread core.Thread, message core.Message) []messageImage {
 	for _, path := range message.ImageFiles {
 		appendLocal(path, "", "", message.Role == "user")
 	}
+	message.Text = message.DisplayMarkdown()
 	if !strings.Contains(message.Text, "[") {
 		return images
 	}

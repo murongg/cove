@@ -151,7 +151,7 @@ func messageFiles(thread core.Thread, message core.Message) []messageFile {
 		return files
 	}
 
-	doc := parser.Parse(message.Text)
+	doc := parser.Parse(message.DisplayMarkdown())
 	for i := 0; i < doc.Len(); i++ {
 		inlines := doc.Inlines(i)
 		for _, node := range inlines {

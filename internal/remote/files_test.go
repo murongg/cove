@@ -94,6 +94,10 @@ func TestThreadMessageFilesDiscoverySecurityAndStreaming(t *testing.T) {
 				Role: "assistant",
 				Text: "[Escape](escape.pdf)",
 			},
+			{
+				ID: "m-citations", Role: "assistant",
+				Text: `:codex-file-citation{path="output/报价单 2026.pdf"} :codex-file-citation{path="` + outsideSecret + `"} :codex-file-citation{path="escape.pdf"}`,
+			},
 		},
 	}}, auth)
 
@@ -119,6 +123,13 @@ func TestThreadMessageFilesDiscoverySecurityAndStreaming(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	citations := thread.Messages[5]
+	if strings.Contains(citations.Text, ":codex-") || len(citations.Files) != 1 || citations.Files[0].Name != "报价单 2026.pdf" {
+		t.Fatalf("expected only the in-worktree citation: %+v", citations)
+	}
+	if rec := doGet("/api/v1/threads/thread/messages/m-citations/files/"+citations.Files[0].ID, token, ""); rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), pdfBytes) {
+		t.Fatalf("cited file download: %d %q", rec.Code, rec.Body.String())
+	}
 	// 1. m-link: should discover quote PDF and main.go, ignore https:// link.
 	mLink := thread.Messages[0]
 	if len(mLink.Files) != 2 {
