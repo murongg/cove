@@ -236,6 +236,8 @@ func TestImportBotModalExpandsTildePaths(t *testing.T) {
 }
 
 func TestRemoteBotsConnectorStatusBlockedApprovalAndAllowlistUI(t *testing.T) {
+	// Remote snapshots probe the host PATH and WSL, which can outlast the UI deadline.
+	mockCLIPath(t, ProviderClaude)
 	cases := []struct {
 		name   string
 		dark   bool

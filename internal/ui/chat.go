@@ -2005,6 +2005,44 @@ func (a *App) renderEmptyThreadCanvas(pal components.Palette, pane *ChatPane, ta
 	})
 }
 
+func (a *App) outgoingMessage(id, text string, atts []Attachment) *Message {
+	if id == "" {
+		id = a.nextID("msg-u")
+	}
+	a.markOutgoingBubble(id)
+	return &Message{ID: id, CreatedAt: time.Now(), IsUser: true, Text: text, Attachments: atts}
+}
+
+func (a *App) markOutgoingBubble(id string) {
+	if id == "" || a.uiCtx == nil || a.uiCtx.Preferences().ReduceMotion {
+		return
+	}
+	if a.pendingBubbles == nil {
+		a.pendingBubbles = make(map[string]bool)
+	}
+	a.pendingBubbles[id] = true
+	// A background send may never mount a row. Don't animate it when opening history.
+	a.uiCtx.After(500*time.Millisecond, func() { delete(a.pendingBubbles, id) })
+}
+
+func (a *App) outgoingBubbleMotion(id string) style.Attr {
+	if !a.pendingBubbles[id] {
+		return style.Attr{}
+	}
+	delete(a.pendingBubbles, id) // Virtual rows remount on scroll.
+	bounce := func(start, peak, rest float32) *ui.Animated {
+		return ui.Keyframes([]ui.Keyframe{
+			{Value: start},
+			{At: 150 * time.Millisecond, Value: peak, Ease: ui.EaseOut},
+			{At: 300 * time.Millisecond, Value: rest, Ease: ui.EaseInOut},
+		})
+	}
+	return style.Of(style.Origin(1, 1), ui.LivePose(ui.AnimatedPose{
+		Y:     bounce(14, -3, 0),
+		Scale: bounce(0.94, 1.02, 1),
+	}))
+}
+
 func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, m *Message) {
 	c := ui.Current()
 	defer a.bindRenderThread(t)()
@@ -2040,6 +2078,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 		ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Align(style.End)).Children(func() {
 			ui.Column().
 				Style(
+					a.outgoingBubbleMotion(m.ID),
 					style.MaxWidth(540),
 					style.Padding(10, 15),
 					style.Gap(8),

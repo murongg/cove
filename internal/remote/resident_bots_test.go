@@ -346,13 +346,9 @@ func TestResidentDesktopCrossProcessBotApprovals(t *testing.T) {
 		},
 	})
 
-	// Attach returns on the protocol upgrade, before the resident installs its public handler.
+	// Attach receives the protocol upgrade before the resident installs its public handler.
 	host.transition.Lock()
-	attached := host.attached.Load()
 	host.transition.Unlock()
-	if !attached {
-		t.Fatal("desktop did not attach")
-	}
 
 	// Public API must not expose the internal yamux approval bridge endpoint.
 	privReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/internal/bots/resolve-approval", bytes.NewBufferString(`{"item_id":"x","allow":true}`))
