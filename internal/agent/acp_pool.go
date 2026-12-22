@@ -239,6 +239,7 @@ func spawnACPPersistentWorker(cmd *agentProcess, cfg acpConfig, sig string) (*ac
 		defer close(w.stdoutEOF)
 		defer func() {
 			if timers := w.timers.Load(); timers != nil {
+				timers.pending = nil
 				timers.replace(nil)
 			}
 		}()
@@ -873,12 +874,14 @@ func startACPWithPool(
 				return err
 			}
 			worker.commitSessionSetup(session, &configured)
+			sessionEvent := Event{Kind: EventSession, SessionID: sid}
 			if req.Provider == ProviderQwen || req.Provider == ProviderAntigravity {
 				if timers := worker.timers.Load(); timers == nil || timers.session != sid {
-					worker.timers.Store(&SessionTimers{provider: req.Provider, session: sid})
+					worker.timers.Store(&SessionTimers{provider: req.Provider, session: sid, done: worker.stdoutEOF})
 				}
+				sessionEvent.SessionTimers = worker.timers.Load()
 			}
-			emit(Event{Kind: EventSession, SessionID: sid, SessionTimers: worker.timers.Load()})
+			emit(sessionEvent)
 			titles.bind(sid, "", emit)
 			goals.bind(sid, emit)
 			worker.commands.bind(sid, modes, emit)
