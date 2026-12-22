@@ -22,6 +22,7 @@ import (
 )
 
 const longWebURLThreshold = 52
+const codexCitationPrefix = `:codex-file-citation{`
 
 var (
 	reDigitsOnly       = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -29,6 +30,7 @@ var (
 	reGitHubLineFrag   = regexp.MustCompile(`^L[1-9][0-9]*(?:-L?[1-9][0-9]*)?$`)
 	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>"]+`)
 	reBareFileURLInTxt = regexp.MustCompile(`(?i)file://[^\s<>"]+`)
+	reCodexCitation    = regexp.MustCompile(regexp.QuoteMeta(codexCitationPrefix) + `[ \t]*(?:purpose="\w+"[ \t]+)?path="([^"\r\n]+)"(?:[ \t]+purpose="\w+")?[ \t]*}`)
 )
 
 // githubReservedTopRoutes lists top-level GitHub paths that are platform pages
@@ -475,13 +477,26 @@ func trimURLTrailingPunct(raw string) string {
 	return raw[:end]
 }
 
-// formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
+func codexFileLink(path, worktreePath string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		// A Windows drive letter belongs in the URL path, after file:///.
+		slash = "/" + slash
+	}
+	dest := (&url.URL{Scheme: "file", Path: slash}).String()
+	return formatMarkdownLink(shortenLocalDisplayPath(path, worktreePath), dest)
+}
+
+// formatMarkdownLinks rewrites Codex file citations, bare GitHub, GitLab, Feishu/Lark doc, file://,
 // and long web URLs (plus redundant links whose label repeats the raw URL) into
 // compact Markdown links for display. Parsing with mygo's Markdown parser
 // guarantees code blocks, inline code, custom link labels, and surrounding CJK
 // punctuation stay untouched.
 func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
-	if !hasLinkCandidate(src) {
+	if !hasLinkCandidate(src) && !strings.Contains(src, codexCitationPrefix) {
 		return src
 	}
 
@@ -541,14 +556,19 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 					text:  formatMarkdownLink(short, n.Dest),
 				})
 			case parser.Text:
-				// mygo's GFM autolink parser only autolinks http/https/ftp, so
-				// detect bare file:// URLs inside plain text spans and turn them
-				// into clickable abbreviated links.
+				// GFM leaves Codex citations and bare file:// URLs as plain text.
 				n := &in[k]
 				if n.Start < 0 || n.End > len(src) || n.Start >= n.End {
 					continue
 				}
 				seg := src[n.Start:n.End]
+				if strings.Contains(seg, codexCitationPrefix) {
+					for _, loc := range reCodexCitation.FindAllStringSubmatchIndex(seg, -1) {
+						if link := codexFileLink(seg[loc[2]:loc[3]], worktreePath); link != "" {
+							reps = append(reps, mdReplacement{start: n.Start + loc[0], end: n.Start + loc[1], text: link})
+						}
+					}
+				}
 				if !strings.Contains(strings.ToLower(seg), "file://") {
 					continue
 				}
