@@ -242,24 +242,41 @@ func (s *Store) SaveBotItems(bot *Bot) error {
 	return writeJSONAtomic(filepath.Join(dir, itemsFileName), bot.Items)
 }
 
+// SaveBotConnectors persists only connectors.json inside the bot's own folder
+// so MCP/connector updates (including sandboxed `cove bot tools` runs) never
+// overwrite concurrent changes to chats.json, automations.json, or MEMORY.md.
+func (s *Store) SaveBotConnectors(bot *Bot) error {
+	if bot == nil {
+		return errors.New("nil bot")
+	}
+	slug := botSlugOf(bot)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.BotDir(slug)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeJSONAtomic(filepath.Join(dir, connectorsFileName), bot.Connectors)
+}
+
 // LoadBotSidecars reads automations.json, MEMORY.md, and items.json for slug.
 func (s *Store) LoadBotSidecars(slug string) (autos []Automation, mems []MemoryEntry, items []BotItem, ok bool) {
 	b := &Bot{Slug: slug}
-	_, err := s.refreshSidecars(b)
+	_, _, err := s.refreshSidecars(b)
 	return b.Automations, b.Memories, b.Items, err == nil
 }
 
-func (s *Store) refreshSidecars(b *Bot) (bool, error) {
+func (s *Store) refreshSidecars(b *Bot) (bool, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	dir := s.BotDir(b.Slug)
 	info, err := os.Stat(dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// Windows can report every child as missing when a file occupies the bot directory.
 	if !info.IsDir() {
-		return false, fmt.Errorf("bot path is not a directory: %s", dir)
+		return false, false, fmt.Errorf("bot path is not a directory: %s", dir)
 	}
 	// Publish independent changes, but return read errors so a full save cannot overwrite a broken file.
 	var readErr error
@@ -271,6 +288,7 @@ func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 		return false
 	}
 	changed := false
+	connectorsChanged := false
 	var autos []Automation
 	if readable(readJSONIfExists(filepath.Join(dir, automationsFileName), &autos)) && !reflect.DeepEqual(b.Automations, autos) {
 		b.Automations = autos
@@ -280,6 +298,17 @@ func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 	if readable(readJSONIfExists(filepath.Join(dir, itemsFileName), &items)) && !reflect.DeepEqual(b.Items, items) {
 		b.Items = items
 		changed = true
+	}
+	var conns []ConnectorConfig
+	if readable(readJSONIfExists(filepath.Join(dir, connectorsFileName), &conns)) {
+		// Match loadBotLocked normalization so hand-edited custom MCP entries get
+		// stable IDs without triggering repeated false-positive change notifications.
+		NormalizeConnectorIDs(conns)
+		if !(len(b.Connectors) == 0 && len(conns) == 0) && !reflect.DeepEqual(b.Connectors, conns) {
+			b.Connectors = conns
+			changed = true
+			connectorsChanged = true
+		}
 	}
 	if soul, err := readBotText(dir, soulFileName); readable(err) && soul != b.Soul {
 		b.Soul = soul
@@ -300,7 +329,7 @@ func (s *Store) refreshSidecars(b *Bot) (bool, error) {
 			changed = true
 		}
 	}
-	return changed, readErr
+	return changed, connectorsChanged, readErr
 }
 
 // QueuePendingOffer appends a connector offer into <botDir>/.pending-offers.json
@@ -687,7 +716,7 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	b.WriteString("- Connectors & MCP tools:\n")
 	b.WriteString("  - `cove bot connectors`\n")
 	b.WriteString("  - `cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason \"...\"]` (shows an inline Connect card in chat when a service is not connected yet)\n")
-	b.WriteString("  - `cove bot tools list | add --url \"https://...\" [--name \"...\"] | add --command \"npx\" --args \"...\" [--name \"...\"] | rm --kind <kind>`\n")
+	b.WriteString("  - `cove bot tools list | add --url \"https://...\" [--name \"...\"] | add --command \"npx\" --args \"...\" [--name \"...\"] | rm --kind <kind>` (MCP updates take effect automatically on the next turn without restarting the bot or resetting the session)\n")
 	b.WriteString("- Event-driven triggers & bot collaboration:\n")
 	b.WriteString("  - `cove automations create --name \"...\" --on \"github.review_requested|github.ci_failed|linear.assigned\" [--filter \"owner/repo\"] [--silent] --prompt \"...\"`\n")
 	b.WriteString("  - `cove bot list` | `cove bot ask --to <bot-slug> --prompt \"...\"` | `cove bot create --offer --name \"...\" --purpose \"...\"`\n")

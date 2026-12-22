@@ -72,9 +72,12 @@ func (m *Manager) beginEdit(sidecarBots ...string) error {
 	// affected files under that same lock before a full save or sidecar edit.
 	for _, id := range sidecarBots {
 		if b := m.findBotLocked(id); b != nil {
-			changed, err := m.store.refreshSidecars(b)
+			changed, connChanged, err := m.store.refreshSidecars(b)
 			// Failed or no-op edits can return without notifying subscribers.
 			m.sidecarsPending = m.sidecarsPending || changed
+			if connChanged {
+				m.reconcilePending = true
+			}
 			if err != nil {
 				m.endEdit()
 				return err

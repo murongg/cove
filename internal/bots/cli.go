@@ -1295,13 +1295,9 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 			HasAuth bool          `json:"has_auth"`
 		}
 		var list []toolView
-		if c.useAPI() {
-			err = c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/tools", nil, &list)
-		} else {
-			mgr, mErr := c.openLocalManager()
-			if mErr != nil {
-				return mErr
-			}
+		err = c.withAPIOrLocal(func() error {
+			return c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/tools", nil, &list)
+		}, func(mgr *Manager) error {
 			b := mgr.BotByID(botKey)
 			if b == nil {
 				return errors.New("bot not found")
@@ -1327,7 +1323,8 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 				}
 				list = append(list, toolView{ID: cn.ID, Kind: cn.Kind, Name: cn.Settings["name"], URL: u, Command: cn.Settings["command"], Enabled: cn.Enabled, HasAuth: hasAuth})
 			}
-		}
+			return nil
+		})
 		if err != nil {
 			return err
 		}
@@ -1453,19 +1450,24 @@ func (c *botCLIClient) runBotTools(args []string, stdout, stderr io.Writer) erro
 		if ref == "" {
 			ref = idVal
 		}
-		if c.useAPI() {
+		err = c.withAPIOrLocal(func() error {
 			path := "/v1/bots/" + url.PathEscape(botKey) + "/tools/" + url.PathEscape(ref)
 			if idVal != "" && kindVal != "" {
 				path += "?id=" + url.QueryEscape(idVal)
 			}
-			err = c.doAPI(http.MethodDelete, path, nil, nil)
-		} else {
-			mgr, mErr := c.openLocalManager()
-			if mErr != nil {
-				return mErr
+			return c.doAPI(http.MethodDelete, path, nil, nil)
+		}, func(mgr *Manager) error {
+			if idVal == "" {
+				if b := mgr.BotByID(botKey); b != nil {
+					for _, cn := range b.Connectors {
+						if cn.ID != "" && cn.ID == kindVal {
+							return mgr.RemoveConnectorByID(botKey, "", kindVal)
+						}
+					}
+				}
 			}
-			err = mgr.RemoveConnectorByID(botKey, ConnectorKind(kindVal), idVal)
-		}
+			return mgr.RemoveConnectorByID(botKey, ConnectorKind(kindVal), idVal)
+		})
 		if err != nil {
 			return err
 		}

@@ -1517,10 +1517,14 @@ func (m *Manager) ConfigureConnector(botID string, cfg ConnectorConfig, secretVa
 	} else {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
+	offersChanged := false
 	if cfg.Enabled && !liveChannel(cfg.Kind) {
-		markOfferCardsConnectedLocked(bot, cfg.Kind)
+		offersChanged = markOfferCardsConnectedLocked(bot, cfg.Kind)
 	}
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotConnectors(bot)
+	if err == nil && offersChanged {
+		err = m.store.SaveBotChats(bot)
+	}
 	if err != nil {
 		bot.Connectors = prevConnectors
 	}
@@ -1660,6 +1664,7 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 		SecretRef: prof.SecretRef,
 		Settings:  cloneStringMap(prof.Settings),
 	}
+	prevConnectors := slices.Clone(bot.Connectors)
 	replaced := false
 	for i := range bot.Connectors {
 		if bot.Connectors[i].Kind == kind {
@@ -1671,14 +1676,19 @@ func (m *Manager) AttachSharedConnector(botID string, kind ConnectorKind) (Conne
 	if !replaced {
 		bot.Connectors = append(bot.Connectors, cfg)
 	}
-	markOfferCardsConnectedLocked(bot, kind)
+	offersChanged := markOfferCardsConnectedLocked(bot, kind)
 	if m.sharedConnectors == nil {
 		m.sharedConnectors = map[ConnectorKind]SharedConnectorProfile{}
 	}
 	prof.UpdatedAt = time.Now().UTC()
 	m.sharedConnectors[kind] = prof
-	err := m.store.SaveBot(bot)
-	if err == nil {
+	err := m.store.SaveBotConnectors(bot)
+	if err == nil && offersChanged {
+		err = m.store.SaveBotChats(bot)
+	}
+	if err != nil {
+		bot.Connectors = prevConnectors
+	} else {
 		_ = m.saveRegistryLocked()
 	}
 	m.endEdit()
@@ -1840,6 +1850,7 @@ func (m *Manager) RemoveConnectorByID(botID string, kind ConnectorKind, id strin
 		return errors.New("bot not found")
 	}
 	id = strings.TrimSpace(id)
+	prevConnectors := slices.Clone(bot.Connectors)
 	bot.Connectors = slices.DeleteFunc(bot.Connectors, func(c ConnectorConfig) bool {
 		if id != "" {
 			if kind != "" && c.Kind != kind {
@@ -1849,7 +1860,10 @@ func (m *Manager) RemoveConnectorByID(botID string, kind ConnectorKind, id strin
 		}
 		return c.Kind == kind
 	})
-	err := m.store.SaveBot(bot)
+	err := m.store.SaveBotConnectors(bot)
+	if err != nil {
+		bot.Connectors = prevConnectors
+	}
 	m.endEdit()
 	if err == nil {
 		m.reconcileConnectors()
@@ -1899,6 +1913,10 @@ func (m *Manager) ResolveMCPServersContext(ctx context.Context, botID string) []
 	if ctx.Err() != nil {
 		return nil
 	}
+	// Sync peer writes and direct/sandboxed connectors.json edits right before
+	// launching a turn so MCP changes take effect immediately without restarting.
+	m.SyncWorkspace()
+	m.SyncBotSidecars(botID)
 	m.mu.RLock()
 	bot := m.findBotLocked(botID)
 	if bot == nil {
@@ -2316,7 +2334,7 @@ func (m *Manager) RotateWebhookSecret(botID string) (string, error) {
 		return "", err
 	}
 	if needSave {
-		if err := m.store.SaveBot(bot); err != nil {
+		if err := m.store.SaveBotConnectors(bot); err != nil {
 			m.endEdit()
 			return "", err
 		}
@@ -2498,6 +2516,7 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 	m.mu.Lock()
 	var notices []BotMessage
 	var home string
+	connectorsChanged := false
 	bot := m.findBotLocked(slug)
 	if bot != nil {
 		if m.syncGoalsLocked(bot) {
@@ -2509,11 +2528,15 @@ func (m *Manager) syncSlugSidecars(slug string) bool {
 			notices = m.store.syncGoalNotices(bot)
 			changed = changed || len(notices) > 0
 		}
-		if refreshed, _ := m.store.refreshSidecars(bot); refreshed {
+		if refreshed, connRefreshed, _ := m.store.refreshSidecars(bot); refreshed {
 			changed = true
+			connectorsChanged = connRefreshed
 		}
 	}
 	m.mu.Unlock()
+	if connectorsChanged {
+		m.reconcileConnectors()
+	}
 	for _, msg := range notices {
 		m.notifyDelivery(bot, home, bot.Name, msg.Text)
 	}

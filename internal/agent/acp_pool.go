@@ -127,6 +127,22 @@ func acpWorkerSignature(provider Provider, binPath, worktreePath string, args, e
 	}, "\x1f")
 }
 
+// acpMCPServersSignature hashes the normalized ACP mcpServers payload so any
+// MCP addition, removal, edit, or refreshed auth header invalidates a warm
+// pooled worker and reloads the resumed session with the updated tool list.
+func acpMCPServersSignature(servers []map[string]any) string {
+	normalized := acpMCPServers(servers)
+	if len(normalized) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return fmt.Sprintf("mcp-err:%v", err)
+	}
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("mcp:%x", sum)
+}
+
 type acpTurnSink struct {
 	mu          sync.RWMutex
 	onUpdate    func(acpMessage)
@@ -520,6 +536,11 @@ func startACPWithPool(
 		// must not silently reuse the previous desktop's environment.
 		env := sha256.Sum256([]byte(strings.Join(req.Environment, "\x00")))
 		sig += fmt.Sprintf("\x1f%x", env)
+	}
+	if mcpSig := acpMCPServersSignature(req.MCPServers); mcpSig != "" {
+		// ACP passes mcpServers on session/new and session/resume rather than
+		// CLI argv; hash them into sig so MCP changes recycle the warm worker.
+		sig += "\x1f" + mcpSig
 	}
 	var worker *acpPersistentWorker
 	if pooled {

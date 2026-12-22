@@ -144,26 +144,26 @@ func TestDesktopConnectorEditPreservesMetadataAndSurfacesErrors(t *testing.T) {
 		t.Fatal("expected error toast with keychain write denied")
 	}
 
-	// Surface toggle switch error in inspector when bot.json cannot be replaced
+	// Surface toggle switch error in inspector when connectors.json cannot be replaced
 	// (using a directory blocker so persistence fails on both POSIX and Windows NTFS).
 	sec.setErr = nil
 	st.connectorOpen.Set(false)
 	st.inspectorTab.Set(botInspConnectors)
 	tt.Frame()
-	botJSON := filepath.Join(mgr.Store().BotDir(b.Slug), "bot.json")
-	origBotJSON, err := os.ReadFile(botJSON)
+	connectorsJSON := filepath.Join(mgr.Store().BotDir(b.Slug), "connectors.json")
+	origConnectorsJSON, err := os.ReadFile(connectorsJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(botJSON); err != nil {
+	if err := os.Remove(connectorsJSON); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(botJSON, "blocker"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(connectorsJSON, "blocker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		_ = os.RemoveAll(botJSON)
-		_ = os.WriteFile(botJSON, origBotJSON, 0o600)
+		_ = os.RemoveAll(connectorsJSON)
+		_ = os.WriteFile(connectorsJSON, origConnectorsJSON, 0o600)
 	}()
 	if err := tt.Click(a.botConnectorName(bots.ConnectorFeishu)); err != nil {
 		t.Fatalf("toggle Feishu switch: %v", err)

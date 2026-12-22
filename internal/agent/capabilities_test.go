@@ -682,6 +682,31 @@ func TestHelperACPPoolServer(t *testing.T) {
 	initCount := 0
 	promptCount := 0
 	resumed := false
+	var mcpNames []string
+	recordMCPs := func(raw json.RawMessage) {
+		var p struct {
+			MCPServers []struct {
+				Name    string `json:"name"`
+				Headers []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				} `json:"headers"`
+			} `json:"mcpServers"`
+		}
+		if json.Unmarshal(raw, &p) != nil {
+			return
+		}
+		mcpNames = mcpNames[:0]
+		for _, srv := range p.MCPServers {
+			entry := srv.Name
+			for _, h := range srv.Headers {
+				if strings.EqualFold(h.Name, "Authorization") {
+					entry += ":" + h.Value
+				}
+			}
+			mcpNames = append(mcpNames, entry)
+		}
+	}
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -696,6 +721,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			initCount++
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
 		case "session/new":
+			recordMCPs(msg.Params)
 			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"child","update":{"sessionUpdate":"session_info_update","title":"Early child title"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 			write(map[string]any{
@@ -714,6 +740,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			})
 		case "session/resume", "session/load":
 			resumed = true
+			recordMCPs(msg.Params)
 			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"session_info_update","title":"Resumed task"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 		case "session/set_mode", "session/set_model", "session/set_config_option":
@@ -749,6 +776,10 @@ func TestHelperACPPoolServer(t *testing.T) {
 					},
 				},
 			})
+			reply := fmt.Sprintf("inits=%d prompts=%d res=%v", initCount, promptCount, sawResourceLink)
+			if len(mcpNames) > 0 {
+				reply += " mcps=" + strings.Join(mcpNames, ",")
+			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "session/update",
@@ -756,7 +787,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 					"sessionId": "pool-sess-1",
 					"update": map[string]any{
 						"sessionUpdate": "agent_message_chunk",
-						"content":       map[string]any{"type": "text", "text": fmt.Sprintf("inits=%d prompts=%d res=%v", initCount, promptCount, sawResourceLink)},
+						"content":       map[string]any{"type": "text", "text": reply},
 					},
 				},
 			})
@@ -868,6 +899,90 @@ func TestACPSessionPoolReuseAndProtocolFeatures(t *testing.T) {
 	}
 	if _, _, title, _ := runTurn(nil, "cold resume", nil, "pool-sess-1", ""); title != "Resumed task" {
 		t.Fatalf("unpooled resume title = %q", title)
+	}
+}
+
+func TestACPSessionPoolReloadsOnMCPChange(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_POOL", "1")
+	workDir := t.TempDir()
+
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+
+	runTurn := func(prompt, sessionID string, mcps []map[string]any) string {
+		var mu sync.Mutex
+		var text string
+		h, err := startACPWithPool(
+			context.Background(),
+			pool,
+			exe,
+			acpConfig{
+				Label:        "test acp",
+				ProviderName: "TestACP",
+				Args:         []string{"-test.run=^TestHelperACPPoolServer$"},
+				ModeID:       "auto",
+			},
+			RunRequest{
+				Provider:     ProviderAntigravity,
+				ThreadID:     "bot::demo::home",
+				WorktreePath: workDir,
+				Prompt:       prompt,
+				SessionID:    sessionID,
+				MCPServers:   mcps,
+			},
+			func(ev Event) {
+				if ev.Kind == EventText {
+					mu.Lock()
+					text += ev.Text
+					mu.Unlock()
+				}
+			},
+		)
+		if err != nil {
+			t.Fatalf("startACPWithPool: %v", err)
+		}
+		select {
+		case <-h.Done():
+		case <-time.After(10 * time.Second):
+			h.Cancel()
+			t.Fatal("timed out waiting for pooled ACP turn")
+		}
+		return text
+	}
+
+	readOnly := []map[string]any{
+		{"name": "docs-read", "type": "http", "url": "https://mcp.example.test/read", "headers": map[string]string{"Authorization": "Bearer tok-1"}},
+	}
+	if got := runTurn("first", "", readOnly); got != "inits=1 prompts=1 res=false mcps=docs-read:Bearer tok-1" {
+		t.Fatalf("turn 1 = %q", got)
+	}
+	// Identical MCPServers must keep reusing the warm worker.
+	if got := runTurn("second", "pool-sess-1", readOnly); got != "inits=1 prompts=2 res=false mcps=docs-read:Bearer tok-1" {
+		t.Fatalf("turn 2 = %q, want warm worker reuse", got)
+	}
+	// Adding an MCP server must invalidate the warm worker and resume the same session with both servers.
+	readWrite := []map[string]any{
+		{"name": "docs-read", "type": "http", "url": "https://mcp.example.test/read", "headers": map[string]string{"Authorization": "Bearer tok-1"}},
+		{"name": "docs-write", "type": "http", "url": "https://mcp.example.test/write"},
+	}
+	if got := runTurn("third", "pool-sess-1", readWrite); got != "inits=1 prompts=1 res=false mcps=docs-read:Bearer tok-1,docs-write" {
+		t.Fatalf("turn 3 = %q, want fresh worker resumed with updated MCP servers", got)
+	}
+	// Refreshing an auth header must also invalidate the warm worker so the new token takes effect.
+	refreshed := []map[string]any{
+		{"name": "docs-read", "type": "http", "url": "https://mcp.example.test/read", "headers": map[string]string{"Authorization": "Bearer tok-2"}},
+		{"name": "docs-write", "type": "http", "url": "https://mcp.example.test/write"},
+	}
+	if got := runTurn("fourth", "pool-sess-1", refreshed); got != "inits=1 prompts=1 res=false mcps=docs-read:Bearer tok-2,docs-write" {
+		t.Fatalf("turn 4 = %q, want fresh worker resumed with refreshed auth header", got)
+	}
+	// Removing all MCP servers must also invalidate the warm worker.
+	if got := runTurn("fifth", "pool-sess-1", nil); got != "inits=1 prompts=1 res=false" {
+		t.Fatalf("turn 5 = %q, want fresh worker resumed with no MCP servers", got)
 	}
 }
 

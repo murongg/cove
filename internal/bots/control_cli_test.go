@@ -1119,3 +1119,146 @@ func TestMultipleCustomMCPViaCLIAndControlAPI(t *testing.T) {
 		t.Fatalf("expected only second custom MCP to remain, got %+v", listed)
 	}
 }
+
+func TestDirectConnectorsJSONEditReloadsWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{Name: "Ledger", Provider: "claude"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if _, err := mgr.ConfigureConnector(b.ID, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://mcp.example.test/read",
+		Settings: map[string]string{"name": "docs-read", "url": "https://mcp.example.test/read"},
+	}, ""); err != nil {
+		t.Fatalf("ConfigureConnector: %v", err)
+	}
+
+	// Simulate an agent or user directly editing connectors.json on disk without touching .workspace.lock.
+	connPath := filepath.Join(mgr.Store().BotDir(b.Slug), connectorsFileName)
+	raw, err := os.ReadFile(connPath)
+	if err != nil {
+		t.Fatalf("read connectors.json: %v", err)
+	}
+	var diskConns []ConnectorConfig
+	if err := json.Unmarshal(raw, &diskConns); err != nil {
+		t.Fatalf("unmarshal connectors.json: %v", err)
+	}
+	diskConns = append(diskConns, ConnectorConfig{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://mcp.example.test/write",
+		Settings: map[string]string{"name": "docs-write", "url": "https://mcp.example.test/write"},
+	})
+	updated, err := json.MarshalIndent(diskConns, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal connectors.json: %v", err)
+	}
+	if err := os.WriteFile(connPath, updated, 0o600); err != nil {
+		t.Fatalf("write connectors.json: %v", err)
+	}
+
+	// Next turn's ResolveMCPServersContext must pick up the new MCP immediately without restarting Manager.
+	servers := mgr.ResolveMCPServersContext(context.Background(), b.ID)
+	if len(servers) != 2 {
+		t.Fatalf("expected 2 MCP servers after direct connectors.json edit, got %d (%+v)", len(servers), servers)
+	}
+	if servers[1]["name"] != "docs-write" || servers[1]["url"] != "https://mcp.example.test/write" {
+		t.Fatalf("unexpected second MCP server: %+v", servers[1])
+	}
+
+	// A subsequent edit to another bot field (e.g. Soul) must preserve the disk-edited connector.
+	if err := mgr.UpdateSoul(b.ID, "# Ledger\nUpdated soul"); err != nil {
+		t.Fatalf("UpdateSoul: %v", err)
+	}
+	if got := mgr.ResolveMCPServers(b.ID); len(got) != 2 {
+		t.Fatalf("expected 2 MCP servers preserved after UpdateSoul, got %d (%+v)", len(got), got)
+	}
+
+	// Editing connectors.json again while idle must also be detected by SyncAllSidecars (not just ResolveMCPServers).
+	diskConns = diskConns[:1]
+	shrunk, _ := json.MarshalIndent(diskConns, "", "  ")
+	if err := os.WriteFile(connPath, shrunk, 0o600); err != nil {
+		t.Fatalf("rewrite connectors.json: %v", err)
+	}
+	if !mgr.SyncAllSidecars() {
+		t.Fatal("expected SyncAllSidecars to detect connectors.json change")
+	}
+	if got := mgr.ResolveMCPServers(b.ID); len(got) != 1 {
+		t.Fatalf("expected 1 MCP server after connectors.json removal, got %d (%+v)", len(got), got)
+	}
+	// Calling SyncAllSidecars again with no disk changes must report false (no churn).
+	if mgr.SyncAllSidecars() {
+		t.Fatal("expected SyncAllSidecars to be a no-op when connectors.json is unchanged")
+	}
+}
+
+func TestSandboxedBotToolsCLIAddListRemoveWithoutClobberingChat(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	b, err := mgr.CreateBot(CreateBotInput{Name: "DocBot", Provider: "codex"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := b.Chats[0].ID
+	msg, err := mgr.AppendChatMessage(b.ID, chatID, BotMessage{Kind: "assistant", Streaming: true})
+	if err != nil {
+		t.Fatalf("AppendChatMessage: %v", err)
+	}
+
+	// Simulate sandboxed environment where COVE_BOT_API loopback is unreachable.
+	t.Setenv("COVE_BOT_API", "http://127.0.0.1:1")
+	t.Setenv("COVE_BOT_AUTH", "synthetic-auth")
+	t.Setenv("COVE_BOT_TOKEN", "")
+	t.Setenv("COVE_BOT_ID", b.Slug)
+	t.Setenv("COVE_BOTS_DIR", dir)
+	t.Setenv("COVE_DISABLE_KEYCHAIN", "1")
+
+	runCLI := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if err := RunCLI(args, &out, &errBuf); err != nil {
+			t.Fatalf("RunCLI %v failed: %v (stderr=%s)", args, err, errBuf.String())
+		}
+		return out.String()
+	}
+
+	var added ConnectorConfig
+	if err := json.Unmarshal([]byte(runCLI("bot", "tools", "add", "--name", "FeishuWrite", "--url", "https://mcp.example.test/feishu-write", "--json")), &added); err != nil {
+		t.Fatalf("decode added: %v", err)
+	}
+
+	// Completing the streaming turn saves chats.json only and must NOT lose the added MCP tool.
+	if err := mgr.UpdateChatMessage(b.ID, chatID, msg.ID, func(m *BotMessage) {
+		m.Text = "Added FeishuWrite tool"
+		m.Streaming = false
+	}, true); err != nil {
+		t.Fatalf("UpdateChatMessage: %v", err)
+	}
+
+	// tools list must also work under sandbox fallback and see the added tool.
+	listOut := runCLI("bot", "tools", "list", "--json")
+	if !strings.Contains(listOut, "https://mcp.example.test/feishu-write") {
+		t.Fatalf("expected sandboxed tools list to include added MCP, got: %s", listOut)
+	}
+
+	// Manager immediately resolves the new MCP server on the next turn.
+	servers := mgr.ResolveMCPServersContext(context.Background(), b.ID)
+	if len(servers) != 1 || servers[0]["url"] != "https://mcp.example.test/feishu-write" {
+		t.Fatalf("expected 1 resolved MCP server after sandboxed add, got %+v", servers)
+	}
+
+	// tools rm must also work under sandbox fallback and propagate immediately.
+	runCLI("bot", "tools", "rm", "--id", added.ID)
+	if servers := mgr.ResolveMCPServersContext(context.Background(), b.ID); len(servers) != 0 {
+		t.Fatalf("expected 0 resolved MCP servers after sandboxed rm, got %+v", servers)
+	}
+}
