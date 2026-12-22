@@ -25,6 +25,10 @@ func mockOpenCodeDB(t *testing.T) *sqlite3.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// The monitor can still hold a read lock when the fixture writes a follow-up.
+	if err := db.BusyTimeout(time.Second); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Exec(`
 		CREATE TABLE session_message(id TEXT,session_id TEXT,seq INTEGER,type TEXT,data TEXT,time_created INTEGER);
 		CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,data TEXT);
