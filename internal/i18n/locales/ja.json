@@ -225,6 +225,7 @@
   "chat.thinking": "思考中…",
   "chat.backgroundTasks": "バックグラウンドタスク · {count}",
   "chat.timerEvery": "{interval} ごと",
+  "chat.timerIn": "あと {time}",
   "chat.timerNext": "次回の実行：{time}",
   "chat.stopTask": "タスクを停止",
   "chat.stopTaskFailed": "タスクを停止できませんでした",

@@ -225,6 +225,7 @@
   "chat.thinking": "思考中…",
   "chat.backgroundTasks": "背景工作 · {count}",
   "chat.timerEvery": "每隔 {interval}",
+  "chat.timerIn": "{time} 後",
   "chat.timerNext": "下次執行 {time}",
   "chat.stopTask": "停止工作",
   "chat.stopTaskFailed": "無法停止工作",

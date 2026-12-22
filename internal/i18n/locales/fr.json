@@ -225,6 +225,7 @@
   "chat.thinking": "Réflexion…",
   "chat.backgroundTasks": "Tâches en arrière-plan · {count}",
   "chat.timerEvery": "Toutes les {interval}",
+  "chat.timerIn": "dans {time}",
   "chat.timerNext": "Prochaine exécution : {time}",
   "chat.stopTask": "Arrêter la tâche",
   "chat.stopTaskFailed": "Impossible d’arrêter la tâche",

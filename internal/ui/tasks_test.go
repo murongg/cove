@@ -25,7 +25,7 @@ func TestSessionSchedules(t *testing.T) {
 					return nil, nil
 				}
 				return []agent.Schedule{{ID: "a", Name: "Check build", Next: time.Date(2090, 1, 1, 10, 30, 0, 0, time.Local), Once: true},
-					{ID: "b", Name: "Check review", Interval: "5 min"}}, nil
+					{ID: "b", Name: "Check review", Interval: "5 min", Next: time.Now().Add(3 * time.Minute)}}, nil
 			}
 			a.Sync()
 			interval := a.tf("quota.minutes", map[string]any{"minutes": 5})
@@ -94,11 +94,15 @@ func TestLiveClaudeSchedules(t *testing.T) {
 	if tt.HasText("Inspect preview") {
 		t.Fatal("cancelled session timer still visible")
 	}
-	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(time.Minute)}, e.Schedules[0]}
+	e.Schedules = []agent.Schedule{{ID: "b", Name: "One-time check", Once: true, Next: time.Now().Add(59500 * time.Millisecond)}, e.Schedules[0]}
 	a.applyAgentEvent(th, m, e, nil, false)
 	tt.Frame()
-	if !tt.HasText("One-time check") {
-		t.Fatal("one-shot timer missing")
+	if !tt.HasText("One-time check") || !tt.HasText("in 01:00") {
+		t.Fatal("one-shot countdown missing")
+	}
+	tt.Advance(5 * time.Second)
+	if !tt.HasText("in 00:55") {
+		t.Fatal("countdown did not follow the UI clock")
 	}
 	tt.Advance(2 * time.Minute)
 	if tt.HasText("One-time check") || !tt.HasText("Inspect preview") {

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -118,8 +119,17 @@ func (a *App) renderTimers(p components.Palette, key string, jobs []agent.Schedu
 			parts = append(parts, rule)
 		}
 		if job.Next.After(now) {
-			if next.IsZero() || job.Next.Before(next) {
-				next = job.Next
+			remaining := job.Next.Sub(now)
+			refresh := job.Next.Add(-time.Hour)
+			if remaining <= time.Hour {
+				// Round up so 00:00 never appears before the timer is due.
+				seconds := (remaining + time.Second - 1) / time.Second
+				clock := fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+				parts = append(parts, a.tf("chat.timerIn", map[string]any{"time": clock}))
+				refresh = job.Next.Add(-(seconds - 1) * time.Second)
+			}
+			if next.IsZero() || refresh.Before(next) {
+				next = refresh
 			}
 			parts = append(parts, a.tf("chat.timerNext", map[string]any{"time": quotaLocalTime(job.Next)}))
 		}
