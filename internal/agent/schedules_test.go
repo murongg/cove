@@ -10,6 +10,64 @@ import (
 	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
+func TestHermesSessionSchedules(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HERMES_HOME", root)
+	db, err := sqlite3.Open(filepath.Join(root, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Exec(`CREATE TABLE messages(session_id,role,active,tool_calls,tool_call_id,content);
+	INSERT INTO messages VALUES ('chat','assistant',1,'[{"id":"a","function":{"name":"cronjob_manage","arguments":"{\"action\":\"create\"}"}},{"id":"b","function":{"name":"cronjob","arguments":{"action":"list"}}}]',null,null),
+	('chat','tool',1,null,'a','{"success":true,"job_id":"one"}'),
+	('other','tool',1,null,'a','{"success":true,"job_id":"foreign"}'),
+	('chat','tool',1,null,'b','{"success":true,"job_id":"listed"}');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "cron"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "cron", "jobs.json")
+	const data = `{"jobs":[{"id":"one","name":"Check","enabled":true,"schedule":{"kind":"once"},"next_run_at":"2099-01-01T10:00:00+08:00"},{"id":"foreign","enabled":true,"next_run_at":"2099-01-01T10:00:00Z"},{"id":"listed","enabled":true,"next_run_at":"2099-01-01T10:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListSchedules(t.Context(), ProviderHermes, "chat")
+	if err != nil || len(got) != 1 || !got[0].Once || got[0].Name != "Check" || got[0].Next.UTC().Hour() != 2 {
+		t.Fatalf("Hermes timers: %+v, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"jobs":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ListSchedules(t.Context(), ProviderHermes, "chat"); err != nil || len(got) != 0 {
+		t.Fatalf("deleted timer: %+v, %v", got, err)
+	}
+}
+
+func TestDSHSessionSchedules(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DSH_HOME", root)
+	dir := filepath.Join(root, "storages")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const data = `{"unit":{"name":"schedule","version":2},"tables":{"tasks":{
+		"a":{"target":{"kind":"session","sessionId":"chat"},"record":{"id":"a","kind":"at","title":"Review","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"b":{"target":{"kind":"new","sessionId":"chat"},"sessionId":"chat","record":{"id":"b","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"c":{"target":{"kind":"session","sessionId":"other"},"sessionId":"chat","record":{"id":"c","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"d":{"sessionId":"chat","status":"paused","record":{"id":"d","kind":"at","scheduledAt":"2099-01-01T12:00:00Z"}},
+		"e":{"sessionId":"chat","status":"active","record":{"id":"e","kind":"every","everySeconds":300,"scheduledAt":"2099-01-02T12:00:00Z"}}
+	}}}`
+	if err := os.WriteFile(filepath.Join(dir, "schedule.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListSchedules(t.Context(), ProviderDSH, "chat")
+	if err != nil || len(got) != 2 || !got[0].Once || got[0].Name != "Review" || got[1].Interval != "5 min" {
+		t.Fatalf("DSH timers: %+v, %v", got, err)
+	}
+}
+
 func TestCodexSessionSchedules(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CODEX_HOME", root)

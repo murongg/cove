@@ -246,3 +246,27 @@ func TestAgentTaskQueue(t *testing.T) {
 		t.Fatalf("delivery %q, queue %v", sent, th.Queue)
 	}
 }
+
+type timerFixture struct{ name string }
+
+func (f *timerFixture) Watch(ctx context.Context, yield func([]agent.Schedule) bool) {
+	yield([]agent.Schedule{{ID: "mock-timer", Name: f.name}})
+	<-ctx.Done()
+}
+
+func TestResumedSessionTimers(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.SessionID = false, ProviderQwen, "chat"
+	a.Sync()
+	tt.Frame()
+	for _, name := range []string{"First timer", "Replacement timer"} {
+		source := &timerFixture{name}
+		a.applyAgentEvent(th, &Message{ID: "turn"}, agent.Event{Kind: agent.EventSession, SessionID: "chat", SessionTimers: source}, nil, false)
+		frameUntil(t, tt, name, func() bool { return tt.HasText(name) })
+	}
+	if tt.HasText("First timer") {
+		t.Fatal("resumed chat retained an old worker's timers")
+	}
+}

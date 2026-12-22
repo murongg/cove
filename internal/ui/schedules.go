@@ -14,23 +14,39 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func scheduleTool(provider Provider, label, detail string) bool {
+	label = strings.ToLower(label)
+	switch provider {
+	case ProviderHermes:
+		return strings.Contains(label, "cronjob") || strings.Contains(detail, "job_id")
+	case ProviderDSH, ProviderCopilot:
+		return strings.Contains(label, "schedule")
+	case ProviderZCode:
+		return strings.Contains(label, "cron") || strings.Contains(detail, "automationId")
+	default:
+		return strings.Contains(label, "automation") || strings.Contains(detail, "nextDueAt")
+	}
+}
+
 func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	type scope struct {
 		provider Provider
 		session  string
+		timers   agent.TimerSource
 	}
 	current := ui.NewMemo(func() scope {
 		a.trackChat(&t.sessionRev)
 		if t.IsDemo || t.ForkPending || t.SessionID == "" {
 			return scope{}
 		}
-		return scope{t.Provider, t.SessionID}
+		return scope{t.Provider, t.SessionID, t.sessionTimers}
 	})
 	key := "timer-" + pane.ID + "-" + tab.ID
 	ui.DynamicOn(current.Get, func(src scope) {
 		var jobs []agent.Schedule
 		updated := ui.NewSignal(0)
-		if src.provider == ProviderCodex || src.provider == ProviderOpenCode {
+		switch src.provider {
+		case ProviderCodex, ProviderOpenCode, ProviderDSH, ProviderHermes, ProviderCopilot, ProviderZCode:
 			reload := ui.NewSignal(0)
 			ui.Dynamic(func() {
 				reload.Get()
@@ -55,7 +71,29 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 					stop = a.uiCtx.After(delay, func() { bumpSig(reload) })
 				})
 			})
-		} else if src.provider != ProviderClaude {
+		case ProviderQwen, ProviderAntigravity:
+			if src.timers == nil {
+				return
+			}
+			ctx, cancel := context.WithCancel(a.lifecycleContext())
+			ui.OnCleanup(cancel)
+			apply := func(rows []agent.Schedule) bool {
+				a.postOnUI(func() {
+					if ctx.Err() == nil {
+						jobs = rows
+						bumpSig(updated)
+					}
+				})
+				return ctx.Err() == nil
+			}
+			go func() {
+				src.timers.Watch(ctx, apply)
+				if ctx.Err() == nil {
+					apply(nil)
+				}
+			}()
+		case ProviderClaude, ProviderGrok:
+		default:
 			return
 		}
 		wall, anchor := time.Now(), a.uiCtx.Now()
@@ -68,7 +106,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 		}
 		ui.Dynamic(func() {
 			updated.Get()
-			if src.provider == ProviderClaude {
+			if src.provider == ProviderClaude || src.provider == ProviderGrok {
 				a.trackChat(&t.turnRev)
 				jobs = t.liveTimers
 			}

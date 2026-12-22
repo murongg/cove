@@ -235,6 +235,8 @@ func acpSlashCommands(list []acpAvailableCommand) []SlashCommand {
 }
 
 type acpUpdate struct {
+	Meta struct{ ToolName, Source string } `json:"_meta"`
+
 	SessionUpdate     string                `json:"sessionUpdate"`
 	Text              string                `json:"text"`
 	Content           json.RawMessage       `json:"content"`
