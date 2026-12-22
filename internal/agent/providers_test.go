@@ -17,6 +17,10 @@ import (
 
 func TestMain(m *testing.M) {
 	if bin := os.Getenv("COVE_TEST_ACP_BINARY"); bin != "" && strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == bin {
+		if bin == "opencode" && os.Getenv("COVE_TEST_AUTOMATION_LOG") != "" {
+			runAutomationFixture()
+			os.Exit(0)
+		}
 		want := map[string][]string{
 			"copilot": {"--acp"}, "qwen": {"--acp"}, "kiro-cli": {"acp"}, "cline": {"--acp"},
 			"omp": {"acp"}, "codebuddy": {"--acp"}, "cursor-agent": {"--disable-auto-update", "acp"},

@@ -286,15 +286,16 @@ type App struct {
 
 	// openTerminal and openAgentTerminal create real libghostty-vt PTYs on
 	// demand; tests disable both to stay deterministic and headless.
-	openTerminal          func(dir string, env []string) (*terminal.Terminal, error)
-	openAgentTerminal     func(dir string, command []string, env []string) (*terminal.Terminal, error)
-	history               historyImport
-	historyChecked        map[string]bool
-	listSessions          func(context.Context, agent.Provider) ([]agent.LocalSession, error)
-	listSchedules         func(context.Context, agent.Provider, string) ([]agent.Schedule, error)
-	pickHistoryDir        func(string) string
-	loadSessionTranscript func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
-	onDiffRefreshDone     func()
+	openTerminal           func(dir string, env []string) (*terminal.Terminal, error)
+	openAgentTerminal      func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	history                historyImport
+	historyChecked         map[string]bool
+	listSessions           func(context.Context, agent.Provider) ([]agent.LocalSession, error)
+	listSchedules          func(context.Context, agent.Provider, string) ([]agent.Schedule, error)
+	deleteOpenCodeSchedule func(context.Context, string, string) error
+	pickHistoryDir         func(string) string
+	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	onDiffRefreshDone      func()
 }
 
 // NewApp initializes Cove with Arc UI Pro sample worktree data and two open

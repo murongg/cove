@@ -99,10 +99,45 @@ func openCodeSchedules(ctx context.Context, session string) ([]Schedule, error) 
 	if err != nil {
 		return nil, err
 	}
+	return listOpenCodeTimers(ctx, bin, session)
+}
+
+func listOpenCodeTimers(ctx context.Context, bin, session string) ([]Schedule, error) {
+	raw, err := openCodeAutomation(ctx, bin, "list", "sessionID="+session)
+	if err != nil {
+		return nil, err
+	}
+	return parseOpenCodeSchedules(raw, session)
+}
+
+var automationID = regexp.MustCompile(`^aut_[a-zA-Z0-9_-]+$`)
+
+func DeleteOpenCodeSchedule(ctx context.Context, session, id string) error {
+	if strings.TrimSpace(session) == "" || !automationID.MatchString(id) {
+		return os.ErrInvalid
+	}
+	bin, err := ResolveCLI("opencode")
+	if err != nil {
+		return err
+	}
+	// The delete endpoint takes only an ID. Recheck ownership with the same
+	// CLI immediately before deleting, even if the row is still visible.
+	jobs, err := listOpenCodeTimers(ctx, bin, session)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(jobs, func(j Schedule) bool { return j.ID == id }) {
+		return os.ErrNotExist
+	}
+	_, err = openCodeAutomation(ctx, bin, "delete", "automationID="+id)
+	return err
+}
+
+func openCodeAutomation(ctx context.Context, bin, operation, param string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	// OpenCode applies --param to the operation ID, not the raw GET path.
-	cmd := newAgentProcess(exec.CommandContext(ctx, bin, "api", "experimental.automation.list", "--param", "sessionID="+session))
+	// OpenCode applies --param only when addressed by operation ID.
+	cmd := newAgentProcess(exec.CommandContext(ctx, bin, "api", "experimental.automation."+operation, "--param", param))
 	cmd.Dir, _ = os.UserHomeDir()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -116,10 +151,7 @@ func openCodeSchedules(ctx context.Context, session string) ([]Schedule, error) 
 	if waitErr := cmd.Wait(); waitErr != nil {
 		return nil, waitErr
 	}
-	if err != nil {
-		return nil, err
-	}
-	return parseOpenCodeSchedules(raw, session)
+	return raw, err
 }
 
 func parseOpenCodeSchedules(raw []byte, session string) ([]Schedule, error) {
