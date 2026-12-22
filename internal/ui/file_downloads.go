@@ -437,8 +437,7 @@ func extractLinkedLocalDeliverableFiles(mdText, worktreePath string) []string {
 	if strings.TrimSpace(mdText) == "" || !strings.Contains(mdText, ".") {
 		return nil
 	}
-	doc := parser.New(parser.Default)
-	doc.Set(mdText)
+	doc := localMarkdownDoc(mdText, worktreePath)
 	seen := make(map[string]bool)
 	var out []string
 

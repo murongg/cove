@@ -29,7 +29,8 @@ var (
 	reDigitsOnly       = regexp.MustCompile(`^[1-9][0-9]*$`)
 	reGitHubHexSHA     = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 	reGitHubLineFrag   = regexp.MustCompile(`^L[1-9][0-9]*(?:-L?[1-9][0-9]*)?$`)
-	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>"]+`)
+	reUserInlineURL    = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>"]+|\[[^\[\]\r\n]+\]\(`)
+	reLinkScheme       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 	reBareFileURLInTxt = regexp.MustCompile(`(?i)file://[^\s<>"]+`)
 )
 
@@ -486,18 +487,29 @@ func formatAssistantMarkdown(src, worktreePath string, streaming bool) string {
 
 // A space in an unbracketed destination makes Markdown treat the entire
 // link as text. Find its closing delimiter without splitting names like (2).
-func spacedFileDestination(s string) string {
+func localLinkDestination(s string) string {
+	if s == "" || s[0] <= ' ' || s[0] == '#' {
+		return ""
+	}
+	if reLinkScheme.MatchString(s) && !isFileURL(s) && !filepath.IsAbs(s) {
+		return ""
+	}
 	depth := 0
 	for i, r := range s {
 		switch r {
-		case '\n', '\r', '<', '>':
+		case '\n', '\r', '<', '>', '`':
 			return ""
+		case ']':
+			if strings.HasPrefix(s[i:], "](") {
+				return ""
+			}
 		case '(':
 			depth++
 		case ')':
 			if depth == 0 {
-				if strings.Contains(s[:i], " ") {
-					return s[:i]
+				dest := s[:i]
+				if strings.ContainsAny(dest, `/\`) || filepath.Ext(dest) != "" {
+					return dest
 				}
 				return ""
 			}
@@ -507,19 +519,71 @@ func spacedFileDestination(s string) string {
 	return ""
 }
 
+func isFileURL(s string) bool {
+	return len(s) >= len("file://") && strings.EqualFold(s[:len("file://")], "file://")
+}
+
+// Bare URLs have no closing delimiter. Extend across spaces only to an
+// existing file, bounding the search so a long paragraph stays cheap.
+func bareFileURL(s string, tokenEnd int, worktree string) string {
+	raw := trimURLTrailingPunct(s[:tokenEnd])
+	if worktree == "" || tokenEnd == len(s) || s[tokenEnd] != ' ' || len(raw) != tokenEnd {
+		return raw
+	}
+	if cachedLocalStat(resolveLocalFilePath(raw, worktree)).exists {
+		return raw
+	}
+	for start, words := tokenEnd+1, 0; start < len(s) && words < 8; words++ {
+		end := strings.IndexAny(s[start:], " \t\r\n<>\"`")
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += start
+		}
+		if strings.Contains(s[start:end], ".") {
+			candidate := trimURLTrailingPunct(s[:end])
+			path := resolveLocalFilePath(candidate, worktree)
+			if st := cachedLocalStat(path); st.exists && !st.isDir {
+				return candidate
+			}
+		}
+		if end == len(s) || s[end] != ' ' {
+			break
+		}
+		start = end + 1
+	}
+	return raw
+}
+
+// Use the same link boundaries for the transcript, gallery and file cards.
+func localMarkdownDoc(src, worktree string) *parser.Document {
+	doc := parser.New(parser.Default)
+	doc.Set(src)
+	if strings.Contains(src, " ") && (strings.Contains(src, "](") || reBareFileURLInTxt.MatchString(src)) {
+		if formatted := formatParsedLinks(doc, worktree, false); formatted != src {
+			doc.Set(formatted)
+		}
+	}
+	return doc
+}
+
 // formatMarkdownLinks rewrites bare GitHub, GitLab, Feishu/Lark doc, file://,
 // and long web URLs (plus redundant links whose label repeats the raw URL) into
 // compact Markdown links for display. Parsing with mygo's Markdown parser
 // guarantees code blocks, inline code, custom link labels, and surrounding CJK
 // punctuation stay untouched.
 func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
-	if !hasLinkCandidate(src) {
+	if !hasLinkCandidate(src) && !strings.Contains(src, "](") {
 		return src
 	}
 
 	doc := parser.New(parser.Default)
 	doc.Set(src)
+	return formatParsedLinks(doc, worktreePath, streaming)
+}
 
+func formatParsedLinks(doc *parser.Document, worktreePath string, streaming bool) string {
+	src := doc.Source()
 	var reps []mdReplacement
 	for bi := 1; bi < doc.Len(); bi++ {
 		in := doc.Inlines(bi)
@@ -579,19 +643,31 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 					continue
 				}
 				seg := src[n.Start:n.End]
+				for offset := 0; offset < len(seg); {
+					i := strings.Index(seg[offset:], "](")
+					if i < 0 {
+						break
+					}
+					offset += i + 2
+					start := n.Start + offset
+					// A #number in a filename can split the destination across inlines.
+					dest := localLinkDestination(src[start:])
+					if strings.Contains(dest, " ") {
+						path := cleanMarkdownDest(dest)
+						reps = append(reps, mdReplacement{start, start + len(path), "<" + path + ">"})
+						offset += len(dest)
+					}
+				}
 				if !strings.Contains(strings.ToLower(seg), "file://") {
 					continue
 				}
 				for _, loc := range reBareFileURLInTxt.FindAllStringIndex(seg, -1) {
 					start := n.Start + loc[0]
 					if strings.HasSuffix(src[:start], "](") {
-						if dest := spacedFileDestination(seg[loc[0]:]); dest != "" {
-							reps = append(reps, mdReplacement{start: start, end: start + len(dest), text: "<" + dest + ">"})
-						}
 						// Never turn a partial destination into a nested bare link.
 						continue
 					}
-					raw := trimURLTrailingPunct(seg[loc[0]:loc[1]])
+					raw := bareFileURL(seg[loc[0]:], loc[1]-loc[0], worktreePath)
 					if raw == "" {
 						continue
 					}
@@ -670,42 +746,50 @@ func escapeUserPlainSegment(seg string) string {
 	return escaped
 }
 
-// formatUserMessageLinksAsMarkdown converts a user message containing http(s)://
-// or file:// URLs into safe Markdown where only the URLs render as clickable
-// abbreviated links with icons, while all surrounding user text keeps its exact
-// literal characters (underscores, hashes, bullets, line breaks).
+// Render explicit local links and bare URLs while keeping surrounding user
+// text literal (underscores, hashes, bullets, line breaks).
 func formatUserMessageLinksAsMarkdown(raw, worktreePath string) (string, bool) {
-	if !hasLinkCandidate(raw) {
+	if !hasLinkCandidate(raw) && !strings.Contains(raw, "](") {
 		return "", false
 	}
-	locs := reUserInlineURL.FindAllStringIndex(raw, -1)
-	if len(locs) == 0 {
-		return "", false
-	}
-
 	var b strings.Builder
 	b.Grow(len(raw) + 32)
 	pos := 0
-	matched := false
-	for _, loc := range locs {
-		if loc[0] < pos {
+	for offset := 0; offset < len(raw); {
+		loc := reUserInlineURL.FindStringIndex(raw[offset:])
+		if loc == nil {
+			break
+		}
+		start := offset + loc[0]
+		offset += loc[1]
+		token := raw[start:offset]
+		if token[0] == '[' {
+			dest := localLinkDestination(raw[offset:])
+			if dest != "" {
+				b.WriteString(escapeUserPlainSegment(raw[pos:start]))
+				b.WriteString(formatMarkdownLink(token[1:len(token)-2], cleanMarkdownDest(dest)))
+				offset += len(dest) + 1
+				pos = offset
+			}
 			continue
 		}
-		candidate := trimURLTrailingPunct(raw[loc[0]:loc[1]])
+		candidate := trimURLTrailingPunct(token)
+		if isFileURL(token) {
+			candidate = bareFileURL(raw[start:], len(token), worktreePath)
+		}
 		if candidate == "" {
 			continue
 		}
-		urlEnd := loc[0] + len(candidate)
-		b.WriteString(escapeUserPlainSegment(raw[pos:loc[0]]))
+		b.WriteString(escapeUserPlainSegment(raw[pos:start]))
 		label := candidate
 		if short, ok := abbreviateDisplayURL(candidate, worktreePath); ok {
 			label = short
 		}
 		b.WriteString(formatMarkdownLink(label, candidate))
-		pos = urlEnd
-		matched = true
+		pos = start + len(candidate)
+		offset = max(offset, pos)
 	}
-	if !matched {
+	if pos == 0 {
 		return "", false
 	}
 	b.WriteString(escapeUserPlainSegment(raw[pos:]))

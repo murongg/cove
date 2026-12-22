@@ -38,6 +38,7 @@ const (
 var (
 	// Matches bare file:// URLs inside plain Markdown text runs.
 	reBareFileURL = regexp.MustCompile(`file://[^\s)>"'` + "`" + `]+`)
+	reFilePercent = regexp.MustCompile(`%[0-9a-fA-F]{2}|%`)
 	// Matches #L12, #L12-L34, or #L12:5 line/column fragments.
 	reHashLineFrag = regexp.MustCompile(`^L?(\d+)(?::(\d+))?(?:-L?\d+(?::\d+)?)?$`)
 	// Matches trailing :12, :12:5, or :12-34 line/column/range suffixes on file paths.
@@ -66,7 +67,7 @@ func cleanMarkdownDest(raw string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] == ' ' || s[i] == '\t' {
 			rest := strings.TrimSpace(s[i+1:])
-			if strings.HasPrefix(rest, `"`) || strings.HasPrefix(rest, `'`) || strings.HasPrefix(rest, "(") {
+			if len(rest) >= 2 && (rest[0] == '"' || rest[0] == '\'') && rest[len(rest)-1] == rest[0] {
 				s = s[:i]
 				break
 			}
@@ -100,8 +101,27 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 		rawNonFile string
 		line, col  int
 	)
+	// Only the final line anchor is metadata. Earlier hashes can be part of
+	// the filename, e.g. report#2.md#L3.
+	if hash := strings.LastIndexByte(s, '#'); hash > 0 {
+		line, col = parseLineFragment(s[hash+1:])
+		if line > 0 {
+			s = s[:hash]
+		}
+	}
 	if strings.HasPrefix(lower, "file://") {
-		u, err := url.Parse(s)
+		uri := strings.ReplaceAll(s, "#", "%23")
+		u, err := url.Parse(uri)
+		if err != nil && strings.Contains(uri, "%") {
+			// Raw filenames can contain a literal percent alongside URL escapes.
+			uri = reFilePercent.ReplaceAllStringFunc(uri, func(token string) string {
+				if token == "%" {
+					return "%25"
+				}
+				return token
+			})
+			u, err = url.Parse(uri)
+		}
 		if err != nil {
 			return "", 0, 0
 		}
@@ -118,17 +138,9 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 			urlPath = urlPath[1:]
 		}
 		path = filepath.FromSlash(urlPath)
-		if u.Fragment != "" {
-			line, col = parseLineFragment(u.Fragment)
-		}
 	} else {
-		raw := s
-		if hashIdx := strings.IndexByte(raw, '#'); hashIdx > 0 {
-			line, col = parseLineFragment(raw[hashIdx+1:])
-			raw = raw[:hashIdx]
-		}
-		rawNonFile = raw
-		path = expandHome(raw)
+		rawNonFile = s
+		path = expandHome(s)
 	}
 
 	if line == 0 {
@@ -151,6 +163,11 @@ func parseLocalFileRef(rawURL, worktreePath string) (string, int, int) {
 		return filepath.Clean(p)
 	}
 	cleaned := resolveAgainstWorktree(path)
+	// Prefer an existing literal filename over a document section fragment.
+	if strings.Contains(s, "#") && line == 0 && !cachedLocalStat(cleaned).exists {
+		base, _, _ := strings.Cut(s, "#")
+		return parseLocalFileRef(base, worktreePath)
+	}
 	// Markdown destinations without file:// often percent-encode spaces/UTF-8
 	// (e.g. "dir%20space/%E6%88%AA%E5%9B%BE.png") or carry cache-busting query
 	// strings ("shot.png?v=1"). Fall back to those decoded variants only when the
@@ -382,8 +399,7 @@ func extractLinkedLocalImages(mdText, worktreePath string) []string {
 	if strings.TrimSpace(mdText) == "" || !hasImageCandidate(mdText) {
 		return nil
 	}
-	doc := parser.New(parser.Default)
-	doc.Set(mdText)
+	doc := localMarkdownDoc(mdText, worktreePath)
 	return extractLinkedLocalImagesFromDoc(doc, worktreePath)
 }
 
@@ -1335,8 +1351,7 @@ func collectThreadImages(t *Thread) []string {
 		if !hasImageCandidate(displayText) && !strings.Contains(displayText, "![") {
 			continue
 		}
-		doc := parser.New(parser.Default)
-		doc.Set(displayText)
+		doc := localMarkdownDoc(displayText, t.WorktreePath)
 		for bi := 1; bi < doc.Len(); bi++ {
 			b := doc.Block(bi)
 			if b.Kind != parser.Paragraph && b.Kind != parser.Heading && b.Kind != parser.TableCell {
