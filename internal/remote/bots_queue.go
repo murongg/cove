@@ -198,15 +198,19 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 			Text:  fmt.Sprintf("%s received your message on remote host.", b.Name),
 		})
 	}
-	// Reload bot so sessionID reflects the latest completed turn.
+	// Sync peer/sidecar updates (connectors, MEMORY.md, SOUL.md) before reading
+	// chat session metadata and building the Turn-1 prompt.
+	mcpServers := h.mgr.ResolveMCPServers(b.ID)
 	if fresh := h.mgr.BotByID(b.ID); fresh != nil {
 		b = fresh
 	}
 	sessionID := ""
+	generation := ""
 	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			generation = ch.SessionCacheGeneration
 			handover = ch.HandoverSummary
 			break
 		}
@@ -227,17 +231,18 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 		prompt = buildRemoteBotFirstTurnPrompt(b, prompt, handover)
 	}
 	req := agent.RunRequest{
-		Provider:     prov,
-		WorktreePath: workDir,
-		Prompt:       prompt,
-		SessionID:    sessionID,
-		Model:        strings.TrimSpace(b.Model),
-		Effort:       strings.TrimSpace(b.Effort),
-		ServiceTier:  strings.TrimSpace(b.ServiceTier),
-		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
-		ThreadID:     "bot::" + b.ID + "::" + chatID,
-		MCPServers:   h.mgr.ResolveMCPServers(b.ID),
-		Environment:  h.mgr.ControlEnv(b.ID, chatID, nil),
+		Provider:               prov,
+		WorktreePath:           workDir,
+		Prompt:                 prompt,
+		SessionID:              sessionID,
+		SessionCacheGeneration: generation,
+		Model:                  strings.TrimSpace(b.Model),
+		Effort:                 strings.TrimSpace(b.Effort),
+		ServiceTier:            strings.TrimSpace(b.ServiceTier),
+		Mode:                   bots.ParsePermissionMode(prov, b.PermissionMode),
+		ThreadID:               "bot::" + b.ID + "::" + chatID,
+		MCPServers:             mcpServers,
+		Environment:            h.mgr.ControlEnv(b.ID, chatID, nil),
 	}
 	botID := b.ID
 	runKey := "chat:" + botID + ":" + chatID

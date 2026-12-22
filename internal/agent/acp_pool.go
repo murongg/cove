@@ -505,7 +505,9 @@ func startACPWithPool(
 	req RunRequest,
 	onEvent func(Event),
 ) (*RunHandle, error) {
-	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession
+	// Ephemeral/NoTools turns (e.g. background memory distillation) must never
+	// reuse or evict an interactive warm worker sharing the same ThreadID.
+	pooled := pool != nil && strings.TrimSpace(req.ThreadID) != "" && !req.ForkSession && !req.Ephemeral && !req.NoTools
 	monitorOpenCode := req.Provider == ProviderOpenCode && req.MonitorTasks
 	if !pooled && !supportsACPCLISessions(req.Provider) && !monitorOpenCode {
 		return startACP(ctx, binPath, cfg, req, onEvent)
@@ -541,6 +543,13 @@ func startACPWithPool(
 		// ACP passes mcpServers on session/new and session/resume rather than
 		// CLI argv; hash them into sig so MCP changes recycle the warm worker.
 		sig += "\x1f" + mcpSig
+	}
+	if cfg.SendAddDirs {
+		if extra := cleanUniqueDirs(req.AddDirs); len(extra) > 0 {
+			// Providers that pass additionalDirectories via session RPC also need
+			// worker recycling when AddDirs changes.
+			sig += "\x1fadd-dirs:" + strings.Join(extra, "\x00")
+		}
 	}
 	var worker *acpPersistentWorker
 	if pooled {

@@ -603,10 +603,13 @@ func (m *Manager) AutoResetChatSession(ctx context.Context, botID, chatID, trigg
 		return false, nil
 	}
 	now := time.Now().UTC()
+	resetID := "ctx-" + newID()
 	ch.SessionID = ""
+	// A warm ACP worker can keep its previous session even with an empty session ID.
+	ch.SessionCacheGeneration = resetID
 	ch.HandoverSummary = handover
 	ch.Messages = append(ch.Messages, BotMessage{
-		ID:          "ctx-" + newID(),
+		ID:          resetID,
 		Kind:        MessageKindContextReset,
 		TriggerKind: triggerKind,
 		BotID:       live.ID,

@@ -705,10 +705,11 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 		model = a.DefaultModels[Provider(prov)]
 	}
 	promptWithFiles, imgPaths, filePaths := buildAgentPromptWithFiles(userText, atts)
+	locale := a.lang()
 	req := agent.RunRequest{
 		Provider:               prov,
 		WorktreePath:           workDir,
-		Prompt:                 buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == "", handover),
+		Prompt:                 buildBotTurnPrompt(b, locale, promptWithFiles, sessionID == "", handover),
 		SessionID:              sessionID,
 		SessionCacheGeneration: generation,
 		Images:                 imgPaths,
@@ -733,6 +734,13 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 			_ = os.MkdirAll(r.WorktreePath, 0o700)
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
 			r.Environment = mgr.ControlEnv(botID, chatID, nil)
+			if r.SessionID == "" {
+				// Rebuild Turn-1 prompt after ResolveMCPServersContext synced disk
+				// sidecars so fresh SOUL.md, MEMORY.md, and CLI connectors take effect.
+				if fresh := mgr.BotByID(botID); fresh != nil {
+					r.Prompt = buildBotTurnPrompt(fresh, locale, promptWithFiles, true, handover)
+				}
+			}
 		},
 		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
 		func(sid, answer string) {

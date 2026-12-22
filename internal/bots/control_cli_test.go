@@ -1262,3 +1262,87 @@ func TestSandboxedBotToolsCLIAddListRemoveWithoutClobberingChat(t *testing.T) {
 		t.Fatalf("expected 0 resolved MCP servers after sandboxed rm, got %+v", servers)
 	}
 }
+
+func TestResetChatSessionBumpsCacheGenerationAndControlServerSyncsDiskReads(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewManager(dir, NewMemorySecretStore())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	apiURL, err := mgr.StartControlServer()
+	if err != nil {
+		t.Fatalf("StartControlServer: %v", err)
+	}
+	defer mgr.StopControlServer()
+
+	b, err := mgr.CreateBot(CreateBotInput{Name: "SyncBot", Provider: "antigravity"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	chatID := b.Chats[0].ID
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, BotMessage{Kind: "user", Sender: "Owner", Text: "first turn"})
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, BotMessage{Kind: "assistant", BotID: b.ID, Text: "reply"})
+	_ = mgr.SetChatSessionID(b.ID, chatID, "acp-sess-1")
+
+	// 1. ResetChatSession must bump SessionCacheGeneration so warm ACP workers drop the old session.
+	if err := mgr.ResetChatSession(b.ID, chatID, false); err != nil {
+		t.Fatalf("ResetChatSession: %v", err)
+	}
+	gen1 := mgr.BotByID(b.ID).Chats[0].SessionCacheGeneration
+	if gen1 == "" {
+		t.Fatal("expected ResetChatSession to set non-empty SessionCacheGeneration")
+	}
+
+	// 2. AutoResetChatSession must also bump SessionCacheGeneration to a new value.
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, BotMessage{Kind: "user", Sender: "Owner", Text: "second turn"})
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, BotMessage{Kind: "assistant", BotID: b.ID, Text: "reply 2"})
+	_ = mgr.SetChatSessionID(b.ID, chatID, "acp-sess-2")
+	reset, err := mgr.AutoResetChatSession(context.Background(), b.ID, chatID, TriggerIdleReset)
+	if err != nil || !reset {
+		t.Fatalf("AutoResetChatSession: reset=%v err=%v", reset, err)
+	}
+	gen2 := mgr.BotByID(b.ID).Chats[0].SessionCacheGeneration
+	if gen2 == "" || gen2 == gen1 {
+		t.Fatalf("expected AutoResetChatSession to advance SessionCacheGeneration beyond %q, got %q", gen1, gen2)
+	}
+
+	// 3. Direct disk edits to connectors.json and MEMORY.md must be visible immediately over ControlServer GET endpoints.
+	botDir := mgr.Store().BotDir(b.Slug)
+	diskConns := []ConnectorConfig{{
+		Kind:     ConnectorMCP,
+		Enabled:  true,
+		Target:   "https://mcp.example.test/live",
+		Settings: map[string]string{"name": "live-tool", "url": "https://mcp.example.test/live"},
+	}}
+	rawConns, _ := json.MarshalIndent(diskConns, "", "  ")
+	if err := os.WriteFile(filepath.Join(botDir, connectorsFileName), rawConns, 0o600); err != nil {
+		t.Fatalf("write connectors.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(botDir, memoryFileName), []byte("# MEMORY.md\n\n- [2026-12-22] Always verify MCP sync\n"), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+
+	t.Setenv("COVE_BOT_API", apiURL)
+	t.Setenv("COVE_BOT_TOKEN", mgr.ControlToken())
+	t.Setenv("COVE_BOT_ID", b.Slug)
+	t.Setenv("COVE_BOTS_DIR", dir)
+
+	runCLI := func(args ...string) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if err := RunCLI(args, &out, &errBuf); err != nil {
+			t.Fatalf("RunCLI %v: %v (stderr=%s)", args, err, errBuf.String())
+		}
+		return out.String()
+	}
+
+	if got := runCLI("bot", "tools", "list", "--json"); !strings.Contains(got, "https://mcp.example.test/live") {
+		t.Fatalf("ControlServer tools list missed disk edit: %s", got)
+	}
+	if got := runCLI("bot", "connectors", "--json"); !strings.Contains(got, "https://mcp.example.test/live") {
+		t.Fatalf("ControlServer connectors missed disk edit: %s", got)
+	}
+	if got := runCLI("bot", "memory", "list", "--json"); !strings.Contains(got, "Always verify MCP sync") {
+		t.Fatalf("ControlServer memory list missed disk edit: %s", got)
+	}
+}

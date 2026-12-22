@@ -683,7 +683,8 @@ func TestHelperACPPoolServer(t *testing.T) {
 	promptCount := 0
 	resumed := false
 	var mcpNames []string
-	recordMCPs := func(raw json.RawMessage) {
+	var addDirs []string
+	recordSessionParams := func(raw json.RawMessage) {
 		var p struct {
 			MCPServers []struct {
 				Name    string `json:"name"`
@@ -692,6 +693,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 					Value string `json:"value"`
 				} `json:"headers"`
 			} `json:"mcpServers"`
+			AdditionalDirectories []string `json:"additionalDirectories"`
 		}
 		if json.Unmarshal(raw, &p) != nil {
 			return
@@ -706,6 +708,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			}
 			mcpNames = append(mcpNames, entry)
 		}
+		addDirs = append(addDirs[:0], p.AdditionalDirectories...)
 	}
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -721,7 +724,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			initCount++
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"protocolVersion": 1}})
 		case "session/new":
-			recordMCPs(msg.Params)
+			recordSessionParams(msg.Params)
 			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"child","update":{"sessionUpdate":"session_info_update","title":"Early child title"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 			write(map[string]any{
@@ -740,7 +743,7 @@ func TestHelperACPPoolServer(t *testing.T) {
 			})
 		case "session/resume", "session/load":
 			resumed = true
-			recordMCPs(msg.Params)
+			recordSessionParams(msg.Params)
 			write(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"pool-sess-1","update":{"sessionUpdate":"session_info_update","title":"Resumed task"}}`)})
 			write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"sessionId": "pool-sess-1"}})
 		case "session/set_mode", "session/set_model", "session/set_config_option":
@@ -779,6 +782,9 @@ func TestHelperACPPoolServer(t *testing.T) {
 			reply := fmt.Sprintf("inits=%d prompts=%d res=%v", initCount, promptCount, sawResourceLink)
 			if len(mcpNames) > 0 {
 				reply += " mcps=" + strings.Join(mcpNames, ",")
+			}
+			if len(addDirs) > 0 {
+				reply += " dirs=" + strings.Join(addDirs, ",")
 			}
 			write(map[string]any{
 				"jsonrpc": "2.0",
@@ -983,6 +989,74 @@ func TestACPSessionPoolReloadsOnMCPChange(t *testing.T) {
 	// Removing all MCP servers must also invalidate the warm worker.
 	if got := runTurn("fifth", "pool-sess-1", nil); got != "inits=1 prompts=1 res=false" {
 		t.Fatalf("turn 5 = %q, want fresh worker resumed with no MCP servers", got)
+	}
+}
+
+func TestACPSessionPoolEphemeralAndAddDirsIsolation(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("COVE_TEST_ACP_POOL", "1")
+	workDir := t.TempDir()
+	extraA := filepath.Join(workDir, "repo-a")
+	extraB := filepath.Join(workDir, "repo-b")
+
+	pool := newACPSessionPool()
+	defer pool.CloseAll()
+
+	runTurn := func(req RunRequest, sendAddDirs bool) string {
+		var mu sync.Mutex
+		var text string
+		req.Provider = ProviderAntigravity
+		req.WorktreePath = workDir
+		h, err := startACPWithPool(
+			context.Background(),
+			pool,
+			exe,
+			acpConfig{
+				Label:        "test acp",
+				ProviderName: "TestACP",
+				Args:         []string{"-test.run=^TestHelperACPPoolServer$"},
+				ModeID:       "auto",
+				SendAddDirs:  sendAddDirs,
+			},
+			req,
+			func(ev Event) {
+				if ev.Kind == EventText {
+					mu.Lock()
+					text += ev.Text
+					mu.Unlock()
+				}
+			},
+		)
+		if err != nil {
+			t.Fatalf("startACPWithPool: %v", err)
+		}
+		select {
+		case <-h.Done():
+		case <-time.After(10 * time.Second):
+			h.Cancel()
+			t.Fatal("timed out waiting for pooled ACP turn")
+		}
+		return text
+	}
+
+	// 1. Interactive turn warms the pool with extraA.
+	if got := runTurn(RunRequest{ThreadID: "bot::demo::auto", Prompt: "turn1", AddDirs: []string{extraA}}, true); got != "inits=1 prompts=1 res=false dirs="+extraA {
+		t.Fatalf("turn 1 = %q", got)
+	}
+	// 2. An Ephemeral / NoTools turn on the same ThreadID must NOT reuse or evict the warm worker.
+	if got := runTurn(RunRequest{ThreadID: "bot::demo::auto", Prompt: "distill", Ephemeral: true, NoTools: true}, true); got != "inits=1 prompts=1 res=false" {
+		t.Fatalf("ephemeral turn = %q, want isolated unpooled worker", got)
+	}
+	// 3. The original warm worker must still be intact for an identical interactive turn.
+	if got := runTurn(RunRequest{ThreadID: "bot::demo::auto", SessionID: "pool-sess-1", Prompt: "turn2", AddDirs: []string{extraA}}, true); got != "inits=1 prompts=2 res=false dirs="+extraA {
+		t.Fatalf("turn 2 = %q, want warm worker still reusable after ephemeral turn", got)
+	}
+	// 4. Changing AddDirs with SendAddDirs=true must recycle the warm worker and resume with updated dirs.
+	if got := runTurn(RunRequest{ThreadID: "bot::demo::auto", SessionID: "pool-sess-1", Prompt: "turn3", AddDirs: []string{extraA, extraB}}, true); got != "inits=1 prompts=1 res=false dirs="+extraA+","+extraB {
+		t.Fatalf("turn 3 = %q, want fresh worker resumed with updated AddDirs", got)
 	}
 }
 

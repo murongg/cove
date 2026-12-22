@@ -268,6 +268,7 @@ func (cs *ControlServer) handleBotsList(w http.ResponseWriter, r *http.Request) 
 		writeControlError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	cs.mgr.SyncWorkspace()
 	type botSummary struct {
 		ID           string   `json:"id"`
 		Slug         string   `json:"slug"`
@@ -310,6 +311,11 @@ func (cs *ControlServer) handleBotRoute(w http.ResponseWriter, r *http.Request) 
 	}
 	if len(parts) >= 4 {
 		action = parts[3]
+	}
+	if r.Method == http.MethodGet {
+		// Sync peer edits and direct/sandboxed sidecar writes before serving reads.
+		cs.mgr.SyncWorkspace()
+		cs.mgr.SyncBotSidecars(botKey)
 	}
 
 	switch resource {

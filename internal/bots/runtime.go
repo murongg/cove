@@ -4016,6 +4016,9 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 	for i := range bot.Chats {
 		if bot.Chats[i].ID == chatID {
 			bot.Chats[i].SessionID = ""
+			resetID := "ctx-" + newID()
+			// A warm ACP worker can keep its previous session even with an empty session ID.
+			bot.Chats[i].SessionCacheGeneration = resetID
 			if clearMessages {
 				bot.Chats[i].Messages = nil
 				bot.Chats[i].HandoverSummary = ""
@@ -4025,7 +4028,7 @@ func (m *Manager) ResetChatSession(botID, chatID string, clearMessages bool) err
 				// Persist a single boundary marker between old and new context turns;
 				// skip empty chats and avoid stacking duplicate consecutive dividers.
 				bot.Chats[i].Messages = append(msgs, BotMessage{
-					ID:        "ctx-" + newID(),
+					ID:        resetID,
 					Kind:      MessageKindContextReset,
 					BotID:     bot.ID,
 					CreatedAt: now,

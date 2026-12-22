@@ -1758,3 +1758,97 @@ func TestRemoteBotQueueAutoDrainSteerAndCancel(t *testing.T) {
 	close(turn4.release)
 	<-turn4.done
 }
+
+func TestRemoteBotChatResetForwardsSessionCacheGenerationAndFreshSidecars(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	eng, err := core.NewEngine(core.Options{
+		PrefsPath: filepath.Join(tmp, "preferences.json"),
+		HostName:  "Remote Reset Host",
+		Version:   "v0.99.0",
+		HookPort:  "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.WaitBackgroundRuns)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "RemoteSyncBot", Provider: "antigravity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := b.Chats[0].ID
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: "before reset"})
+	_, _ = mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{Kind: "assistant", BotID: b.ID, Text: "done"})
+	_ = mgr.SetChatSessionID(b.ID, chatID, "remote-sess-old")
+
+	reqCh := make(chan agent.RunRequest, 2)
+	turnDone := make(chan struct{})
+	runner := &approvalFuncRunner{onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+		reqCh <- req
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer close(turnDone)
+			onEvent(agent.Event{Kind: agent.EventSession, SessionID: "remote-sess-new"})
+			onEvent(agent.Event{Kind: agent.EventText, Text: "ok"})
+			onEvent(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, runner)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	client, err := PairHost(ctx, ts.URL, code, "Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.ResetBotChat(ctx, b.ID, chatID); err != nil {
+		t.Fatalf("ResetBotChat: %v", err)
+	}
+	// Directly edit MEMORY.md on disk after reset; Turn 1 must pick it up without restart.
+	memPath := filepath.Join(mgr.Store().BotDir(b.Slug), "MEMORY.md")
+	if err := os.WriteFile(memPath, []byte("# MEMORY.md\n\n- [2026-12-22] Remote fresh memory fact\n"), 0o600); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+
+	if err := client.SendBotChatMessage(ctx, b.ID, chatID, "hello after reset"); err != nil {
+		t.Fatalf("SendBotChatMessage: %v", err)
+	}
+	select {
+	case req := <-reqCh:
+		if req.SessionID != "" {
+			t.Fatalf("expected empty SessionID after reset, got %q", req.SessionID)
+		}
+		if req.SessionCacheGeneration == "" {
+			t.Fatal("expected remote turn after ResetBotChat to carry non-empty SessionCacheGeneration")
+		}
+		if !strings.Contains(req.Prompt, "Remote fresh memory fact") {
+			t.Fatalf("expected Turn 1 prompt to include freshly synced MEMORY.md, got: %s", req.Prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for remote bot turn")
+	}
+	<-turnDone
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !srv.bots.isRunActive("chat:" + b.ID + ":" + chatID) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
