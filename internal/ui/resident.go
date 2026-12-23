@@ -46,6 +46,13 @@ func (a *App) StartResidentWorkspace() {
 	mgr := a.ensureBotsManager()
 	ctx := a.background.ctx
 	a.updateResidentSync(a.MobileSyncEnabled)
+	residentBotEvents := make(chan struct{}, 1)
+	go d.client.WatchBots(ctx, func() {
+		select {
+		case residentBotEvents <- struct{}{}:
+		default:
+		}
+	})
 	go func() {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
@@ -62,6 +69,7 @@ func (a *App) StartResidentWorkspace() {
 				return
 			case <-ticker.C:
 			case <-d.botChanges:
+			case <-residentBotEvents:
 			}
 			info, err := d.client.Sync(ctx, nil)
 			if mgr != nil {
@@ -126,6 +134,10 @@ func (a *App) applyResidentStatus(info remote.SyncStatus) {
 	}
 	if a.resident != nil && a.bots != nil && a.bots.mgr != nil && a.bots.mgr.Connectors().ApplyResidentStatus(info.ConnectorStatus) {
 		a.markBots()
+	}
+	if a.applyResidentBotRuns(info.BotActiveRuns) {
+		a.markBots()
+		a.markSidebar()
 	}
 	// Keep the staged-update modal in sync with live resident run counts so a
 	// busy warning clears automatically once background turns finish.

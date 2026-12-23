@@ -1750,6 +1750,20 @@ func TestSharedStreamingAndDelivery(t *testing.T) {
 	if len(msgs) != 3 || msgs[1].Text != "draft" || !msgs[1].Streaming || updates != 1 {
 		t.Fatalf("stream or delivery lost: messages=%d deliveries=%d", len(msgs), updates)
 	}
+
+	// Once the owner persists Streaming=false, subsequent reloads must not revive Streaming=true,
+	// and a peer that never owned the stream must pick up the owner's finalized reply.
+	if err = m.UpdateChatMessage(b.ID, home, msg.ID, func(msg *BotMessage) {
+		msg.Text = "final answer"
+		msg.Streaming = false
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	peer.SyncWorkspace()
+	peerMsgs := peer.BotByID(b.ID).Chats[0].Messages
+	if len(peerMsgs) != 3 || peerMsgs[1].Text != "final answer" || peerMsgs[1].Streaming {
+		t.Fatalf("peer failed to observe finalized stream: %+v", peerMsgs)
+	}
 }
 
 func TestFeishuCallbackCannotImpersonateSender(t *testing.T) {

@@ -152,12 +152,33 @@ func (m *Manager) SyncWorkspace() bool {
 	return changed
 }
 
+func (m *Manager) trackLocalStreamLocked(msgID string, streaming bool) {
+	if msgID == "" {
+		return
+	}
+	if streaming {
+		if m.localStreams == nil {
+			m.localStreams = make(map[string]struct{})
+		}
+		m.localStreams[msgID] = struct{}{}
+	} else {
+		delete(m.localStreams, msgID)
+	}
+}
+
 func (m *Manager) restoreStreams(loaded []*Bot, groups []BotGroup) {
+	if len(m.localStreams) == 0 {
+		return
+	}
 	streams := map[string]BotMessage{}
 	collect := func(msgs []BotMessage) {
 		for _, msg := range msgs {
+			// Only restore streams owned by this Manager instance so peer reloads
+			// never overwrite updates persisted by another process.
 			if msg.Streaming {
-				streams[msg.ID] = msg
+				if _, owned := m.localStreams[msg.ID]; owned {
+					streams[msg.ID] = msg
+				}
 			}
 		}
 	}

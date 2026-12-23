@@ -536,3 +536,159 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 		}
 	})
 }
+
+type blockingStreamBotRunner struct {
+	started   chan struct{}
+	cancelled chan struct{}
+	release   chan struct{}
+}
+
+func (r *blockingStreamBotRunner) Start(ctx context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+	done := make(chan struct{})
+	runCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer close(done)
+		emit(agent.Event{Kind: agent.EventText, Text: "Live streaming chunk from resident"})
+		select {
+		case r.started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.release:
+			emit(agent.Event{Kind: agent.EventDone})
+		case <-runCtx.Done():
+			select {
+			case r.cancelled <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return agent.NewRunHandle(cancel, done), nil
+}
+
+func TestResidentMobileBotTurnSyncsLiveStateAndCancelToDesktop(t *testing.T) {
+	t.Setenv("COVE_DISABLE_KEYCHAIN", "1")
+	t.Setenv("COVE_BOTS_DIR", "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	path := shortPreferences(t)
+	botsRoot := filepath.Join(filepath.Dir(path), "bots")
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(5*time.Minute), "Synthetic Mobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &blockingStreamBotRunner{
+		started:   make(chan struct{}, 1),
+		cancelled: make(chan struct{}, 1),
+		release:   make(chan struct{}),
+	}
+	host, err := newResident(core.Options{PrefsPath: path, HostName: "resident-host"}, auth, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+
+	desktopMgr, err := bots.NewManager(botsRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := desktopMgr.CreateBot(bots.CreateBotInput{Name: "Sync Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := bot.Chats[0].ID
+	wantRunKey := "chat:" + bot.ID + ":" + chatID
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	watchedEvents := make(chan struct{}, 16)
+	go host.client.WatchBots(watchCtx, func() {
+		select {
+		case watchedEvents <- struct{}{}:
+		default:
+		}
+	})
+	// Give the local SSE subscription a moment to establish before sending.
+	time.Sleep(40 * time.Millisecond)
+
+	// Mobile sends a Bot message while Desktop is open.
+	msgPayload, _ := json.Marshal(BotMessageInput{Text: "Run live check"})
+	msgReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+bot.ID+"/chats/"+chatID+"/messages", bytes.NewReader(msgPayload))
+	msgReq.Header.Set("Authorization", "Bearer "+token)
+	msgRec := httptest.NewRecorder()
+	host.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusAccepted {
+		t.Fatalf("send chat message status=%d body=%s", msgRec.Code, msgRec.Body.String())
+	}
+
+	select {
+	case <-runner.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resident bot turn to start")
+	}
+	select {
+	case <-watchedEvents:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected DesktopClient.WatchBots to receive live bot change notification")
+	}
+
+	// Desktop's SyncStatus must report the active resident Bot run.
+	status, err := host.client.Sync(ctx, nil)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if !slices.Contains(status.BotActiveRuns, wantRunKey) {
+		t.Fatalf("SyncStatus.BotActiveRuns = %v, want %q", status.BotActiveRuns, wantRunKey)
+	}
+
+	// Desktop's peer Manager must observe the throttled streaming text while the turn is still active.
+	deadline := time.Now().Add(3 * time.Second)
+	var liveText string
+	for time.Now().Before(deadline) {
+		desktopMgr.SyncWorkspace()
+		if b := desktopMgr.BotByID(bot.ID); b != nil && len(b.Chats) > 0 {
+			msgs := b.Chats[0].Messages
+			if len(msgs) > 0 {
+				liveText = msgs[len(msgs)-1].Text
+				if strings.Contains(liveText, "Live streaming chunk from resident") {
+					break
+				}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(liveText, "Live streaming chunk from resident") {
+		t.Fatalf("desktop peer manager did not observe live streaming text, got %q", liveText)
+	}
+
+	// Cancelling from Desktop must stop the Resident-owned Bot turn and clear BotActiveRuns.
+	cancelled, err := host.client.CancelBotRun(ctx, wantRunKey)
+	if err != nil || !cancelled {
+		t.Fatalf("CancelBotRun = (%v, %v), want (true, nil)", cancelled, err)
+	}
+	select {
+	case <-runner.cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resident runner to observe cancel")
+	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err = host.client.Sync(ctx, nil)
+		if err == nil && !slices.Contains(status.BotActiveRuns, wantRunKey) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if slices.Contains(status.BotActiveRuns, wantRunKey) {
+		t.Fatalf("expected %q cleared from BotActiveRuns after cancel, got %v", wantRunKey, status.BotActiveRuns)
+	}
+}

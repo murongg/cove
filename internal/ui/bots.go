@@ -57,6 +57,8 @@ type botsUIState struct {
 	goals botGoalEditor
 	mgr   *bots.Manager
 	runs  botActiveRuns
+	// Maps desktop botRunKey -> resident botsHub runKey for active turns started by mobile/remote clients.
+	residentRuns map[string]string
 	// Live replies belong to the originating message and must never enter persisted bot history.
 	questions map[string]*botQuestions
 	// Pending follow-up prompts waiting for an active bot chat, worker, or group turn to finish.
@@ -1176,9 +1178,17 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		needs := botNeedsCount(b)
 		hasRunning := false
 		for _, w := range b.Workers {
-			if w.Status == "running" {
+			if w.Status == "running" || a.isBotRunActive(a.botRunKey(botViewWorker, w.ID)) {
 				hasRunning = true
 				break
+			}
+		}
+		if !hasRunning {
+			for _, ch := range b.Chats {
+				if a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+ch.ID)) {
+					hasRunning = true
+					break
+				}
 			}
 		}
 		if filter == 1 && needs == 0 {
@@ -1921,8 +1931,15 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 			if curBot == nil || chat == nil {
 				return nil, bots.BotMessage{}, "", false
 			}
-			for _, m := range chat.Messages {
+			runKey := a.botRunKey(botViewChat, botID+":"+chatID)
+			lastIdx := len(chat.Messages) - 1
+			for i, m := range chat.Messages {
 				if m.ID == msgID {
+					// BotMessage.Streaming is omitted from disk JSON; mirror live streaming
+					// UI state for the trailing assistant turn while resident owns the run.
+					if i == lastIdx && m.Kind == "assistant" && !m.Failed && a.isResidentBotRunActive(runKey) {
+						m.Streaming = true
+					}
 					return curBot, m, "", true
 				}
 			}
@@ -3141,8 +3158,13 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			if curBot == nil || curWk == nil {
 				return nil, bots.BotMessage{}, "", false
 			}
-			for _, wm := range curWk.Messages {
+			wkRunKey := a.botRunKey(botViewWorker, workerID)
+			lastIdx := len(curWk.Messages) - 1
+			for i, wm := range curWk.Messages {
 				if wm.ID == rowID {
+					if i == lastIdx && wm.Kind == "assistant" && !wm.Failed && a.isResidentBotRunActive(wkRunKey) {
+						wm.Streaming = true
+					}
 					return curBot, wm, curWk.WorktreePath, true
 				}
 			}
@@ -3321,8 +3343,11 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			if curGrp == nil {
 				return botMsgSnapshot{id: msgID}
 			}
-			for _, m := range curGrp.Messages {
+			for i, m := range curGrp.Messages {
 				if m.ID == msgID {
+					if isLatestGroupBotAssistant(curGrp.Messages, i) && a.isResidentBotRunActive(a.botRunKey(botViewGroup, groupID+":"+m.BotID)) {
+						m.Streaming = true
+					}
 					return a.snapshotBotMessage(mgr.BotByID(m.BotID), m)
 				}
 			}
@@ -3332,9 +3357,12 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			if curGrp == nil {
 				return
 			}
-			for _, m := range curGrp.Messages {
+			for i, m := range curGrp.Messages {
 				if m.ID != msgID {
 					continue
+				}
+				if isLatestGroupBotAssistant(curGrp.Messages, i) && a.isResidentBotRunActive(a.botRunKey(botViewGroup, groupID+":"+m.BotID)) {
+					m.Streaming = true
 				}
 				if m.Kind == "user" {
 					a.renderBotMessage(pal, &bots.Bot{}, m, "", false)

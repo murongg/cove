@@ -189,6 +189,8 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	runs.mux.HandleFunc("POST /devices/scopes", h.updateDeviceScopesLocal)
 	runs.mux.HandleFunc("POST /devices/revoke", h.revokeDeviceLocal)
 	runs.mux.HandleFunc("POST /bots/resolve-approval", h.resolveBotApproval)
+	runs.mux.HandleFunc("GET /bots/events", h.watchBotEventsLocal)
+	runs.mux.HandleFunc("POST /bots/cancel", h.cancelBotRunLocal)
 	h.private = &http.Server{Handler: runs, ReadHeaderTimeout: 5 * time.Second}
 	h.transition.Lock()
 	go h.private.Serve(ln)
@@ -588,6 +590,60 @@ func (h *resident) resolveBotApproval(w http.ResponseWriter, r *http.Request) {
 		resolved = h.botsHub.resolveApproval(strings.TrimSpace(body.ItemID), body.Allow)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
+}
+
+func (h *resident) watchBotEventsLocal(w http.ResponseWriter, r *http.Request) {
+	if h.botsHub == nil {
+		http.Error(w, "bots runtime unavailable", http.StatusNotFound)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	ch, unsub := h.botsHub.subscribe()
+	defer unsub()
+	fmt.Fprint(w, "event: bots.ready\ndata: {}\n\n")
+	flusher.Flush()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			fmt.Fprint(w, "event: bots.changed\ndata: {}\n\n")
+			flusher.Flush()
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (h *resident) cancelBotRunLocal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Key string `json:"key"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.Key) == "" {
+		writeJSONError(w, http.StatusBadRequest, "key is required")
+		return
+	}
+	key := strings.TrimSpace(body.Key)
+	cancelled := false
+	if h.botsHub != nil {
+		if strings.HasSuffix(key, ":") {
+			h.botsHub.cancelPrefix(key)
+			cancelled = true
+		} else {
+			cancelled = h.botsHub.cancelRun(key)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": cancelled})
 }
 
 func (l *DesktopLease) Close() {

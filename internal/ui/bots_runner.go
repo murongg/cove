@@ -161,11 +161,112 @@ func (a *App) botRunKey(kind botViewKind, id string) string {
 	return fmt.Sprintf("%d:%s", kind, id)
 }
 
+func (a *App) desktopKeyFromResidentBotRun(resKey string) (string, bool) {
+	switch {
+	case strings.HasPrefix(resKey, "chat:"):
+		rest := strings.TrimPrefix(resKey, "chat:")
+		if rest != "" {
+			return a.botRunKey(botViewChat, rest), true
+		}
+	case strings.HasPrefix(resKey, "wk:"):
+		rest := strings.TrimPrefix(resKey, "wk:")
+		if rest != "" {
+			return a.botRunKey(botViewWorker, rest), true
+		}
+	case strings.HasPrefix(resKey, "grp:"):
+		rest := strings.TrimPrefix(resKey, "grp:")
+		if rest != "" {
+			return a.botRunKey(botViewGroup, rest), true
+		}
+	}
+	return "", false
+}
+
+func isLatestGroupBotAssistant(msgs []bots.BotMessage, idx int) bool {
+	if idx < 0 || idx >= len(msgs) {
+		return false
+	}
+	m := msgs[idx]
+	if m.Kind != "assistant" || m.Failed || m.BotID == "" {
+		return false
+	}
+	for j := len(msgs) - 1; j > idx; j-- {
+		if msgs[j].Kind == "assistant" && msgs[j].BotID == m.BotID {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) isResidentBotRunActive(key string) bool {
+	if a.bots == nil || len(a.bots.residentRuns) == 0 {
+		return false
+	}
+	_, ok := a.bots.residentRuns[key]
+	return ok
+}
+
+func (a *App) applyResidentBotRuns(resKeys []string) bool {
+	st := a.bots
+	if st == nil {
+		if len(resKeys) == 0 {
+			return false
+		}
+		st = a.ensureBotsState()
+	}
+	next := make(map[string]string, len(resKeys))
+	for _, rk := range resKeys {
+		if dk, ok := a.desktopKeyFromResidentBotRun(rk); ok {
+			next[dk] = rk
+		}
+	}
+	changed := len(next) != len(st.residentRuns)
+	var finished []string
+	for dk, rk := range st.residentRuns {
+		if next[dk] != rk {
+			changed = true
+		}
+		if _, still := next[dk]; !still {
+			finished = append(finished, dk)
+		}
+	}
+	if !changed {
+		return false
+	}
+	st.residentRuns = next
+	// If desktop queued a follow-up while resident owned the turn, drain it now.
+	for _, dk := range finished {
+		if len(st.queues[dk]) == 0 || a.isBotRunActive(dk) {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewChat)); ok {
+			if botID, chatID, ok := strings.Cut(rest, ":"); ok {
+				a.drainBotChatQueue(botID, chatID)
+			}
+		} else if wkID, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewWorker)); ok {
+			if st.mgr != nil {
+				for _, b := range st.mgr.Bots() {
+					for _, w := range b.Workers {
+						if w.ID == wkID {
+							a.drainBotWorkerQueue(b.ID, wkID)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (a *App) isBotRunActive(key string) bool {
 	if a.bots == nil {
 		return false
 	}
-	return a.bots.runs.isRunning(key)
+	if a.bots.runs.isRunning(key) {
+		return true
+	}
+	return a.isResidentBotRunActive(key)
 }
 
 func (a *App) cancelBotRun(key string) {
@@ -174,6 +275,15 @@ func (a *App) cancelBotRun(key string) {
 	}
 	if a.bots.runs.cancel(key) {
 		a.markBots()
+		return
+	}
+	if resKey, ok := a.bots.residentRuns[key]; ok && a.resident != nil && a.resident.client != nil {
+		client := a.resident.client
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = client.CancelBotRun(ctx, resKey)
+		}()
 	}
 }
 

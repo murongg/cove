@@ -67,6 +67,7 @@ type Manager struct {
 	reconcilePending  bool
 	sidecarsPending   bool
 	deliveries        []delivery
+	localStreams      map[string]struct{}
 	store             *Store
 	secrets           SecretStore
 	bots              []*Bot
@@ -3045,6 +3046,8 @@ func (m *Manager) writeChatMessage(botID, chatID string, msg BotMessage, targetI
 	err := m.store.SaveBotChats(bot)
 	if err != nil {
 		bot.Chats[idx] = previous
+	} else {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
 	}
 	m.endEdit()
 	if err == nil {
@@ -3075,6 +3078,7 @@ func (m *Manager) UpdateChatMessage(botID, chatID, msgID string, mutate func(*Bo
 		for mi := range bot.Chats[ci].Messages {
 			if bot.Chats[ci].Messages[mi].ID == msgID {
 				mutate(&bot.Chats[ci].Messages[mi])
+				m.trackLocalStreamLocked(msgID, bot.Chats[ci].Messages[mi].Streaming)
 				bot.Chats[ci].UpdatedAt = time.Now().UTC()
 				found = true
 				break
@@ -3160,6 +3164,9 @@ func (m *Manager) AppendWorkerMessage(botID, workerID string, msg BotMessage) (B
 		return BotMessage{}, errors.New("worker not found")
 	}
 	err := m.store.SaveBotWorkers(bot)
+	if err == nil {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -3189,6 +3196,7 @@ func (m *Manager) UpdateWorkerMessage(botID, workerID, msgID string, mutate func
 		for mi := range bot.Workers[wi].Messages {
 			if bot.Workers[wi].Messages[mi].ID == msgID {
 				mutate(&bot.Workers[wi].Messages[mi])
+				m.trackLocalStreamLocked(msgID, bot.Workers[wi].Messages[mi].Streaming)
 				bot.Workers[wi].UpdatedAt = time.Now().UTC()
 				found = true
 				break
@@ -3302,6 +3310,9 @@ func (m *Manager) AppendGroupMessage(groupID string, msg BotMessage) (BotMessage
 	m.groups[idx].Messages = append(m.groups[idx].Messages, msg)
 	m.groups[idx].UpdatedAt = msg.CreatedAt
 	err := m.saveGroupsLocked()
+	if err == nil {
+		m.trackLocalStreamLocked(msg.ID, msg.Streaming)
+	}
 	m.endEdit()
 	if err == nil {
 		m.notifyChange()
@@ -3326,6 +3337,7 @@ func (m *Manager) UpdateGroupMessage(groupID, msgID string, mutate func(*BotMess
 		for mi := range m.groups[gi].Messages {
 			if m.groups[gi].Messages[mi].ID == msgID {
 				mutate(&m.groups[gi].Messages[mi])
+				m.trackLocalStreamLocked(msgID, m.groups[gi].Messages[mi].Streaming)
 				m.groups[gi].UpdatedAt = time.Now().UTC()
 				found = true
 				break

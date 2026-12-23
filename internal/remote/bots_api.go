@@ -1541,6 +1541,17 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 		var thinkBuf agent.TextBuffer
 		var textLen int
 		var lastStatus string
+		var lastPersist time.Time
+		const streamPersistInterval = 350 * time.Millisecond
+		// Periodically flush streaming progress to disk so an attached desktop
+		// UI shows live text, thinking, and tool calls while resident runs the turn.
+		shouldPersistStream := func() bool {
+			if lastPersist.IsZero() || time.Since(lastPersist) >= streamPersistInterval {
+				lastPersist = time.Now()
+				return true
+			}
+			return false
+		}
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
 		handleReady := make(chan struct{})
@@ -1668,7 +1679,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
+					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, shouldPersistStream())
 				}
 			case agent.EventText:
 				if ev.Text == "" && !ev.ReplaceBlock {
@@ -1681,11 +1692,12 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 					if streamTracker.ApplyText(m, ev) {
 						textLen = len(m.Text)
 					}
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventToolStart:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					streamTracker.ApplyToolStart(m, ev, false, nil)
-				}, false)
+				}, true)
 			case agent.EventToolUpdate:
 				// ACP providers like OpenCode deliver deferred tool arguments on
 				// tool_call_update; skip pure progress chunks with no label/command
@@ -1694,16 +1706,17 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
 					onUpdate(func(m *bots.BotMessage) {
 						m.ApplyToolUpdate(ev, false, nil)
-					}, false)
+					}, shouldPersistStream())
 				}
 			case agent.EventToolEnd:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					m.ApplyToolEnd(ev, false, nil)
-				}, false)
+				}, true)
 			case agent.EventToolDiscard:
 				onUpdate(func(m *bots.BotMessage) {
 					m.DiscardTool(ev.ToolID)
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventStatus:
 				label := strings.TrimSpace(ev.Text)
 				if ev.StatusKey != "" {
@@ -1714,7 +1727,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 					// Show status text directly while no assistant prose has streamed
 					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
 					if textLen == 0 && !failed {
-						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, shouldPersistStream())
 					}
 				}
 			case agent.EventGoalFallback:
@@ -1723,7 +1736,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				onUpdate(func(m *bots.BotMessage) {
 					m.Failed = true
 					m.Text = fallback
-				}, false)
+				}, true)
 			case agent.EventError:
 				errMsg := strings.TrimSpace(ev.Err)
 				if errMsg == "" {
@@ -1738,7 +1751,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 						} else {
 							m.Text += "\n\n" + errMsg
 						}
-					}, false)
+					}, true)
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
 				if ev.Outcome != "" {

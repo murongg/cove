@@ -146,7 +146,11 @@ func (a *App) cancelBotGroupRuns(g *bots.BotGroup) bool {
 	}
 	cancelled := false
 	for _, mid := range g.MemberBotIDs {
-		if a.bots != nil && a.bots.runs.cancel(a.botRunKey(botViewGroup, g.ID+":"+mid)) {
+		key := a.botRunKey(botViewGroup, g.ID+":"+mid)
+		if a.bots != nil && a.bots.runs.cancel(key) {
+			cancelled = true
+		} else if a.isResidentBotRunActive(key) {
+			a.cancelBotRun(key)
 			cancelled = true
 		}
 	}
