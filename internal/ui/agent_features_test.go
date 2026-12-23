@@ -122,32 +122,85 @@ func TestComposerPredictions(t *testing.T) {
 }
 
 func TestCodexComposerPrediction(t *testing.T) {
-	a, tt := newHeadlessApp(false, "en")
+	a, tt := newHeadlessApp(false, "zh-Hans")
 	defer a.Close()
+	const suggestion = "帮我给除法函数加上单元测试"
 	a.InputPredictions = true
 	tab, th := a.activeTab(), a.activeThread()
 	th.Provider, th.SessionID = ProviderCodex, "mock-session"
 	msg := &Message{ID: "mock-answer", Text: "Done", ThinkingLive: true}
 	th.Messages = []*Message{msg}
+	cleanup := make(chan struct{})
+	defer close(cleanup)
 	a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
 		if req.SampleTurnID != "mock-turn" || req.SessionID != "mock-session" {
 			t.Errorf("wrong prediction source: %+v", req)
 		}
-		emit(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{"Check the output"}})
-		done := make(chan struct{})
-		close(done)
-		return agent.NewRunHandle(func() {}, done), nil
+		emit(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{suggestion}})
+		// A valid result must be visible while the app-server is still shutting down.
+		return agent.NewRunHandle(func() {}, cleanup), nil
 	})
 	a.Sync()
 	tt.Frame()
 	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone, TurnID: "mock-turn"}, nil, false)
 	frameUntil(t, tt, "sample", func() bool { return msg.prediction != "" })
-	if err := tt.Focus(a.tf("chat.prediction", map[string]any{"text": "Check the output"})); err != nil {
+	if err := tt.Focus(a.tf("chat.prediction", map[string]any{"text": suggestion})); err != nil {
 		t.Fatal(err)
 	}
+	if tab.ComposerInput != "" || tab.ensureComposerSig().Peek() != "" {
+		t.Fatal("prediction became a draft before Tab")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "codex-placeholder.png"), tt.Image())
+	}
 	tt.Key(0, ui.KeyTab)
-	if tab.ComposerInput != "Check the output" || len(th.Messages) != 1 || msg.Text != "Done" {
+	if tab.ComposerInput != suggestion || len(th.Messages) != 1 || msg.Text != "Done" {
 		t.Fatalf("draft %q, reply %q", tab.ComposerInput, msg.Text)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "codex-draft.png"), tt.Image())
+	}
+	tt.Type("。")
+	if tab.ComposerInput != suggestion+"。" {
+		t.Fatalf("typing after Tab: %q", tab.ComposerInput)
+	}
+}
+
+func TestCodexPredictionAfterBackgroundReply(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	a.InputPredictions = true
+	th := a.activeThread()
+	th.Provider, th.SessionID = ProviderCodex, "mock-session"
+	msg := &Message{ID: "mock-background-reply", Text: "Done", ThinkingLive: true}
+	th.Messages = []*Message{msg}
+	started := make(chan string, 2)
+	a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		started <- req.SampleTurnID
+		emit(agent.Event{Kind: agent.EventSuggestions, Suggestions: []string{"Run tests"}})
+		done := make(chan struct{})
+		close(done)
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.NewTab()
+	tt.Frame()
+	a.applyAgentEvent(th, msg, agent.Event{Kind: agent.EventDone, TurnID: "mock-finished"}, nil, false)
+	tt.Frame()
+	if th.cancelPrediction != nil || len(started) != 0 {
+		t.Fatal("sampled a hidden thread")
+	}
+	a.openThreadInPane(a.focusedPane(), th.ID)
+	tt.Frame()
+	frameUntil(t, tt, "prediction on returning to chat", func() bool { return msg.prediction != "" })
+	if turn := <-started; turn != "mock-finished" {
+		t.Fatalf("sampled %q", turn)
+	}
+	a.NewTab()
+	tt.Frame()
+	a.openThreadInPane(a.focusedPane(), th.ID)
+	tt.Frame()
+	if th.cancelPrediction != nil || len(started) != 0 {
+		t.Fatal("sampled the same reply twice")
 	}
 }
 

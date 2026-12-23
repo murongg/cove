@@ -387,6 +387,8 @@ type Message struct {
 	Usage              *MessageUsage
 	Suggestions        []string
 	prediction         string
+	predictionTurnID   string
+	predictionSession  string
 	InlineDiff         *InlineDiffBlock
 	CreatedPR          *PRBadge
 	CI                 []config.SavedCI

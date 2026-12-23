@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"github.com/egoist/mygo/ui"
 )
 
 func (th *Thread) stopPrediction() {
@@ -43,40 +44,61 @@ func (a *App) composerPrediction(tab *ChatTab, th *Thread) string {
 	return ""
 }
 
+func (a *App) watchPredictions(tab *ChatTab, th *Thread) {
+	ui.OnCleanup(th.stopPrediction)
+	ui.Effect(func() {
+		if !a.sig.inputPredictions.Get() {
+			return
+		}
+		a.trackChat(&th.turnRev)
+		a.sig.tabsRev.Get()
+		a.sig.panesRev.Get()
+		if th.Provider != ProviderCodex || a.Runner == nil || a.ShowSettings || a.activePage != "" || a.activeTab() != tab {
+			return
+		}
+		msg := a.predictionSource(tab, th)
+		if msg != nil && msg.predictionTurnID != "" && th.SessionID != "" && msg.predictionSession == th.SessionID {
+			// Consume before starting to avoid billing twice on remount or cancellation.
+			turnID := msg.predictionTurnID
+			msg.predictionTurnID = ""
+			a.predictCodex(th, msg, turnID)
+		}
+	})
+}
+
 func (a *App) predictCodex(th *Thread, msg *Message, turnID string) {
-	if !a.InputPredictions || th.Provider != ProviderCodex || turnID == "" || th.SessionID == "" ||
-		a.Runner == nil || a.ShowSettings || a.activePage != "" || a.predictionSource(a.activeTab(), th) != msg {
-		return
-	}
 	th.stopPrediction()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 30*time.Second)
 	th.cancelPrediction = cancel
 	runner := a.Runner
 	req := agent.RunRequest{Provider: agent.ProviderCodex, SessionID: th.SessionID, SampleTurnID: turnID, WorktreePath: a.effectiveWorkDir(th)}
 	go func() {
-		var text string
+		// Publish the sample immediately; CLI shutdown can outlast the request deadline.
 		h, err := runner.Start(ctx, req, func(e agent.Event) {
-			if e.Kind == agent.EventSuggestions && len(e.Suggestions) > 0 {
-				text = e.Suggestions[0]
+			if e.Kind != agent.EventSuggestions || len(e.Suggestions) == 0 || ctx.Err() != nil {
+				return
 			}
+			text := e.Suggestions[0]
+			a.postOnUI(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if text != "" && th.SessionID == req.SessionID && a.predictionSource(a.activeTab(), th) == msg {
+					msg.prediction = text
+					bumpSig(th.turnRev)
+				}
+			})
 		})
 		if err == nil && h != nil {
 			<-h.Done()
 		}
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			// Queue cleanup after any pending suggestion callback on the UI thread.
+			a.postOnUI(func() {
+				if ctx.Err() == nil {
+					th.stopPrediction()
+				}
+			})
 		}
-		a.postOnUI(func() {
-			defer cancel()
-			// The user may have typed, switched tabs, or started another turn while sampling.
-			if ctx.Err() != nil {
-				return
-			}
-			th.cancelPrediction = nil
-			if text != "" && th.SessionID == req.SessionID && a.predictionSource(a.activeTab(), th) == msg {
-				msg.prediction = text
-				bumpSig(th.turnRev)
-			}
-		})
 	}()
 }
