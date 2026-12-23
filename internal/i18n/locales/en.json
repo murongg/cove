@@ -353,7 +353,6 @@
   "chat.send": "Send",
   "chat.scrollToBottom": "Scroll to bottom",
   "chat.copyMessage": "Copy message",
-  "chat.copyParagraph": "Copy paragraph",
   "chat.copyImage": "Copy image",
   "chat.copyImageFailed": "Couldn’t copy image",
   "chat.editLast": "Edit last message",

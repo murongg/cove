@@ -563,38 +563,6 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 	}
 }
 
-func TestReplyParagraphCopy(t *testing.T) {
-	app, tester := newHeadlessApp(false, "en")
-	app.activeThread().Messages = []*Message{{ID: "reply", Text: "First paragraph.\n\nSecond **paragraph** with `code`."}}
-	app.Sync()
-	tester.Frame()
-	if err := tester.Hover("Second paragraph with code."); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Hover("Copy paragraph"); err != nil {
-		t.Fatal(err)
-	}
-	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		savePNG(t, filepath.Join(dir, "paragraph.png"), tester.Image())
-	}
-	if err := tester.Click("Copy paragraph"); err != nil {
-		t.Fatal(err)
-	}
-	if got := tester.Clipboard(); got != "Second paragraph with code." {
-		t.Fatalf("copied %q", got)
-	}
-	if err := tester.Hover("First paragraph."); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("Copy paragraph"); err != nil || tester.Clipboard() != "First paragraph." {
-		t.Fatalf("first paragraph: %q, %v", tester.Clipboard(), err)
-	}
-	tester.MoveTo(ui.Point{X: 10, Y: 150})
-	if _, ok := tester.Find("Copy paragraph"); ok {
-		t.Fatal("copy button stayed visible after leaving the reply")
-	}
-}
-
 func TestCopyRemoteImageUsesDisplayedResponse(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	data := writeSyntheticPNGBytes(t, 120, 60)

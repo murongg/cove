@@ -353,7 +353,6 @@
   "chat.send": "送信",
   "chat.scrollToBottom": "最新へ移動",
   "chat.copyMessage": "メッセージをコピー",
-  "chat.copyParagraph": "段落をコピー",
   "chat.copyImage": "画像をコピー",
   "chat.copyImageFailed": "画像をコピーできませんでした",
   "chat.editLast": "最後のメッセージを編集",
