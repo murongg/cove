@@ -25,6 +25,10 @@ var version = "dev"
 //go:embed assets/icon.png
 var appIconPNG []byte
 
+func windowActivationHandler(show func()) func(bool) {
+	return func(bool) { show() }
+}
+
 func buildMenu(app *coveui.App, locale string, remoteMode bool) *mygo.Menu {
 	t := func(k string) string { return i18n.T(locale, k) }
 	langItems := []*mygo.MenuItem{
@@ -298,6 +302,13 @@ func main() {
 	mygo.App.OnNotificationClick(func(id string) {
 		app.HandleNotificationClick(id)
 	})
+	// mygo handles Dock reopen events itself, so Cove must explicitly focus its
+	// existing window when the app is reactivated.
+	mygo.App.OnActivate(windowActivationHandler(func() {
+		if app.Win != nil {
+			app.Win.Show()
+		}
+	}))
 
 	mygo.App.WhenReady(func() {
 		if app.LocaleOverride != "" {

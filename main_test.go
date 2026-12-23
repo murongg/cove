@@ -23,3 +23,14 @@ func TestWorkspaceMenuAvailability(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowActivationHandlerShowsWindow(t *testing.T) {
+	shown := false
+	handler := windowActivationHandler(func() { shown = true })
+
+	handler(false)
+
+	if !shown {
+		t.Fatal("Dock reactivation should show the main window")
+	}
+}
