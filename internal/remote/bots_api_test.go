@@ -1,9 +1,11 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -1847,6 +1849,372 @@ func TestRemoteBotChatResetForwardsSessionCacheGenerationAndFreshSidecars(t *tes
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if !srv.bots.isRunActive("chat:" + b.ID + ":" + chatID) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type mockDesktopBotBackend struct {
+	botProjectWorkspace
+	mu           sync.Mutex
+	activeRuns   []string
+	cancelled    []string
+	approvals    map[string]bool
+	prTriggers   []string
+	prDraftFlags []bool
+}
+
+func (m *mockDesktopBotBackend) ActiveBotRuns(_ context.Context) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.activeRuns)
+}
+
+func (m *mockDesktopBotBackend) CancelBotRun(_ context.Context, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancelled = append(m.cancelled, key)
+	before := len(m.activeRuns)
+	m.activeRuns = slices.DeleteFunc(m.activeRuns, func(k string) bool {
+		if strings.HasSuffix(key, ":") {
+			return strings.HasPrefix(k, key)
+		}
+		return k == key
+	})
+	return len(m.activeRuns) < before
+}
+
+func (m *mockDesktopBotBackend) ResolveBotApproval(_ context.Context, _, itemID, _ string, allow bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.approvals == nil {
+		m.approvals = map[string]bool{}
+	}
+	m.approvals[itemID] = allow
+	return true
+}
+
+func (m *mockDesktopBotBackend) TriggerBotWorkerPR(_ context.Context, _, workerID string, draft bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prTriggers = append(m.prTriggers, workerID)
+	m.prDraftFlags = append(m.prDraftFlags, draft)
+	return true
+}
+
+func TestRemoteBotApprovalDenyAllLocalesAndDraftPR(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mockEng := &mockDesktopBotBackend{}
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Locale Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := auth.CreatePairingCode(5 * time.Minute)
+	srv := NewServer(mockEng, auth)
+	srv.SetBots(mgr, nil)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	client, err := PairHost(ctx, ts.URL, code, "Mobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Binary [Allow, Deny] cards across all non-English locales must resolve approved=false.
+	denyCases := []struct {
+		allow string
+		deny  string
+	}{
+		{"許可", "拒否"},
+		{"允許", "拒絕"},
+		{"허용", "거부"},
+		{"Erlauben", "Ablehnen"},
+		{"Autoriser", "Refuser"},
+		{"Permitir", "Denegar"},
+	}
+	for _, tc := range denyCases {
+		it, err := mgr.CreateItem(b.ID, bots.BotItem{
+			Kind:           bots.ItemKindApproval,
+			Status:         bots.ItemNeedsYou,
+			Title:          "Run shell",
+			HookApprovalID: "hook-" + tc.deny,
+			Suggestions:    []string{tc.allow, tc.deny},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.ResolveBotItem(ctx, b.ID, it.ID, tc.deny); err != nil {
+			t.Fatalf("ResolveBotItem(%q): %v", tc.deny, err)
+		}
+		mockEng.mu.Lock()
+		got := mockEng.approvals[it.ID]
+		mockEng.mu.Unlock()
+		if got {
+			t.Fatalf("localized deny %q was erroneously forwarded as approved=true", tc.deny)
+		}
+	}
+
+	// 3-option Worker PR card: index 1 ("Draft PR" / "仅推送草稿 PR") must approve with draft=true!
+	prItem, err := mgr.CreateItem(b.ID, bots.BotItem{
+		Kind:        bots.ItemKindApproval,
+		Status:      bots.ItemNeedsYou,
+		Title:       "Push branch",
+		WorkerID:    "wk-draft-1",
+		Suggestions: []string{"Approve & Push", "仅推送草稿 PR", "拒绝"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ResolveBotItem(ctx, b.ID, prItem.ID, "仅推送草稿 PR"); err != nil {
+		t.Fatalf("ResolveBotItem(Draft PR): %v", err)
+	}
+	mockEng.mu.Lock()
+	defer mockEng.mu.Unlock()
+	if !mockEng.approvals[prItem.ID] {
+		t.Fatal("Draft PR choice was misclassified as denial")
+	}
+	if len(mockEng.prTriggers) != 1 || mockEng.prTriggers[0] != "wk-draft-1" || !mockEng.prDraftFlags[0] {
+		t.Fatalf("expected TriggerBotWorkerPR(wk-draft-1, draft=true), got triggers=%v drafts=%v", mockEng.prTriggers, mockEng.prDraftFlags)
+	}
+}
+
+func TestRemoteBotWorkerEnforcesAllowedRepos(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	secretRepo := filepath.Join(tmp, "private-repo")
+	if err := os.MkdirAll(filepath.Join(secretRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng := botProjectWorkspace{}
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRepoBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "No Repo Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopedBot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Scoped Bot", Provider: "claude", AllowedRepos: []string{"allowed-repo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(5*time.Minute), "Mobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(eng, auth)
+	srv.SetBots(mgr, nil)
+
+	for _, tc := range []struct {
+		name  string
+		botID string
+		repo  string
+	}{
+		{"empty AllowedRepos default", noRepoBot.ID, ""},
+		{"empty AllowedRepos arbitrary git path", noRepoBot.ID, secretRepo},
+		{"unauthorized repo name", scopedBot.ID, "other-repo"},
+		{"unauthorized absolute git path", scopedBot.ID, secretRepo},
+	} {
+		body, _ := json.Marshal(BotWorkerInput{Repo: tc.repo, Prompt: "inspect files"})
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+tc.botID+"/workers", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: status=%d, want 403; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRemoteBotStaleChatIDResetPartialPatchAndDesktopReverseSync(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	mockEng := &mockDesktopBotBackend{}
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Sync Audit Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeChatID := b.Chats[0].ID
+
+	blockStarted := make(chan struct{}, 2)
+	blockCancelled := make(chan struct{}, 2)
+	runner := &approvalFuncRunner{onStart: func(ctx context.Context, req agent.RunRequest, onEvent func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		blockStarted <- struct{}{}
+		go func() {
+			defer close(done)
+			<-ctx.Done()
+			blockCancelled <- struct{}{}
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	}}
+
+	auth, err := NewAuthStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := auth.ExchangePairingCode(auth.CreatePairingCode(5*time.Minute), "Mobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(mockEng, auth)
+	srv.SetBots(mgr, runner)
+
+	// 1. Stale/missing chatID must return 404 without polluting Home Chat.
+	initialHomeMsgs := len(mgr.BotByID(b.ID).Chats[0].Messages)
+	badChatBody, _ := json.Marshal(BotMessageInput{Text: "hello stale chat"})
+	badReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+b.ID+"/chats/nonexistent-chat/messages", bytes.NewReader(badChatBody))
+	badReq.Header.Set("Authorization", "Bearer "+token)
+	badRec := httptest.NewRecorder()
+	srv.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusNotFound {
+		t.Fatalf("stale chatID status=%d, want 404", badRec.Code)
+	}
+	if len(mgr.BotByID(b.ID).Chats[0].Messages) != initialHomeMsgs {
+		t.Fatalf("stale chatID leaked messages into Home Chat: %+v", mgr.BotByID(b.ID).Chats[0].Messages)
+	}
+
+	// 2. Partial PATCH /automations/{id} must preserve omitted cron & silent_when_ok fields.
+	au, err := mgr.AddAutomation(b.ID, bots.Automation{
+		Title:        "Daily Check",
+		Trigger:      "Schedule",
+		CronExpr:     "0 9 * * *",
+		Precheck:     "git status",
+		SilentWhenOK: true,
+		Prompt:       "Check repo",
+		Schedule:     "Daily 09:00",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchReq := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/v1/bots/"+b.ID+"/automations/"+au.ID, strings.NewReader(`{"title":"Renamed Check"}`))
+	patchReq.Header.Set("Authorization", "Bearer "+token)
+	patchRec := httptest.NewRecorder()
+	srv.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("partial automation PATCH status=%d body=%s", patchRec.Code, patchRec.Body.String())
+	}
+	var updatedAu bots.Automation
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &updatedAu); err != nil {
+		t.Fatal(err)
+	}
+	if updatedAu.Title != "Renamed Check" || updatedAu.CronExpr != "0 9 * * *" || updatedAu.Precheck != "git status" || !updatedAu.SilentWhenOK {
+		t.Fatalf("partial PATCH wiped fields: %+v", updatedAu)
+	}
+
+	// 3. Desktop-owned active run must appear in BotsSnapshot.ActiveRuns, mark streaming=true,
+	//    enqueue mobile follow-ups instead of starting a conflicting run, and forward cancel.
+	if _, err := mgr.AppendChatMessage(b.ID, homeChatID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: "Desktop prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AppendChatMessage(b.ID, homeChatID, bots.BotMessage{Kind: "assistant", BotID: b.ID, Text: "Working..."}); err != nil {
+		t.Fatal(err)
+	}
+	desktopRunKey := "chat:" + b.ID + ":" + homeChatID
+	mockEng.mu.Lock()
+	mockEng.activeRuns = []string{desktopRunKey}
+	mockEng.mu.Unlock()
+
+	snapReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/bots/snapshot", nil)
+	snapReq.Header.Set("Authorization", "Bearer "+token)
+	snapRec := httptest.NewRecorder()
+	srv.ServeHTTP(snapRec, snapReq)
+	var snap BotsSnapshot
+	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(snap.ActiveRuns, desktopRunKey) {
+		t.Fatalf("expected desktop run %q in ActiveRuns, got %v", desktopRunKey, snap.ActiveRuns)
+	}
+	lastMsg := snap.Bots[0].Chats[0].Messages[len(snap.Bots[0].Chats[0].Messages)-1]
+	if !lastMsg.Streaming {
+		t.Fatalf("expected desktop-owned active assistant message to serialize Streaming=true")
+	}
+
+	// Follow-up from mobile while desktop owns run must queue instead of invoking runner.
+	followBody, _ := json.Marshal(BotMessageInput{Text: "follow up while desktop runs"})
+	followReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+b.ID+"/chats/"+homeChatID+"/messages", bytes.NewReader(followBody))
+	followReq.Header.Set("Authorization", "Bearer "+token)
+	followRec := httptest.NewRecorder()
+	srv.ServeHTTP(followRec, followReq)
+	if followRec.Code != http.StatusAccepted || !strings.Contains(followRec.Body.String(), `"queued"`) {
+		t.Fatalf("expected follow-up during desktop run to queue, got %d %s", followRec.Code, followRec.Body.String())
+	}
+
+	// Cancel from mobile must forward to Desktop CancelBotRun.
+	cancelReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+b.ID+"/chats/"+homeChatID+"/cancel", nil)
+	cancelReq.Header.Set("Authorization", "Bearer "+token)
+	cancelRec := httptest.NewRecorder()
+	srv.ServeHTTP(cancelRec, cancelReq)
+	if !strings.Contains(cancelRec.Body.String(), `"cancelled":true`) {
+		t.Fatalf("expected cancel to forward to desktop, got %s", cancelRec.Body.String())
+	}
+	srv.bots.clearQueue(desktopRunKey)
+
+	// 4. DELETE Home Chat must return 400 WITHOUT killing an active Resident run, while Reset MUST cancel it.
+	startBody, _ := json.Marshal(BotMessageInput{Text: "resident turn"})
+	startReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+b.ID+"/chats/"+homeChatID+"/messages", bytes.NewReader(startBody))
+	startReq.Header.Set("Authorization", "Bearer "+token)
+	startRec := httptest.NewRecorder()
+	srv.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusAccepted || !strings.Contains(startRec.Body.String(), `"streaming":true`) {
+		t.Fatalf("expected 202 with streaming:true, got %d %s", startRec.Code, startRec.Body.String())
+	}
+	<-blockStarted
+
+	delHomeReq := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/bots/"+b.ID+"/chats/"+homeChatID, nil)
+	delHomeReq.Header.Set("Authorization", "Bearer "+token)
+	delHomeRec := httptest.NewRecorder()
+	srv.ServeHTTP(delHomeRec, delHomeReq)
+	if delHomeRec.Code != http.StatusBadRequest {
+		t.Fatalf("DELETE home chat status=%d, want 400", delHomeRec.Code)
+	}
+	if !srv.bots.isRunActive(desktopRunKey) {
+		t.Fatal("failed DELETE home chat killed the active Home Chat turn")
+	}
+
+	resetReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/bots/"+b.ID+"/chats/"+homeChatID+"/reset", nil)
+	resetReq.Header.Set("Authorization", "Bearer "+token)
+	resetRec := httptest.NewRecorder()
+	srv.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("reset chat status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+	select {
+	case <-blockCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected ResetBotChat to cancel active run")
+	}
+	// Wait until the cancelled turn persists "Stopped." so no file writes race with TempDir cleanup.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		foundStopped := false
+		if cur := mgr.BotByID(b.ID); cur != nil && len(cur.Chats) > 0 {
+			for _, m := range cur.Chats[0].Messages {
+				if m.Text == "Stopped." && !m.Streaming {
+					foundStopped = true
+					break
+				}
+			}
+		}
+		if foundStopped {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

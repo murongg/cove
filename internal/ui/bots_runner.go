@@ -157,6 +157,75 @@ func (r *botActiveRuns) cancelMatching(substr string) {
 	}
 }
 
+func (r *botActiveRuns) activeResidentKeys() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.cancels) == 0 {
+		return nil
+	}
+	chatPrefix := fmt.Sprintf("%d:", botViewChat)
+	wkPrefix := fmt.Sprintf("%d:", botViewWorker)
+	grpPrefix := fmt.Sprintf("%d:", botViewGroup)
+	out := make([]string, 0, len(r.cancels))
+	for k := range r.cancels {
+		switch {
+		case strings.HasPrefix(k, chatPrefix):
+			if rest := strings.TrimPrefix(k, chatPrefix); rest != "" {
+				out = append(out, "chat:"+rest)
+			}
+		case strings.HasPrefix(k, wkPrefix):
+			if rest := strings.TrimPrefix(k, wkPrefix); rest != "" {
+				out = append(out, "wk:"+rest)
+			}
+		case strings.HasPrefix(k, grpPrefix):
+			if rest := strings.TrimPrefix(k, grpPrefix); rest != "" {
+				out = append(out, "grp:"+rest)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (r *botActiveRuns) cancelResidentKey(resKey string) bool {
+	if r == nil || strings.TrimSpace(resKey) == "" {
+		return false
+	}
+	if strings.HasPrefix(resKey, "grp:") && strings.HasSuffix(resKey, ":") {
+		prefix := fmt.Sprintf("%d:%s", botViewGroup, strings.TrimPrefix(resKey, "grp:"))
+		r.mu.Lock()
+		var toCancel []context.CancelFunc
+		for k, entry := range r.cancels {
+			if strings.HasPrefix(k, prefix) {
+				if entry.cancel != nil {
+					toCancel = append(toCancel, entry.cancel)
+				}
+				delete(r.cancels, k)
+			}
+		}
+		r.mu.Unlock()
+		for _, fn := range toCancel {
+			fn()
+		}
+		return len(toCancel) > 0
+	}
+	var dk string
+	switch {
+	case strings.HasPrefix(resKey, "chat:"):
+		dk = fmt.Sprintf("%d:%s", botViewChat, strings.TrimPrefix(resKey, "chat:"))
+	case strings.HasPrefix(resKey, "wk:"):
+		dk = fmt.Sprintf("%d:%s", botViewWorker, strings.TrimPrefix(resKey, "wk:"))
+	case strings.HasPrefix(resKey, "grp:"):
+		dk = fmt.Sprintf("%d:%s", botViewGroup, strings.TrimPrefix(resKey, "grp:"))
+	default:
+		return false
+	}
+	return r.cancel(dk)
+}
+
 func (a *App) botRunKey(kind botViewKind, id string) string {
 	return fmt.Sprintf("%d:%s", kind, id)
 }
@@ -235,7 +304,20 @@ func (a *App) applyResidentBotRuns(resKeys []string) bool {
 	}
 	st.residentRuns = next
 	// If desktop queued a follow-up while resident owned the turn, drain it now.
+	drainedGroups := map[string]bool{}
 	for _, dk := range finished {
+		if rest, ok := strings.CutPrefix(dk, fmt.Sprintf("%d:", botViewGroup)); ok {
+			if groupID, _, hasBot := strings.Cut(rest, ":"); hasBot && groupID != "" && !drainedGroups[groupID] {
+				drainedGroups[groupID] = true
+				grpKey := a.botRunKey(botViewGroup, groupID)
+				if len(st.queues[grpKey]) > 0 && st.mgr != nil {
+					if grp := st.mgr.GroupByID(groupID); grp != nil && !a.isBotGroupActive(grp) {
+						a.drainBotGroupQueue(groupID)
+					}
+				}
+			}
+			continue
+		}
 		if len(st.queues[dk]) == 0 || a.isBotRunActive(dk) {
 			continue
 		}
@@ -462,6 +544,17 @@ func (a *App) runBotStream(
 		}()
 		var handleRef *agent.RunHandle
 		startedAt := time.Now()
+		var lastPersist time.Time
+		const streamPersistInterval = 350 * time.Millisecond
+		// Periodically flush Desktop-owned streaming progress to disk so Resident
+		// pushes live text, thinking, and tool calls to mobile clients over SSE.
+		shouldPersistStream := func() bool {
+			if lastPersist.IsZero() || time.Since(lastPersist) >= streamPersistInterval {
+				lastPersist = time.Now()
+				return true
+			}
+			return false
+		}
 		// Resolve Keychain secrets, OAuth refreshes, ControlEnv, and workdir off the
 		// UI thread so slow MCP auth never stalls typing or submitting messages.
 		if prepare != nil {
@@ -560,7 +653,7 @@ func (a *App) runBotStream(
 				}
 			case agent.EventThinking:
 				if thinkBuf.Apply(ev) {
-					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, false)
+					onUpdate(func(m *bots.BotMessage) { streamTracker.ApplyThinking(m, ev) }, shouldPersistStream())
 				}
 			case agent.EventText:
 				if ev.Text == "" && !ev.ReplaceBlock {
@@ -573,11 +666,12 @@ func (a *App) runBotStream(
 					if streamTracker.ApplyText(m, ev) {
 						textLen = len(m.Text)
 					}
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventToolStart:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					streamTracker.ApplyToolStart(m, ev, true, formatBotToolDisplay)
-				}, false)
+				}, true)
 			case agent.EventToolUpdate:
 				// ACP providers like OpenCode emit initial tool_call with empty
 				// rawInput ("Command") and supply the actual command later on
@@ -587,16 +681,17 @@ func (a *App) runBotStream(
 					ev.ToolAction != "" || strings.TrimSpace(ev.ToolTarget) != "" || strings.TrimSpace(ev.ToolSummary) != "" {
 					onUpdate(func(m *bots.BotMessage) {
 						m.ApplyToolUpdate(ev, true, formatBotToolDisplay)
-					}, false)
+					}, shouldPersistStream())
 				}
 			case agent.EventToolEnd:
+				lastPersist = time.Now()
 				onUpdate(func(m *bots.BotMessage) {
 					m.ApplyToolEnd(ev, true, formatBotToolDisplay)
-				}, false)
+				}, true)
 			case agent.EventToolDiscard:
 				onUpdate(func(m *bots.BotMessage) {
 					m.DiscardTool(ev.ToolID)
-				}, false)
+				}, shouldPersistStream())
 			case agent.EventStatus:
 				label := strings.TrimSpace(ev.Text)
 				if ev.StatusKey != "" {
@@ -607,7 +702,7 @@ func (a *App) runBotStream(
 					// Surface status notices when no assistant text has arrived yet
 					// (e.g. Pi /compact emitting only chat.statusContextCompacted).
 					if textLen == 0 && !failed {
-						onUpdate(func(m *bots.BotMessage) { m.Text = label }, false)
+						onUpdate(func(m *bots.BotMessage) { m.Text = label }, shouldPersistStream())
 					}
 				}
 			case agent.EventGoalFallback:
@@ -1504,12 +1599,20 @@ func isBotItemDenied(choice string, extraDenyLabels ...string) bool {
 		}
 	}
 	lower := strings.ToLower(trimmed)
-	return strings.Contains(lower, "deny") ||
-		strings.Contains(lower, "decline") ||
-		strings.Contains(lower, "reject") ||
-		strings.Contains(lower, "cancel") ||
-		strings.Contains(lower, "拒绝") ||
-		strings.Contains(lower, "取消")
+	for _, kw := range []string{
+		"deny", "decline", "reject", "cancel",
+		"拒绝", "拒絕", "取消", "暂缓", "暫緩",
+		"拒否", "キャンセル",
+		"거부", "취소",
+		"ablehnen", "abbrechen",
+		"refuser", "annuler",
+		"denegar", "rechazar", "cancelar",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) resolveLocalBotApproval(hookApprovalID string, allow bool) bool {

@@ -107,3 +107,47 @@ func TestResidentBotActiveRunsDriveDesktopStreamingUI(t *testing.T) {
 		t.Fatalf("expected %q to clear once resident run finishes", app.t("chat.working"))
 	}
 }
+
+func TestDesktopBotActiveRunsBridgeAndGoalChangeToken(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "Bridge Bot", Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.InitBotsManager(mgr)
+
+	// Goal edits must advance ChangeToken so Desktop wakes Resident even when .workspace.lock is unchanged.
+	before := mgr.ChangeToken()
+	if err := mgr.ChangeGoal(b.ID, bots.GoalChange{Action: "create", Objective: "Synthetic goal"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := mgr.ChangeToken(); after == before {
+		t.Fatalf("expected ChangeToken to advance on ChangeGoal, stayed %q", after)
+	}
+
+	// Desktop-owned runs must expose resident-format keys and support remote cancel forwarding.
+	chatCancelled := false
+	grpCancelled := false
+	st := app.ensureBotsState()
+	st.runs.set(app.botRunKey(botViewChat, b.ID+":"+b.Chats[0].ID), func() { chatCancelled = true })
+	st.runs.set(app.botRunKey(botViewGroup, "grp-1:"+b.ID), func() { grpCancelled = true })
+
+	adapter := &desktopRemoteAdapter{app: app}
+	keys := adapter.ActiveBotRuns(t.Context())
+	wantChat := "chat:" + b.ID + ":" + b.Chats[0].ID
+	wantGrp := "grp:grp-1:" + b.ID
+	if len(keys) != 2 || keys[0] != wantChat || keys[1] != wantGrp {
+		t.Fatalf("ActiveBotRuns = %v, want [%s %s]", keys, wantChat, wantGrp)
+	}
+	if !adapter.CancelBotRun(t.Context(), wantChat) || !chatCancelled {
+		t.Fatal("expected CancelBotRun to cancel desktop chat run")
+	}
+	if !adapter.CancelBotRun(t.Context(), "grp:grp-1:") || !grpCancelled {
+		t.Fatal("expected CancelBotRun with group prefix to cancel desktop group run")
+	}
+}

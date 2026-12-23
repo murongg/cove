@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -236,7 +237,7 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 		Prompt:                 prompt,
 		SessionID:              sessionID,
 		SessionCacheGeneration: generation,
-		Model:                  strings.TrimSpace(b.Model),
+		Model:                  h.resolveModel(b, prov),
 		Effort:                 strings.TrimSpace(b.Effort),
 		ServiceTier:            strings.TrimSpace(b.ServiceTier),
 		Mode:                   bots.ParsePermissionMode(prov, b.PermissionMode),
@@ -304,6 +305,7 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 	if h.runner == nil {
 		return bots.BotMessage{}, nil
 	}
+	mcpServers := h.mgr.ResolveMCPServers(b.ID)
 	if fresh := h.mgr.BotByID(b.ID); fresh != nil {
 		b = fresh
 	}
@@ -318,6 +320,8 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 	if wk == nil {
 		return bots.BotMessage{}, fmt.Errorf("worker not found")
 	}
+	// Reset worker status from ready/error back to running when a follow-up turn starts.
+	_ = h.mgr.UpdateWorkerStatus(b.ID, workerID, "running", wk.Added, wk.Removed, wk.FilesCount)
 	assistantMsg, err := h.mgr.AppendWorkerMessage(b.ID, workerID, bots.BotMessage{
 		Kind:      "assistant",
 		BotID:     b.ID,
@@ -337,12 +341,12 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 		WorktreePath: workDir,
 		Prompt:       text,
 		SessionID:    wk.SessionID,
-		Model:        strings.TrimSpace(b.Model),
+		Model:        h.resolveModel(b, prov),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
 		Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 		ThreadID:     "bot-wk::" + b.ID + "::" + workerID,
-		MCPServers:   h.mgr.ResolveMCPServers(b.ID),
+		MCPServers:   mcpServers,
 		Environment:  h.mgr.ControlEnv(b.ID, wk.ChatID, nil),
 	}
 	botID := b.ID
@@ -392,6 +396,18 @@ func (h *botsHub) drainWorkerQueue(botID, workerID string) {
 	_, _ = h.startWorkerTurn(b, workerID, next.Text)
 }
 
+func stripLeadingBotQuote(text string) string {
+	lines := strings.Split(text, "\n")
+	i := 0
+	for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
+		i++
+	}
+	if i == 0 {
+		return text
+	}
+	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+}
+
 func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 	if h.runner == nil {
 		_, err := h.mgr.RouteGroupMessage(groupID, sender, text)
@@ -404,9 +420,17 @@ func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 	}); err != nil {
 		return 0, err
 	}
-	responders := h.mgr.ResolveGroupResponders(groupID, text)
+	routingText := stripLeadingBotQuote(text)
+	if routingText == "" {
+		routingText = text
+	}
+	responders := h.mgr.ResolveGroupResponders(groupID, routingText)
 	for _, responder := range responders {
 		b := responder
+		mcpServers := h.mgr.ResolveMCPServers(b.ID)
+		if fresh := h.mgr.BotByID(b.ID); fresh != nil {
+			b = fresh
+		}
 		msg, err := h.mgr.AppendGroupMessage(groupID, bots.BotMessage{
 			Kind:      "assistant",
 			BotID:     b.ID,
@@ -422,12 +446,12 @@ func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 			Provider:     prov,
 			WorktreePath: workDir,
 			Prompt:       buildRemoteBotFirstTurnPrompt(b, text),
-			Model:        strings.TrimSpace(b.Model),
+			Model:        h.resolveModel(b, prov),
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
 			Mode:         bots.ParsePermissionMode(prov, b.PermissionMode),
 			ThreadID:     "bot-grp::" + groupID + "::" + b.ID,
-			MCPServers:   h.mgr.ResolveMCPServers(b.ID),
+			MCPServers:   mcpServers,
 			Environment:  h.mgr.ControlEnv(b.ID, "", nil),
 		}
 		h.streamRemoteBotTurnWithDrain(
@@ -467,14 +491,63 @@ func (h *botsHub) drainGroupQueue(groupID string) {
 	_, _ = h.startGroupTurn(groupID, sender, next.Text)
 }
 
+func (h *botsHub) drainIdleQueues() {
+	if h == nil || h.runner == nil {
+		return
+	}
+	h.mu.Lock()
+	if len(h.queues) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	keys := make([]string, 0, len(h.queues))
+	for k := range h.queues {
+		keys = append(keys, k)
+	}
+	h.mu.Unlock()
+
+	ctx := context.Background()
+	for _, key := range keys {
+		switch {
+		case strings.HasPrefix(key, "chat:"):
+			if h.isRunActiveAny(ctx, nil, key) {
+				continue
+			}
+			parts := strings.SplitN(key, ":", 3)
+			if len(parts) == 3 {
+				h.drainChatQueue(parts[1], parts[2])
+			}
+		case strings.HasPrefix(key, "wk:"):
+			if h.isRunActiveAny(ctx, nil, key) {
+				continue
+			}
+			wkID := strings.TrimPrefix(key, "wk:")
+			for _, b := range h.mgr.Bots() {
+				for _, w := range b.Workers {
+					if w.ID == wkID {
+						h.drainWorkerQueue(b.ID, wkID)
+						break
+					}
+				}
+			}
+		case strings.HasPrefix(key, "grp:"):
+			grpID := strings.TrimPrefix(key, "grp:")
+			if h.isGroupActiveAny(ctx, nil, grpID) {
+				continue
+			}
+			h.drainGroupQueue(grpID)
+		}
+	}
+}
+
 func (s *Server) handleCancelBotGroup(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	bh := s.requireBots(w)
 	if bh == nil {
 		return
 	}
 	groupID := r.PathValue("id")
-	bh.cancelPrefix("grp:" + groupID + ":")
-	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+	cancelled := bh.cancelGroupAny(r.Context(), s.engine, groupID)
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
 }
 
 func (s *Server) handleBotQueueAction(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -511,7 +584,7 @@ func (s *Server) handleBotQueueAction(w http.ResponseWriter, r *http.Request, _ 
 			writeJSONError(w, http.StatusNotFound, "queued message not found")
 			return
 		}
-		if err := bh.steerQueuedByKey(key, qm); err != nil {
+		if err := bh.steerQueuedByKey(r.Context(), s.engine, key, qm); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -521,7 +594,7 @@ func (s *Server) handleBotQueueAction(w http.ResponseWriter, r *http.Request, _ 
 	}
 }
 
-func (h *botsHub) steerQueuedByKey(key string, qm BotQueuedMessage) error {
+func (h *botsHub) steerQueuedByKey(ctx context.Context, eng WorkspaceBackend, key string, qm BotQueuedMessage) error {
 	switch {
 	case strings.HasPrefix(key, "chat:"):
 		parts := strings.SplitN(key, ":", 3)
@@ -533,7 +606,10 @@ func (h *botsHub) steerQueuedByKey(key string, qm BotQueuedMessage) error {
 		if b == nil {
 			return fmt.Errorf("bot not found")
 		}
-		h.cancelRun(key)
+		if b.Paused {
+			return fmt.Errorf("bot is paused")
+		}
+		h.cancelRunAny(ctx, eng, key)
 		sender := qm.Sender
 		if sender == "" {
 			sender = "Owner · Remote"
@@ -557,7 +633,10 @@ func (h *botsHub) steerQueuedByKey(key string, qm BotQueuedMessage) error {
 		if owner == nil {
 			return fmt.Errorf("worker not found")
 		}
-		h.cancelRun(key)
+		if owner.Paused {
+			return fmt.Errorf("bot is paused")
+		}
+		h.cancelRunAny(ctx, eng, key)
 		_, err := h.startWorkerTurn(owner, workerID, qm.Text)
 		return err
 	case strings.HasPrefix(key, "grp:"):
@@ -565,7 +644,7 @@ func (h *botsHub) steerQueuedByKey(key string, qm BotQueuedMessage) error {
 		if h.mgr.GroupByID(groupID) == nil {
 			return fmt.Errorf("group not found")
 		}
-		h.cancelPrefix("grp:" + groupID + ":")
+		h.cancelGroupAny(ctx, eng, groupID)
 		sender := qm.Sender
 		if sender == "" {
 			sender = "Owner"

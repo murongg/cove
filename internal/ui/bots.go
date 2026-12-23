@@ -368,7 +368,7 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 		})
 		mgr.SetOnChange(func() {
 			a.postOnUI(func() {
-				rev := mgr.Revision()
+				rev := mgr.ChangeToken()
 				if d := a.resident; d != nil && d.lastBotRevision != rev {
 					d.lastBotRevision = rev
 					select {

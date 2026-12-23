@@ -228,7 +228,32 @@ func (h Host) AddBotAutomation(ctx context.Context, botID string, au bots.Automa
 }
 
 func (h Host) UpdateBotAutomation(ctx context.Context, botID, autoID string, au bots.Automation) (out bots.Automation, err error) {
-	err = h.doMethod(ctx, http.MethodPatch, botPath(botID)+"/automations/"+url.PathEscape(autoID), au, &out)
+	// Marshal explicit boolean/string fields without omitempty so clearing
+	// SilentWhenOK, Once, Precheck, or CronExpr is transmitted over PATCH.
+	payload := struct {
+		Title        string `json:"title"`
+		Prompt       string `json:"prompt"`
+		Precheck     string `json:"precheck"`
+		SilentWhenOK bool   `json:"silent_when_ok"`
+		Trigger      string `json:"trigger"`
+		Once         bool   `json:"once"`
+		Cron         string `json:"cron"`
+		EventSource  string `json:"event_source"`
+		EventFilter  string `json:"event_filter"`
+		Schedule     string `json:"schedule"`
+	}{
+		Title:        au.Title,
+		Prompt:       au.Prompt,
+		Precheck:     au.Precheck,
+		SilentWhenOK: au.SilentWhenOK,
+		Trigger:      au.Trigger,
+		Once:         au.Once,
+		Cron:         au.CronExpr,
+		EventSource:  au.EventSource,
+		EventFilter:  au.EventFilter,
+		Schedule:     au.Schedule,
+	}
+	err = h.doMethod(ctx, http.MethodPatch, botPath(botID)+"/automations/"+url.PathEscape(autoID), payload, &out)
 	return
 }
 

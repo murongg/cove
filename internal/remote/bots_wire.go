@@ -2,6 +2,7 @@ package remote
 
 import (
 	"encoding/json"
+	"strings"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
@@ -143,6 +144,19 @@ func (wb *wireBot) toBot() *bots.Bot {
 	return &b
 }
 
+func markLatestAssistantStreaming(msgs []wireBotMessage, botID string) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := &msgs[i]
+		if m.Kind == "user" {
+			return
+		}
+		if m.Kind == "assistant" && !m.Failed && (botID == "" || m.BotID == botID) {
+			m.Streaming = true
+			return
+		}
+	}
+}
+
 func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 	ws := wireBotsSnapshot{
 		Modes:           s.Modes,
@@ -156,16 +170,42 @@ func (s BotsSnapshot) MarshalJSON() ([]byte, error) {
 		Repos:           s.Repos,
 		Agents:          s.Agents,
 	}
+	activeSet := make(map[string]struct{}, len(s.ActiveRuns))
+	for _, rk := range s.ActiveRuns {
+		activeSet[rk] = struct{}{}
+	}
 	if len(s.Bots) > 0 {
 		ws.Bots = make([]*wireBot, len(s.Bots))
 		for i, b := range s.Bots {
-			ws.Bots[i] = toWireBot(b)
+			wb := toWireBot(b)
+			if wb != nil && len(activeSet) > 0 {
+				for ci := range wb.Chats {
+					if _, ok := activeSet["chat:"+wb.ID+":"+wb.Chats[ci].ID]; ok {
+						markLatestAssistantStreaming(wb.Chats[ci].Messages, "")
+					}
+				}
+				for wi := range wb.Workers {
+					if _, ok := activeSet["wk:"+wb.Workers[wi].ID]; ok {
+						markLatestAssistantStreaming(wb.Workers[wi].Messages, "")
+					}
+				}
+			}
+			ws.Bots[i] = wb
 		}
 	}
 	if len(s.Groups) > 0 {
 		ws.Groups = make([]wireBotGroup, len(s.Groups))
 		for i, g := range s.Groups {
-			ws.Groups[i] = wireBotGroup{BotGroup: g, Messages: toWireMessages(g.Messages)}
+			wg := wireBotGroup{BotGroup: g, Messages: toWireMessages(g.Messages)}
+			if len(activeSet) > 0 {
+				prefix := "grp:" + g.ID + ":"
+				for rk := range activeSet {
+					if botID, ok := strings.CutPrefix(rk, prefix); ok && botID != "" {
+						markLatestAssistantStreaming(wg.Messages, botID)
+					}
+				}
+			}
+			ws.Groups[i] = wg
 		}
 	}
 	return json.Marshal(ws)

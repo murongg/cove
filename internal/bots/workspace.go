@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"cove/internal/process"
@@ -221,6 +222,15 @@ func (m *Manager) Revision() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.revision
+}
+
+// ChangeToken combines workspace revision and goal-sidecar edits so attached
+// desktop observers wake the resident daemon after goal changes without pulsing
+// on every unpersisted streaming token.
+func (m *Manager) ChangeToken() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revision + ":" + strconv.FormatUint(m.goalChangeSeq, 10)
 }
 
 type delivery struct {

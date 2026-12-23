@@ -67,6 +67,21 @@ type botApprovalBackend interface {
 	ResolveBotApproval(ctx context.Context, botID, itemID, hookApprovalID string, allow bool) bool
 }
 
+// botRunsBackend is implemented by the attached desktop workspace so the
+// resident can include desktop-owned Bot runs in mobile snapshots and forward
+// mobile cancellations back to the desktop UI.
+type botRunsBackend interface {
+	ActiveBotRuns(ctx context.Context) []string
+	CancelBotRun(ctx context.Context, key string) bool
+}
+
+// botWorkerPRBackend is implemented by the attached desktop workspace so
+// approving a Worker Push / Draft PR card from mobile runs the real git push
+// and PR creation workflow.
+type botWorkerPRBackend interface {
+	TriggerBotWorkerPR(ctx context.Context, botID, workerID string, draft bool) bool
+}
+
 var (
 	_ WorkspaceBackend         = (*core.Engine)(nil)
 	_ queueBackend             = (*core.Engine)(nil)

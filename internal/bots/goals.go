@@ -242,6 +242,9 @@ func (m *Manager) ChangeGoal(id string, c GoalChange) error {
 		g.RunID, g.Error, g.Failures, g.NextRun = "", "", 0, time.Time{}
 		return nil
 	})
+	if err == nil {
+		m.goalChangeSeq++
+	}
 	m.mu.Unlock()
 	if err == nil {
 		m.notifyChange()

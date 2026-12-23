@@ -181,7 +181,10 @@ func (h *resident) status(w http.ResponseWriter, _ *http.Request) {
 	h.transition.Lock()
 	defer h.transition.Unlock()
 	if h.botsMgr != nil {
-		h.botsMgr.SyncWorkspace()
+		h.botsMgr.SyncAllSidecars()
+	}
+	if h.botsHub != nil {
+		h.botsHub.drainIdleQueues()
 	}
 	writeJSON(w, http.StatusOK, h.info(false, nil))
 }

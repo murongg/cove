@@ -64,6 +64,7 @@ type Manager struct {
 	editLock          *os.File
 	readOnlyRoot      bool
 	revision          string
+	goalChangeSeq     uint64
 	reconcilePending  bool
 	sidecarsPending   bool
 	deliveries        []delivery

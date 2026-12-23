@@ -161,6 +161,10 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 	if botsMgr != nil && hub != nil {
 		hub.catalogResolver = h.workspaceCatalog
 		hub.forwardApproval = h.forwardBotApproval
+		hub.desktopActiveRuns = h.desktopBotActiveRuns
+		hub.forwardCancel = h.forwardBotCancel
+		hub.forwardWorkerPR = h.forwardBotWorkerPR
+		hub.defaultModelResolver = h.defaultModelForProvider
 		botsMgr.SetWorkerLauncher(func(botID, chatID, repoName, prompt string) (bots.BotWorker, error) {
 			botsMgr.SyncWorkspace()
 			b := botsMgr.BotByID(botID)
@@ -448,8 +452,8 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 	s.workspaceRoutes(mux, func(next authedHandler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) { next(w, r, PairedDevice{}) }
 	})
-	// Private yamux-only route (never registered on public Server mux) so Resident
-	// can unblock Desktop-owned bot tool approvals resolved via mobile/remote API.
+	// Private yamux-only routes (never registered on public Server mux) so Resident
+	// can synchronize Desktop-owned bot runs, cancellations, tool approvals, and PR actions.
 	mux.HandleFunc("POST /internal/bots/resolve-approval", func(w http.ResponseWriter, r *http.Request) {
 		var body botApprovalForwardPayload
 		if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.ItemID) == "" {
@@ -462,6 +466,39 @@ func (l *DesktopLease) Serve(backend WorkspaceBackend) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"resolved": resolved})
 	})
+	mux.HandleFunc("GET /internal/bots/active-runs", func(w http.ResponseWriter, r *http.Request) {
+		var keys []string
+		if bb, ok := backend.(botRunsBackend); ok {
+			keys = bb.ActiveBotRuns(r.Context())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"active_runs": keys})
+	})
+	mux.HandleFunc("POST /internal/bots/cancel-run", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Key string `json:"key"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.Key) == "" {
+			writeJSONError(w, http.StatusBadRequest, "key is required")
+			return
+		}
+		cancelled := false
+		if bb, ok := backend.(botRunsBackend); ok {
+			cancelled = bb.CancelBotRun(r.Context(), strings.TrimSpace(body.Key))
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"cancelled": cancelled})
+	})
+	mux.HandleFunc("POST /internal/bots/worker-pr", func(w http.ResponseWriter, r *http.Request) {
+		var body botWorkerPRForwardPayload
+		if err := decodeJSON(w, r, &body); err != nil || strings.TrimSpace(body.BotID) == "" || strings.TrimSpace(body.WorkerID) == "" {
+			writeJSONError(w, http.StatusBadRequest, "bot_id and worker_id are required")
+			return
+		}
+		triggered := false
+		if bb, ok := backend.(botWorkerPRBackend); ok {
+			triggered = bb.TriggerBotWorkerPR(r.Context(), body.BotID, body.WorkerID, body.Draft)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"triggered": triggered})
+	})
 	l.server.Handler = mux
 	go l.server.Serve(l.session)
 }
@@ -471,6 +508,12 @@ type botApprovalForwardPayload struct {
 	ItemID         string `json:"item_id"`
 	HookApprovalID string `json:"hook_approval_id"`
 	Allow          bool   `json:"allow"`
+}
+
+type botWorkerPRForwardPayload struct {
+	BotID    string `json:"bot_id"`
+	WorkerID string `json:"worker_id"`
+	Draft    bool   `json:"draft"`
 }
 
 // workspaceCatalog returns active workspace repositories and agent availability
@@ -570,6 +613,132 @@ func (h *resident) forwardBotApproval(ctx context.Context, botID, itemID, hookAp
 		return false
 	}
 	return out.Resolved
+}
+
+func (h *resident) desktopBotActiveRuns(ctx context.Context) []string {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://workspace/internal/bots/active-runs", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var out struct {
+		ActiveRuns []string `json:"active_runs"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return nil
+	}
+	return out.ActiveRuns
+}
+
+func (h *resident) forwardBotCancel(ctx context.Context, key string) bool {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil || strings.TrimSpace(key) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := json.Marshal(struct {
+		Key string `json:"key"`
+	}{Key: key})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://workspace/internal/bots/cancel-run", bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var out struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return false
+	}
+	return out.Cancelled
+}
+
+func (h *resident) forwardBotWorkerPR(ctx context.Context, botID, workerID string, draft bool) bool {
+	h.transition.Lock()
+	client := h.workspaceClient
+	h.transition.Unlock()
+	if client == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := json.Marshal(botWorkerPRForwardPayload{
+		BotID:    botID,
+		WorkerID: workerID,
+		Draft:    draft,
+	})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://workspace/internal/bots/worker-pr", bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var out struct {
+		Triggered bool `json:"triggered"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return false
+	}
+	return out.Triggered
+}
+
+func (h *resident) defaultModelForProvider(prov agent.Provider) string {
+	if h.opts.PrefsPath == "" || prov == "" {
+		return ""
+	}
+	prefs, err := config.Load(h.opts.PrefsPath)
+	if err != nil || len(prefs.DefaultModels) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(prefs.DefaultModels[string(prov)])
 }
 
 func (h *resident) resolveBotApproval(w http.ResponseWriter, r *http.Request) {
