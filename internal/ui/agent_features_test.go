@@ -61,7 +61,16 @@ func TestPredictionSetting(t *testing.T) {
 	a.OpenSettings()
 	a.SettingsSearch = "predictions"
 	tt := ui.NewTester(a.View, 1320, 840)
-	if err := tt.Click(a.t("settings.general.predictions")); err != nil {
+	if !tt.HasExactText(a.t("settings.chat.subtitle")) || !tt.HasExactText(a.t("settings.chat.predictions")) {
+		t.Fatal("prediction search result should appear under Chat")
+	}
+	if err := tt.Click(a.t("settings.nav.chat")); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasExactText(a.t("settings.chat.showHookOutput")) {
+		t.Fatal("expected unfiltered Chat settings")
+	}
+	if err := tt.Click(a.t("settings.chat.predictions")); err != nil {
 		t.Fatal(err)
 	}
 	p, err := config.Load(path)
