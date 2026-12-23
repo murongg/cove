@@ -41,6 +41,7 @@ data class CoveUiState(
     val botModes: Map<String, List<BotPermissionOption>> = emptyMap(),
     val botConnectorStatus: Map<String, String> = emptyMap(),
     val botActiveRuns: List<String> = emptyList(),
+    val botQueues: Map<String, List<BotQueuedMessage>> = emptyMap(),
     val botRepos: List<String> = emptyList(),
     val botsSupported: Boolean = true,
     val isBotsSyncing: Boolean = false,
@@ -177,7 +178,8 @@ data class CoveUiState(
     fun goalBoard(botId: String): BotGoalBoard = botGoals[botId] ?: BotGoalBoard()
 
     fun permissionOptions(bot: BotModel, l10n: CoveL10n): List<BotPermissionOption> {
-        val native = botModes["${bot.id}::${bot.provider}"]
+        val native = botModes["${bot.id}::${bot.providerEnum.apiId}"]
+            ?: botModes["${bot.id}::${bot.provider}"]
         if (!native.isNullOrEmpty()) return native
         return listOf(
             BotPermissionOption("Ask for approval", l10n.t("bots.perm.ask")),
@@ -185,6 +187,14 @@ data class CoveUiState(
             BotPermissionOption("Approve for me", l10n.t("bots.perm.approveForMe")),
             BotPermissionOption("Full access", l10n.t("bots.perm.fullAccess"), danger = true)
         )
+    }
+
+    fun currentPermissionLabel(bot: BotModel, l10n: CoveL10n): String {
+        val options = permissionOptions(bot, l10n)
+        val matched = options.firstOrNull { it.id.equals(bot.permissionMode, ignoreCase = true) }
+            ?: options.firstOrNull { it.current }
+            ?: BotPermissionOption(bot.permissionMode)
+        return permissionDisplayLabel(matched, l10n)
     }
 
     fun permissionDisplayLabel(option: BotPermissionOption, l10n: CoveL10n): String {
@@ -224,6 +234,14 @@ data class CoveUiState(
         if ("wk:$workerId" in botActiveRuns) return true
         return bot(botId)?.workers?.firstOrNull { it.id == workerId }?.messages?.any { it.streaming } == true
     }
+
+    fun isBotGroupRunning(groupId: String): Boolean {
+        val prefix = "grp:$groupId:"
+        if (botActiveRuns.any { it.startsWith(prefix) }) return true
+        return botGroup(groupId)?.messages?.any { it.streaming } == true
+    }
+
+    fun botQueue(laneKey: String): List<BotQueuedMessage> = botQueues[laneKey].orEmpty()
 }
 
 class CoveStore(
@@ -276,7 +294,7 @@ class CoveStore(
         }
     }
 
-    private var liveClient: LiveCoveServeClient? = null
+    internal var liveClient: LiveCoveServeClient? = null
     private var sseJob: Job? = null
     private var sseSyncJob: Job? = null
     internal var botsSseJob: Job? = null
@@ -313,6 +331,9 @@ class CoveStore(
 
     val l10n: CoveL10n
         get() = l10nFactory(_state.value.language)
+
+    /** Runs a store mutation on the store's long-lived scope so dismissing sheets or popping screens never cancels in-flight HTTP calls. */
+    fun launchAction(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
 
     suspend fun bootstrap() {
         if (client == null) {
@@ -608,6 +629,8 @@ class CoveStore(
             cur.copy(
                 activeThreadId = id,
                 detailTab = tab,
+                activeBotRoute = null,
+                activeWorkerRoute = null,
                 threads = if (wasUnread) {
                     cur.threads.map { if (it.id == id) it.copy(unread = false) else it }
                 } else cur.threads
@@ -633,7 +656,14 @@ class CoveStore(
         if (!rawUri.startsWith("cove://")) return
         when {
             rawUri.startsWith("cove://pair") -> {
-                _state.update { it.copy(activeTab = RootTab.HOST) }
+                _state.update {
+                    it.copy(
+                        activeTab = RootTab.HOST,
+                        activeThreadId = null,
+                        activeBotRoute = null,
+                        activeWorkerRoute = null
+                    )
+                }
                 scope.launch { pairHost(rawUri) }
             }
             rawUri.startsWith("cove://thread/") -> {
@@ -641,7 +671,13 @@ class CoveStore(
                 val tid = rest.substringBefore('?')
                 val wantDiff = rest.contains("tab=diff")
                 if (_state.value.thread(tid) != null) {
-                    _state.update { it.copy(activeTab = RootTab.INBOX) }
+                    _state.update {
+                        it.copy(
+                            activeTab = RootTab.INBOX,
+                            activeBotRoute = null,
+                            activeWorkerRoute = null
+                        )
+                    }
                     openThread(tid, if (wantDiff) DetailTab.DIFF else DetailTab.CHAT)
                 }
             }
@@ -649,10 +685,18 @@ class CoveStore(
                 val tabName = rawUri.removePrefix("cove://tab/").substringBefore('?')
                 val target = when (tabName) {
                     "projects" -> RootTab.PROJECTS
+                    "bots" -> RootTab.BOTS
                     "host" -> RootTab.HOST
                     else -> RootTab.INBOX
                 }
-                _state.update { it.copy(activeThreadId = null, activeTab = target) }
+                _state.update {
+                    it.copy(
+                        activeThreadId = null,
+                        activeBotRoute = null,
+                        activeWorkerRoute = null,
+                        activeTab = target
+                    )
+                }
             }
         }
     }
@@ -1080,6 +1124,8 @@ class CoveStore(
         botsSseJob?.cancel(); botsSseJob = null
         botsSseSyncJob?.cancel(); botsSseSyncJob = null
         pendingBotsSseRefresh = false
+        knownPendingBotItemIds = emptySet()
+        hasLoadedBotsSnapshotOnce = false
         liveClient = null
         client = null
         imageCache.clear()
@@ -1101,7 +1147,10 @@ class CoveStore(
                 bots = emptyList(),
                 botGroups = emptyList(),
                 botGoals = emptyMap(),
+                botModes = emptyMap(),
+                botConnectorStatus = emptyMap(),
                 botActiveRuns = emptyList(),
+                botQueues = emptyMap(),
                 botRepos = emptyList(),
                 botsSupported = true,
                 activeBotRoute = null,

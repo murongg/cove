@@ -219,8 +219,8 @@ fun BotsHomeScreen(
                                         bot = bot,
                                         state = state,
                                         onClick = { store.openBot(bot.id, BotDetailTab.CHAT) },
-                                        onTogglePause = { scope.launch { store.toggleBotPause(bot.id) } },
-                                        onDelete = { scope.launch { store.deleteBot(bot.id) } }
+                                        onTogglePause = { store.launchAction { store.toggleBotPause(bot.id) } },
+                                        onDelete = { store.launchAction { store.deleteBot(bot.id) } }
                                     )
                                     if (idx < filtered.lastIndex) {
                                         HorizontalDivider(

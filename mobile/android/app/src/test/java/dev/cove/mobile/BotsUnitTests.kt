@@ -7,6 +7,7 @@ import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.*
 import dev.cove.mobile.ui.screens.BotComposerDraftState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -59,17 +60,45 @@ private class SyntheticBotsBackend : CoveBackendClient {
     )
     val resolvedDecisions = mutableListOf<Triple<String, String, String>>()
     val sentChatMessages = mutableListOf<Triple<String, String, String>>()
+    val sentWorkerMessages = mutableListOf<Triple<String, String, String>>()
     val sentGroupMessages = mutableListOf<Pair<String, String>>()
+    val cancelledGroups = mutableListOf<String>()
+    val removedConnectors = mutableListOf<Triple<String, String, String>>()
+    var failNextRequests: Throwable? = null
+    var failAllOffline = false
+
+    private fun checkFail() {
+        failNextRequests?.let {
+            failNextRequests = null
+            throw it
+        }
+        if (failAllOffline) throw java.io.IOException("Host offline")
+    }
 
     override suspend fun fetchSnapshot(refreshDiffs: Boolean) = WorkspaceSnapshot(
         host = HostProfile("h1", "Synth-Host", "http://127.0.0.1:8420", 10, true, true, "v1.0.0", listOf(10.0)),
         repos = listOf(HostRepo("r1", "demo-repo", "/tmp/demo-repo", "main")),
         agents = listOf(HostAgent("claude", AgentProvider.CLAUDE, "Claude", "Claude", true, true, "Claude")),
-        threads = emptyList(),
+        threads = listOf(
+            AgentThread(
+                id = "th-1",
+                repoName = "demo-repo",
+                branch = "main",
+                baseBranch = "main",
+                title = "Synthetic thread",
+                provider = AgentProvider.CLAUDE,
+                model = "Claude",
+                status = ThreadStatus.READY,
+                snippet = "Done",
+                timeLabel = "now",
+                added = 0,
+                deleted = 0
+            )
+        ),
         approvals = listOf(ApprovalGate("ap-1", "th-1", "demo-repo", "main", ".", AgentProvider.CLAUDE, "Bash", "echo hi", "now"))
     )
 
-    override suspend fun fetchThread(id: String) = throw UnsupportedOperationException()
+    override suspend fun fetchThread(id: String) = fetchSnapshot().threads.first { it.id == id }
     override suspend fun fetchThreadDiffs(id: String) = emptyList<DiffFile>()
     override suspend fun listDirectory(path: String) = HostDirListing("/", "/", false, emptyList())
     override suspend fun registerRepo(path: String) = HostRepo("r", "r", path)
@@ -81,17 +110,20 @@ private class SyntheticBotsBackend : CoveBackendClient {
     override suspend fun deleteThread(threadID: String, removeWorktree: Boolean, discardIgnored: Boolean) {}
 
     override suspend fun fetchBotsSnapshot(): BotsSnapshot {
+        checkFail()
         if (!botsSupported) throw CoveRemoteException.BotsUnsupported()
         return snapshot
     }
 
     override suspend fun createBot(draft: BotCreateDraft): BotModel {
+        checkFail()
         val b = BotModel("bot-new", draft.name, "bot-new", draft.avatar, draft.purpose, false, draft.provider.apiId, allowedRepos = draft.allowedRepos, chats = listOf(BotChat("ch-new", "Home")))
         snapshot = snapshot.copy(bots = listOf(b) + snapshot.bots)
         return b
     }
 
     override suspend fun toggleBotPause(id: String): Boolean {
+        checkFail()
         var nextPaused = false
         snapshot = snapshot.copy(bots = snapshot.bots.map {
             if (it.id == id) { nextPaused = !it.paused; it.copy(paused = nextPaused) } else it
@@ -100,6 +132,7 @@ private class SyntheticBotsBackend : CoveBackendClient {
     }
 
     override suspend fun patchBot(id: String, patch: BotPatchDraft): BotModel {
+        checkFail()
         var updated = snapshot.bots.first { it.id == id }
         patch.permissionMode?.let { updated = updated.copy(permissionMode = it) }
         patch.soul?.let { updated = updated.copy(soul = it) }
@@ -108,7 +141,13 @@ private class SyntheticBotsBackend : CoveBackendClient {
     }
 
     override suspend fun sendBotChatMessage(botId: String, chatId: String, text: String) {
+        checkFail()
         sentChatMessages += Triple(botId, chatId, text)
+    }
+
+    override suspend fun sendBotWorkerMessage(botId: String, workerId: String, text: String) {
+        checkFail()
+        sentWorkerMessages += Triple(botId, workerId, text)
     }
 
     override suspend fun fetchBotWorkerDiff(botId: String, workerId: String) = listOf(
@@ -116,6 +155,7 @@ private class SyntheticBotsBackend : CoveBackendClient {
     )
 
     override suspend fun resolveBotItem(botId: String, itemId: String, decision: String) {
+        checkFail()
         resolvedDecisions += Triple(botId, itemId, decision)
         snapshot = snapshot.copy(bots = snapshot.bots.map { b ->
             if (b.id != botId) b else b.copy(items = b.items.map {
@@ -125,6 +165,7 @@ private class SyntheticBotsBackend : CoveBackendClient {
     }
 
     override suspend fun changeBotGoal(botId: String, change: BotGoalChange) {
+        checkFail()
         val cur = snapshot.goals[botId] ?: BotGoalBoard()
         val next = when (change.action) {
             "settings" -> cur.copy(mode = change.mode ?: cur.mode)
@@ -135,19 +176,32 @@ private class SyntheticBotsBackend : CoveBackendClient {
     }
 
     override suspend fun addBotMemory(botId: String, fact: String): BotMemoryEntry {
+        checkFail()
         val m = BotMemoryEntry("mem-new", "2026-12-15", fact)
         snapshot = snapshot.copy(bots = snapshot.bots.map { if (it.id == botId) it.copy(memories = listOf(m) + it.memories) else it })
         return m
     }
 
+    override suspend fun removeBotConnector(botId: String, kind: String, connectorId: String) {
+        checkFail()
+        removedConnectors += Triple(botId, kind, connectorId)
+    }
+
     override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup {
+        checkFail()
         val g = BotGroup("grp-new", name, memberBotIds, routingMode)
         snapshot = snapshot.copy(groups = listOf(g) + snapshot.groups)
         return g
     }
 
     override suspend fun sendBotGroupMessage(groupId: String, text: String) {
+        checkFail()
         sentGroupMessages += groupId to text
+    }
+
+    override suspend fun cancelBotGroup(groupId: String) {
+        checkFail()
+        cancelledGroups += groupId
     }
 }
 
@@ -516,5 +570,459 @@ class BotsUnitTests {
         composer.insertMention("Beta")
         assertEquals("@Alpha @Beta ", composer.text)
         assertEquals(TextRange(13), composer.value.selection)
+    }
+
+    @Test
+    fun builtInBotTemplateIdsMatchGoBackend() {
+        assertEquals(
+            listOf("release-ready", "pr-reviewer", "oncall-triage", "custom"),
+            BotTemplatePreset.all.map { it.id }
+        )
+    }
+
+    @Test
+    fun approvalDenialClassificationCoversAll8LocalesAnd3OptionCards() = runTest {
+        // Binary [Allow, Deny] cards classify suggestions[1] as denial regardless of custom wording.
+        assertTrue(isBotApprovalDenial("Skip this", listOf("Proceed", "Skip this")))
+        assertFalse(isBotApprovalDenial("Proceed", listOf("Proceed", "Skip this")))
+
+        // 3-option worker PR approval cards MUST NOT classify index 1 ("Draft PR" / "仅推送草稿 PR") as denial.
+        val prSuggestionsEn = listOf("Approve & Push", "Draft PR", "Deny")
+        assertFalse(isBotApprovalDenial("Approve & Push", prSuggestionsEn))
+        assertFalse(isBotApprovalDenial("Draft PR", prSuggestionsEn))
+        assertTrue(isBotApprovalDenial("Deny", prSuggestionsEn))
+
+        val prSuggestionsZh = listOf("批准并推送", "仅推送草稿 PR", "拒绝")
+        assertFalse(isBotApprovalDenial("批准并推送", prSuggestionsZh))
+        assertFalse(isBotApprovalDenial("仅推送草稿 PR", prSuggestionsZh))
+        assertTrue(isBotApprovalDenial("拒绝", prSuggestionsZh))
+
+        // Localized denial keywords across all 8 bundled locales match even when suggestions are empty.
+        val allLocaleDenials = listOf(
+            "Deny", "Decline", "Reject", "Cancel",
+            "拒绝", "拒絕", "暂缓", "暫緩",
+            "拒否", "거부",
+            "Ablehnen", "Refuser", "Denegar", "Rechazar",
+            "取消", "キャンセル", "취소", "Abbrechen", "Annuler", "Cancelar"
+        )
+        allLocaleDenials.forEach { label ->
+            assertTrue("Expected '$label' to be classified as denial", isBotApprovalDenial(label, emptyList()))
+        }
+        assertFalse(isBotApprovalDenial("", emptyList()))
+        assertFalse(isBotApprovalDenial("Approve", emptyList()))
+
+        // Verify store biometric gating skips prompt on localized denial and enforces it on "Draft PR".
+        val backend = SyntheticBotsBackend()
+        val prItem = BotItem(
+            id = "item-pr",
+            num = 12,
+            botId = "bot-1",
+            status = "needs_you",
+            kind = "approval",
+            title = "Push worker branch",
+            suggestions = prSuggestionsEn
+        )
+        backend.snapshot = backend.snapshot.copy(
+            bots = backend.snapshot.bots.map { b -> if (b.id == "bot-1") b.copy(items = listOf(prItem)) else b }
+        )
+        val bio = StubBiometrics(approve = false)
+        val store = CoveStore(
+            client = backend,
+            authenticator = bio,
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+
+        // "Draft PR" must require biometric approval (blocked when bio returns false).
+        store.resolveBotItem("bot-1", "item-pr", "Draft PR")
+        assertEquals(1, bio.calls)
+        assertTrue(backend.resolvedDecisions.isEmpty())
+
+        // Localized German denial bypasses biometric prompt and resolves immediately.
+        store.resolveBotItem("bot-1", "item-pr", "Ablehnen")
+        assertEquals(1, bio.calls)
+        assertEquals(1, backend.resolvedDecisions.size)
+        assertEquals("Ablehnen", backend.resolvedDecisions.first().third)
+    }
+
+    @Test
+    fun mcpMultiInstanceConnectorIdWireParsingSerializationAndDeletion() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "bots": [{
+                        "id": "b1", "name": "Whale", "slug": "whale", "provider": "claude",
+                        "connectors": [
+                          {"id": "mcp-docs", "kind": "mcp", "enabled": true, "settings": {"name": "Docs MCP"}},
+                          {"id": "mcp-db", "kind": "mcp", "enabled": false, "settings": {"name": "DB MCP"}},
+                          {"kind": "telegram", "enabled": true, "target": "@ops"}
+                        ]
+                      }],
+                      "groups": []
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            val connectors = snap.bots.first().connectors
+            assertEquals(3, connectors.size)
+            assertEquals("mcp-docs", connectors[0].id)
+            assertEquals("mcp-docs", connectors[0].stableKey)
+            assertEquals("Docs MCP", connectors[0].displayName)
+            assertEquals("mcp-db", connectors[1].id)
+            assertEquals("mcp-db", connectors[1].stableKey)
+            assertEquals("", connectors[2].id)
+            assertEquals("telegram", connectors[2].stableKey)
+            assertEquals(3, connectors.map { it.stableKey }.distinct().size)
+            server.takeRequest()
+
+            // configureBotConnector includes "id" when non-empty and omits when empty.
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.configureBotConnector("b1", connectors[0].copy(enabled = false), "")
+            val cfgReq1 = server.takeRequest()
+            val cfgBody1 = cfgReq1.body.readUtf8()
+            assertTrue(cfgBody1.contains("\"id\":\"mcp-docs\""))
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.configureBotConnector("b1", connectors[2], "")
+            val cfgBody2 = server.takeRequest().body.readUtf8()
+            assertFalse(cfgBody2.contains("\"id\":"))
+
+            // removeBotConnector sends ?id=... only when connectorId is non-empty.
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.removeBotConnector("b1", "mcp", "mcp-db")
+            assertEquals("/api/v1/bots/b1/connectors/mcp?id=mcp-db", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.removeBotConnector("b1", "telegram")
+            assertEquals("/api/v1/bots/b1/connectors/telegram", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun urlPathSegmentsArePercentEncodedExactlyOnce() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            val trickyBotId = "bot/1 100% ?#"
+            val trickyMemId = "mem/a %?#"
+            val trickyGroupId = "grp/x %#?"
+
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}""")) }
+            client.forgetBotMemory(trickyBotId, trickyMemId)
+            client.removeBotConnector(trickyBotId, "mcp", "inst/1 %#")
+            client.cancelBotGroup(trickyGroupId)
+
+            val memReq = server.takeRequest()
+            val memPath = memReq.path.orEmpty()
+            assertEquals("/api/v1/bots/bot%2F1%20100%25%20%3F%23/memory/mem%2Fa%20%25%3F%23", memPath)
+            assertFalse("Must not double-encode / to %252F", memPath.contains("%252F"))
+            assertFalse("Must not double-encode space to %2520", memPath.contains("%2520"))
+            assertFalse("Must not double-encode % to %2525", memPath.contains("%2525"))
+            assertEquals(trickyBotId, memReq.requestUrl?.pathSegments?.get(3))
+            assertEquals(trickyMemId, memReq.requestUrl?.pathSegments?.get(5))
+
+            val connReq = server.takeRequest()
+            val connPath = connReq.path.orEmpty()
+            assertTrue(connPath.startsWith("/api/v1/bots/bot%2F1%20100%25%20%3F%23/connectors/mcp?"))
+            assertFalse(connPath.contains("%252F"))
+            assertEquals("inst/1 %#", connReq.requestUrl?.queryParameter("id"))
+
+            val grpReq = server.takeRequest()
+            val grpPath = grpReq.path.orEmpty()
+            assertEquals("/api/v1/bots/groups/grp%2Fx%20%25%23%3F/cancel", grpPath)
+            assertEquals(trickyGroupId, grpReq.requestUrl?.pathSegments?.get(4))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun liveClientParsesQueuesAndCancelsBotGroup() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = LiveCoveServeClient(
+                PairedHostCredentials(baseUrl, "tok-1", "dev-1", "Synth"),
+                httpClient = OkHttpClient()
+            )
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "bots": [],
+                      "groups": [{"id": "g1", "name": "Crew", "member_bot_ids": ["b1"], "reply_mode": "mention"}],
+                      "active_runs": ["grp:g1:b1"],
+                      "queues": {
+                        "chat:b1:c1": [{"id": "q1", "text": "Follow up", "sender": "Owner", "created_at": "2026-12-20T10:00:00Z"}],
+                        "wk:w1": [{"id": "q2", "text": "Check tests", "sender": "Owner"}],
+                        "grp:g1": [{"id": "q3", "text": "@Whale status", "sender": "Owner"}]
+                      }
+                    }
+                    """.trimIndent()
+                )
+            )
+            val snap = client.fetchBotsSnapshot()
+            assertEquals(1, snap.queues["chat:b1:c1"]?.size)
+            assertEquals("Follow up", snap.queues["chat:b1:c1"]?.first()?.text)
+            assertEquals("Owner", snap.queues["chat:b1:c1"]?.first()?.sender)
+            assertEquals("Check tests", snap.queues["wk:w1"]?.first()?.text)
+            assertEquals("@Whale status", snap.queues["grp:g1"]?.first()?.text)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.cancelBotGroup("g1")
+            val cancelReq = server.takeRequest()
+            assertEquals("POST", cancelReq.method)
+            assertEquals("/api/v1/bots/groups/g1/cancel", cancelReq.path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun streamingSendsQueueOptimisticallyAndOfflineRollsBackCleanly() = runTest {
+        val backend = SyntheticBotsBackend()
+        backend.snapshot = backend.snapshot.copy(
+            activeRuns = listOf("chat:bot-1:ch-1", "wk:wk-1", "grp:grp-1:bot-1")
+        )
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+        assertTrue(store.state.value.isBotGroupRunning("grp-1"))
+
+        // Offline while streaming: optimistic queued entry is rolled back cleanly with no phantom user bubble.
+        backend.failAllOffline = true
+        val initialChatMsgCount = store.state.value.bot("bot-1")!!.chats.first().messages.size
+        store.sendBotChatMessage("bot-1", "ch-1", "Queued chat msg")
+        assertEquals(initialChatMsgCount, store.state.value.bot("bot-1")!!.chats.first().messages.size)
+        assertTrue(store.state.value.botQueue("chat:bot-1:ch-1").isEmpty())
+
+        store.sendBotWorkerMessage("bot-1", "wk-1", "Queued worker msg")
+        assertTrue(store.state.value.botQueue("wk:wk-1").isEmpty())
+
+        store.sendBotGroupMessage("grp-1", "Queued group msg")
+        assertTrue(store.state.value.botGroup("grp-1")!!.messages.isEmpty())
+        assertTrue(store.state.value.botQueue("grp:grp-1").isEmpty())
+
+        // Offline resolveBotItem rolls back the item to pending instead of leaving it closed locally.
+        store.resolveBotItem("bot-1", "item-1", "Deny")
+        assertTrue(store.state.value.bot("bot-1")!!.items.first().isPendingNeedsYou)
+
+        // Offline idle send also rolls back optimistic user bubble.
+        backend.failAllOffline = false
+        backend.snapshot = backend.snapshot.copy(activeRuns = emptyList())
+        store.refreshBotsSnapshot(silent = true)
+        backend.failAllOffline = true
+        store.sendBotChatMessage("bot-1", "ch-1", "Idle offline msg")
+        assertEquals(initialChatMsgCount, store.state.value.bot("bot-1")!!.chats.first().messages.size)
+
+        // Online cancelBotGroup routes to backend.
+        backend.failAllOffline = false
+        store.cancelBotGroup("grp-1")
+        assertEquals(listOf("grp-1"), backend.cancelledGroups)
+    }
+
+    @Test
+    fun cancellationExceptionIsRethrownWithoutActionFailedToast() = runTest {
+        val backend = SyntheticBotsBackend()
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+
+        backend.failNextRequests = CancellationException("cancelled")
+        var caughtCancel = false
+        try {
+            store.addBotMemory("bot-1", "Should rethrow")
+        } catch (_: CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue("Expected CancellationException to propagate", caughtCancel)
+        assertNull("Cancellation must not show Action Failed toast", store.state.value.toast)
+
+        // Store-scoped launchAction completes cleanly.
+        val job = store.launchAction { store.addBotMemory("bot-1", "Persisted via store scope") }
+        job.join()
+        assertTrue(store.state.value.bot("bot-1")?.memories?.any { it.fact == "Persisted via store scope" } == true)
+    }
+
+    @Test
+    fun openThreadAndDeepLinksClearActiveBotAndWorkerRoutes() = runTest {
+        val backend = SyntheticBotsBackend()
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshSnapshot(silent = true)
+        store.refreshBotsSnapshot(silent = true)
+
+        // On Bot + Worker screen -> openThread clears both routes.
+        store.openBot("bot-1")
+        store.openBotWorker("bot-1", "wk-1")
+        assertNotNull(store.state.value.activeBotRoute)
+        assertNotNull(store.state.value.activeWorkerRoute)
+
+        store.openThread("th-1")
+        assertEquals("th-1", store.state.value.activeThreadId)
+        assertNull(store.state.value.activeBotRoute)
+        assertNull(store.state.value.activeWorkerRoute)
+
+        // On Group screen -> cove://thread/ deep link clears activeBotRoute and opens target thread.
+        store.openBotGroup("grp-1")
+        assertNotNull(store.state.value.activeBotRoute)
+        store.handleDeepLink("cove://thread/th-1?tab=diff")
+        assertEquals("th-1", store.state.value.activeThreadId)
+        assertEquals(DetailTab.DIFF, store.state.value.detailTab)
+        assertNull(store.state.value.activeBotRoute)
+        assertNull(store.state.value.activeWorkerRoute)
+
+        // On Bot screen -> cove://tab/projects clears activeBotRoute & activeWorkerRoute.
+        store.openBot("bot-1")
+        store.openBotWorker("bot-1", "wk-1")
+        store.handleDeepLink("cove://tab/projects")
+        assertEquals(RootTab.PROJECTS, store.state.value.activeTab)
+        assertNull(store.state.value.activeThreadId)
+        assertNull(store.state.value.activeBotRoute)
+        assertNull(store.state.value.activeWorkerRoute)
+
+        // On Bot screen -> cove://pair clears routes and navigates to HOST tab.
+        store.openBot("bot-1")
+        store.handleDeepLink("cove://pair?host=&code=")
+        assertEquals(RootTab.HOST, store.state.value.activeTab)
+        assertNull(store.state.value.activeBotRoute)
+        assertNull(store.state.value.activeWorkerRoute)
+    }
+
+    @Test
+    fun disconnectHostClearsAllBotCachesAndPermissionStatusClassifiersWork() = runTest {
+        val backend = SyntheticBotsBackend()
+        backend.snapshot = backend.snapshot.copy(
+            bots = listOf(
+                BotModel(
+                    id = "bot-oc",
+                    name = "OpenCode Bot",
+                    slug = "oc",
+                    provider = "OpenCode",
+                    permissionMode = "opencode:plan"
+                )
+            ),
+            modes = mapOf(
+                "bot-oc::opencode" to listOf(
+                    BotPermissionOption(id = "opencode:plan", label = "Plan Mode"),
+                    BotPermissionOption(id = "opencode:build", label = "Build Mode")
+                )
+            ),
+            connectorStatus = mapOf("bot-oc:telegram" to "retrying"),
+            queues = mapOf("chat:bot-oc:c1" to listOf(BotQueuedMessage("q1", "Pending")))
+        )
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+
+        // Permission lookup resolves via providerEnum.apiId ("opencode") and displays human label "Plan Mode".
+        val bot = store.state.value.bot("bot-oc")!!
+        val l10n = l10nFactory(AppLanguage.EN)
+        assertEquals("Plan Mode", store.state.value.currentPermissionLabel(bot, l10n))
+
+        // Worker & connector status classifiers cover Go's actual wire values.
+        assertEquals(BotWorkerStatusKind.READY, classifyWorkerStatus("ready"))
+        assertEquals(BotWorkerStatusKind.ERROR, classifyWorkerStatus("error"))
+        assertEquals(BotWorkerStatusKind.ERROR, classifyWorkerStatus("failed"))
+        assertEquals(BotWorkerStatusKind.RUNNING, classifyWorkerStatus("running"))
+
+        assertEquals(BotConnectorStatusTone.CONNECTED, classifyConnectorStatus("connected"))
+        assertEquals(BotConnectorStatusTone.ERROR, classifyConnectorStatus("retrying"))
+        assertEquals(BotConnectorStatusTone.ERROR, classifyConnectorStatus("offline"))
+        assertEquals(BotConnectorStatusTone.ERROR, classifyConnectorStatus("error"))
+        assertEquals(BotConnectorStatusTone.PAUSED, classifyConnectorStatus("paused"))
+        assertEquals(BotConnectorStatusTone.NEUTRAL, classifyConnectorStatus(null))
+
+        // disconnectHost clears all Bot maps and notification tracking state.
+        assertTrue(store.state.value.botModes.isNotEmpty())
+        assertTrue(store.state.value.botQueues.isNotEmpty())
+        assertTrue(store.state.value.botConnectorStatus.isNotEmpty())
+        assertTrue(store.hasLoadedBotsSnapshotOnce)
+
+        store.disconnectHost()
+        assertTrue(store.state.value.botModes.isEmpty())
+        assertTrue(store.state.value.botQueues.isEmpty())
+        assertTrue(store.state.value.botConnectorStatus.isEmpty())
+        assertTrue(store.knownPendingBotItemIds.isEmpty())
+        assertFalse(store.hasLoadedBotsSnapshotOnce)
+    }
+
+    @Test
+    fun isSenderAllowedMatchesTelegramFeishuAndGenericChannels() {
+        val bot = BotModel(
+            id = "bot-1",
+            name = "Alpha",
+            slug = "alpha",
+            whoCanAsk = listOf(
+                BotAllowedUser("owner", "Owner", "Owner", "Host", ""),
+                BotAllowedUser("42", "Alex", "Member", "Telegram", "telegram"),
+                BotAllowedUser("legacy-tg", "tg:77", "Member", "Telegram", ""),
+                BotAllowedUser("legacy-fs", "ou_abc123", "Member", "Feishu", ""),
+                BotAllowedUser("u-slack", "Dana", "Member", "Slack", "slack")
+            )
+        )
+        assertTrue(bot.isSenderAllowed("telegram", "tg:42"))
+        assertTrue(bot.isSenderAllowed("telegram", "tg:77"))
+        assertTrue(bot.isSenderAllowed("feishu", "ou_abc123"))
+        assertTrue(bot.isSenderAllowed("slack", "u-slack"))
+        assertTrue(bot.isSenderAllowed("slack", "unknown-id", "dana"))
+        assertFalse(bot.isSenderAllowed("discord", "u-slack", "Dana"))
+        assertFalse(bot.isSenderAllowed("telegram", "tg:999"))
+        assertFalse(bot.isSenderAllowed("telegram", "", ""))
+    }
+
+    @Test
+    fun botsSnapshotRecoveryRestoresSupportedStateAndRevivesSse() = runTest {
+        val backend = SyntheticBotsBackend().apply { botsSupported = false }
+        val store = CoveStore(
+            client = backend,
+            authenticator = StubBiometrics(),
+            l10nFactory = ::l10nFactory,
+            scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        )
+        store.refreshBotsSnapshot(silent = true)
+        assertFalse(store.state.value.botsSupported)
+
+        // Once the host becomes ready again, refreshBotsSnapshot recovers cleanly.
+        backend.botsSupported = true
+        store.refreshBotsSnapshot(silent = true)
+        assertTrue(store.state.value.botsSupported)
+        assertEquals(2, store.state.value.bots.size)
     }
 }

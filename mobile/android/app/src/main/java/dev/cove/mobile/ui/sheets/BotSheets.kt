@@ -33,7 +33,6 @@ import dev.cove.mobile.ui.components.*
 import dev.cove.mobile.ui.screens.BotLaneChip
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
-import kotlinx.coroutines.launch
 
 /** Monochrome Switch colors aligned with DESIGN.md (zero Material3 purple accents). */
 @Composable
@@ -212,7 +211,6 @@ fun CreateBotSheet(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
 
     val providers = remember(state.enabledAgents) {
         state.enabledAgents.map { it.provider }.ifEmpty {
@@ -227,6 +225,7 @@ fun CreateBotSheet(
     var purpose by remember { mutableStateOf("") }
     var provider by remember { mutableStateOf(providers.first()) }
     var selectedRepos by remember { mutableStateOf(state.availableBotRepos.take(1).toSet()) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -356,8 +355,10 @@ fun CreateBotSheet(
 
             CovePrimaryButton(
                 text = l10n.t("bots.createSubmit"),
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && !isSubmitting,
                 onClick = {
+                    if (isSubmitting) return@CovePrimaryButton
+                    isSubmitting = true
                     val draft = BotCreateDraft(
                         name = name,
                         purpose = purpose,
@@ -366,7 +367,13 @@ fun CreateBotSheet(
                         provider = provider,
                         allowedRepos = selectedRepos.toList()
                     )
-                    scope.launch { store.createBot(draft) }
+                    store.launchAction {
+                        try {
+                            store.createBot(draft)
+                        } finally {
+                            isSubmitting = false
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -383,11 +390,11 @@ fun CreateBotGroupSheet(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
 
     var name by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf(state.bots.take(2).map { it.id }) }
     var coordinatorMode by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -460,10 +467,20 @@ fun CreateBotGroupSheet(
 
             CovePrimaryButton(
                 text = l10n.t("bots.createGroupSubmit"),
-                enabled = name.isNotBlank() && selectedIds.size >= 2,
+                enabled = name.isNotBlank() && selectedIds.size >= 2 && !isSubmitting,
                 onClick = {
-                    val mode = if (coordinatorMode) (selectedIds.firstOrNull() ?: "mention") else "mention"
-                    scope.launch { store.createBotGroup(name, selectedIds, mode) }
+                    if (isSubmitting) return@CovePrimaryButton
+                    isSubmitting = true
+                    val groupName = name
+                    val members = selectedIds
+                    val mode = if (coordinatorMode) (members.firstOrNull() ?: "mention") else "mention"
+                    store.launchAction {
+                        try {
+                            store.createBotGroup(groupName, members, mode)
+                        } finally {
+                            isSubmitting = false
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -482,10 +499,10 @@ fun DispatchWorkerSheet(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     val repos = bot.allowedRepos.ifEmpty { state.availableBotRepos }
     var selectedRepo by remember { mutableStateOf(repos.firstOrNull().orEmpty()) }
     var prompt by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -519,12 +536,14 @@ fun DispatchWorkerSheet(
             )
             CovePrimaryButton(
                 text = l10n.t("bots.dispatchWorkerSubmit"),
-                enabled = prompt.isNotBlank(),
+                enabled = prompt.isNotBlank() && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val p = prompt
                     val r = selectedRepo
+                    store.launchAction { store.dispatchBotWorker(bot.id, chatId, r, p) }
                     onDismiss()
-                    scope.launch { store.dispatchBotWorker(bot.id, chatId, r, p) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -537,8 +556,8 @@ fun DispatchWorkerSheet(
 fun NewBotGoalSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     var objective by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -565,13 +584,16 @@ fun NewBotGoalSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
             )
             CovePrimaryButton(
                 text = l10n.t("bots.addGoalSubmit"),
-                enabled = objective.isNotBlank(),
+                enabled = objective.isNotBlank() && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val obj = objective
-                    onDismiss()
-                    scope.launch {
-                        store.changeBotGoal(bot.id, BotGoalChange(action = "create", objective = obj), l10n.t("bots.toastGoalCreated"))
+                    val toastTitle = l10n.t("bots.toastGoalCreated")
+                    store.launchAction {
+                        store.changeBotGoal(bot.id, BotGoalChange(action = "create", objective = obj), toastTitle)
                     }
+                    onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -584,8 +606,8 @@ fun NewBotGoalSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
 fun AddBotMemorySheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     var fact by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -612,11 +634,13 @@ fun AddBotMemorySheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
             )
             CovePrimaryButton(
                 text = l10n.t("bots.addMemorySubmit"),
-                enabled = fact.isNotBlank(),
+                enabled = fact.isNotBlank() && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val f = fact
+                    store.launchAction { store.addBotMemory(bot.id, f) }
                     onDismiss()
-                    scope.launch { store.addBotMemory(bot.id, f) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -629,8 +653,8 @@ fun AddBotMemorySheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
 fun EditBotMemorySheet(store: CoveStore, bot: BotModel, entry: BotMemoryEntry, onDismiss: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     var fact by remember(entry.id) { mutableStateOf(entry.fact) }
+    var submitted by remember(entry.id) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -657,11 +681,13 @@ fun EditBotMemorySheet(store: CoveStore, bot: BotModel, entry: BotMemoryEntry, o
             )
             CovePrimaryButton(
                 text = l10n.t("bots.saveToHost"),
-                enabled = fact.isNotBlank(),
+                enabled = fact.isNotBlank() && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val f = fact
+                    store.launchAction { store.updateBotMemory(bot.id, entry.id, f) }
                     onDismiss()
-                    scope.launch { store.updateBotMemory(bot.id, entry.id, f) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -674,11 +700,11 @@ fun EditBotMemorySheet(store: CoveStore, bot: BotModel, entry: BotMemoryEntry, o
 fun NewBotAutomationSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
     var schedule by remember { mutableStateOf("0 9 * * 1-5") }
     var prompt by remember { mutableStateOf("") }
     var silentWhenOK by remember { mutableStateOf(true) }
+    var submitted by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -724,8 +750,10 @@ fun NewBotAutomationSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit
             }
             CovePrimaryButton(
                 text = l10n.t("bots.createSubmit"),
-                enabled = title.isNotBlank() && prompt.isNotBlank(),
+                enabled = title.isNotBlank() && prompt.isNotBlank() && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val draft = BotAutomationDraft(
                         title = title,
                         prompt = prompt,
@@ -734,8 +762,8 @@ fun NewBotAutomationSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit
                         cronExpr = schedule,
                         silentWhenOK = silentWhenOK
                     )
+                    store.launchAction { store.addBotAutomation(bot.id, draft) }
                     onDismiss()
-                    scope.launch { store.addBotAutomation(bot.id, draft) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -748,10 +776,10 @@ fun NewBotAutomationSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit
 fun AddBotAllowedUserSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
-    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var userId by remember { mutableStateOf("") }
     var channel by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -782,13 +810,15 @@ fun AddBotAllowedUserSheet(store: CoveStore, bot: BotModel, onDismiss: () -> Uni
             }
             CovePrimaryButton(
                 text = l10n.t("bots.addCallerSubmit"),
-                enabled = name.isNotBlank() || userId.isNotBlank(),
+                enabled = (name.isNotBlank() || userId.isNotBlank()) && !submitted,
                 onClick = {
+                    if (submitted) return@CovePrimaryButton
+                    submitted = true
                     val n = name
                     val uid = userId
                     val ch = channel
+                    store.launchAction { store.addBotAllowedUser(bot.id, n, uid, ch) }
                     onDismiss()
-                    scope.launch { store.addBotAllowedUser(bot.id, n, uid, ch) }
                 },
                 modifier = Modifier.fillMaxWidth()
             )

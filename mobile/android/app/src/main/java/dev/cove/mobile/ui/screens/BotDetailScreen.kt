@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,8 +79,9 @@ fun BotDetailScreen(
     var showChatMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(bot?.chats?.size) {
-        if (activeChatId.isEmpty() && bot != null) {
+    val chatIds = bot?.chats?.map { it.id }.orEmpty()
+    LaunchedEffect(botId, chatIds) {
+        if (bot != null && (activeChatId.isEmpty() || bot.chats.none { it.id == activeChatId })) {
             activeChatId = bot.chats.firstOrNull()?.id.orEmpty()
         }
     }
@@ -200,13 +203,22 @@ fun BotDetailScreen(
                 val chat = bot.chats.firstOrNull { it.id == activeChatId } ?: bot.chats.firstOrNull()
                 val chatId = chat?.id.orEmpty()
                 val isStreaming = state.isBotChatStreaming(bot.id, chatId)
+                val queued = state.botQueue("chat:${bot.id}:$chatId")
                 val listState = rememberLazyListState()
                 val msgs = chat?.messages.orEmpty()
+                val lastMsg = msgs.lastOrNull()
+                val streamingGrowthKey = if (lastMsg?.streaming == true) {
+                    "${lastMsg.id}:${lastMsg.text.length}:${lastMsg.toolCalls.size}:${lastMsg.thinking.length}"
+                } else ""
 
                 LaunchedEffect(chatId, msgs.size) {
                     if (msgs.isNotEmpty()) {
-                        val headerOffset = if (chat != null && chat.channelLabel.isNotEmpty()) 1 else 0
-                        listState.animateScrollToItem(msgs.lastIndex + headerOffset)
+                        listState.scrollToBottomIfNear(force = true)
+                    }
+                }
+                LaunchedEffect(chatId, streamingGrowthKey) {
+                    if (streamingGrowthKey.isNotEmpty()) {
+                        listState.scrollToBottomIfNear(force = false)
                     }
                 }
 
@@ -266,10 +278,9 @@ fun BotDetailScreen(
                                         text = { Text(l10n.t("bots.deleteChat"), color = pal.danger) },
                                         onClick = {
                                             showChatMenu = false
-                                            scope.launch {
-                                                store.deleteBotChat(bot.id, chat.id)
-                                                activeChatId = bot.chats.firstOrNull { it.id != chat.id }?.id.orEmpty()
-                                            }
+                                            val targetChatId = chat.id
+                                            activeChatId = bot.chats.firstOrNull { it.id != targetChatId }?.id.orEmpty()
+                                            store.launchAction { store.deleteBotChat(bot.id, targetChatId) }
                                         }
                                     )
                                 }
@@ -349,7 +360,7 @@ fun BotDetailScreen(
                                     configSection = BotConfigSection.CONNECTORS
                                 },
                                 onAcceptCreateBot = { offer ->
-                                    scope.launch { store.acceptCreateBotOffer(offer) }
+                                    store.launchAction { store.acceptCreateBotOffer(offer) }
                                 },
                                 onOpenCreatedBot = { createdId ->
                                     if (state.bot(createdId) != null) store.openBot(createdId)
@@ -371,8 +382,12 @@ fun BotDetailScreen(
                         .background(pal.background)
                         .navigationBarsPadding()
                         .imePadding()
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (queued.isNotEmpty()) {
+                        BotQueuedMessagesStrip(queued = queued)
+                    }
                     val surfaceShape = RoundedCornerShape(20.dp)
                     Column(
                         modifier = Modifier
@@ -409,26 +424,27 @@ fun BotDetailScreen(
                                 onClick = { showDispatchWorker = true }
                             )
                             BotComposerChip(
-                                label = state.permissionDisplayLabel(BotPermissionOption(bot.permissionMode), l10n),
+                                label = state.currentPermissionLabel(bot, l10n),
                                 onClick = {
                                     activeTab = BotDetailTab.CONFIG
                                     configSection = BotConfigSection.SECURITY
                                 }
                             )
                             Spacer(Modifier.weight(1f))
+                            val canSend = composer.canSend && chatId.isNotEmpty()
                             if (isStreaming) {
                                 Box(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
                                         .background(pal.danger)
-                                        .clickable { scope.launch { store.cancelBotChat(bot.id, chatId) } },
+                                        .clickable { store.launchAction { store.cancelBotChat(bot.id, chatId) } },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
                                 }
-                            } else {
-                                val canSend = composer.canSend && chatId.isNotEmpty()
+                            }
+                            if (!isStreaming || canSend) {
                                 Box(
                                     modifier = Modifier
                                         .size(30.dp)
@@ -439,7 +455,7 @@ fun BotDetailScreen(
                                                 focusManager.clearFocus()
                                                 keyboard?.hide()
                                             } ?: return@clickable
-                                            scope.launch { store.sendBotChatMessage(bot.id, chatId, text) }
+                                            store.launchAction { store.sendBotChatMessage(bot.id, chatId, text) }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -823,7 +839,7 @@ fun BotDetailScreen(
                 HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
 
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(),
                     contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -843,41 +859,46 @@ fun BotDetailScreen(
                                             .border(1.dp, pal.border, cardShape)
                                     ) {
                                         bot.connectors.forEachIndexed { idx, conn ->
-                                            val statusMsg = state.connectorStatusMessage(bot.id, conn.kind)
-                                            val isStatusErr = statusMsg?.lowercase()?.let {
-                                                "err" in it || "fail" in it || "disconnect" in it || "denied" in it || "invalid" in it
-                                            } == true
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                BotConnectorIcon(kind = conn.kind, size = 36.dp)
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(conn.displayName, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
-                                                    if (conn.target.isNotEmpty()) {
-                                                        Text(conn.target, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                    if (statusMsg != null) {
-                                                        Text(statusMsg, fontSize = 11.sp, color = if (isStatusErr) pal.danger else pal.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                    }
+                                            key(conn.stableKey) {
+                                                val statusMsg = state.connectorStatusMessage(bot.id, conn.kind)
+                                                val statusColor = when (classifyConnectorStatus(statusMsg)) {
+                                                    BotConnectorStatusTone.CONNECTED -> pal.success
+                                                    BotConnectorStatusTone.ERROR -> pal.danger
+                                                    BotConnectorStatusTone.PAUSED -> pal.textMuted
+                                                    BotConnectorStatusTone.NEUTRAL -> pal.textSecondary
                                                 }
-                                                Switch(
-                                                    checked = conn.enabled,
-                                                    onCheckedChange = { scope.launch { store.toggleBotConnector(bot.id, conn) } },
-                                                    colors = coveSwitchColors()
-                                                )
-                                                Icon(
-                                                    Icons.Rounded.DeleteOutline,
-                                                    contentDescription = l10n.t("inbox.delete"),
-                                                    tint = pal.textMuted,
-                                                    modifier = Modifier
-                                                        .size(18.dp)
-                                                        .clickable { scope.launch { store.removeBotConnector(bot.id, conn.kind) } }
-                                                )
-                                            }
-                                            if (idx < bot.connectors.lastIndex) {
-                                                HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    BotConnectorIcon(kind = conn.kind, size = 36.dp)
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(conn.displayName, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
+                                                        if (conn.target.isNotEmpty()) {
+                                                            Text(conn.target, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                        if (statusMsg != null) {
+                                                            Text(statusMsg, fontSize = 11.sp, color = statusColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    }
+                                                    Switch(
+                                                        checked = conn.enabled,
+                                                        onCheckedChange = { store.launchAction { store.toggleBotConnector(bot.id, conn) } },
+                                                        colors = coveSwitchColors()
+                                                    )
+                                                    Icon(
+                                                        Icons.Rounded.DeleteOutline,
+                                                        contentDescription = l10n.t("inbox.delete"),
+                                                        tint = pal.textMuted,
+                                                        modifier = Modifier
+                                                            .size(18.dp)
+                                                            .clickable { store.launchAction { store.removeBotConnector(bot.id, conn.kind, conn.id) } }
+                                                    )
+                                                }
+                                                if (idx < bot.connectors.lastIndex) {
+                                                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = pal.borderSubtle)
+                                                }
                                             }
                                         }
                                     }
@@ -1194,12 +1215,13 @@ fun BotDetailScreen(
         }
     }
 
+    val resolvedChatId = bot.chats.firstOrNull { it.id == activeChatId }?.id ?: bot.chats.firstOrNull()?.id.orEmpty()
     if (showDispatchWorker) {
         DispatchWorkerSheet(
             store = store,
             state = state,
             bot = bot,
-            chatId = activeChatId,
+            chatId = resolvedChatId,
             onDismiss = { showDispatchWorker = false }
         )
     }
@@ -1227,7 +1249,7 @@ fun BotDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch { store.deleteBot(bot.id) }
+                    store.launchAction { store.deleteBot(bot.id) }
                 }) { Text(l10n.t("bots.deleteBot"), color = pal.danger) }
             },
             dismissButton = {
@@ -1256,6 +1278,45 @@ private fun BotChatMessageRow(
     val l10n = LocalCoveL10n.current
 
     when (msg.kind) {
+        "context_reset" -> {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 1.dp, color = pal.borderSubtle)
+                    val label = if (msg.timeText.isEmpty()) {
+                        l10n.t("bots.toastChatReset")
+                    } else {
+                        "${l10n.t("bots.toastChatReset")} · ${msg.timeText}"
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = pal.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f), thickness = 1.dp, color = pal.borderSubtle)
+                }
+                if (msg.text.isNotBlank()) {
+                    Text(
+                        text = msg.text.trim(),
+                        fontSize = 11.5.sp,
+                        color = pal.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+        }
+
         "origin" -> {
             Row(
                 modifier = Modifier
@@ -1609,11 +1670,142 @@ private fun BotChatMessageRow(
 }
 
 @Composable
+internal fun BotWorkerStatusBadge(status: String) {
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    val kind = classifyWorkerStatus(status)
+    val bg = when (kind) {
+        BotWorkerStatusKind.READY -> pal.successBg
+        BotWorkerStatusKind.ERROR -> pal.dangerBg
+        BotWorkerStatusKind.RUNNING -> pal.unread.copy(alpha = 0.14f)
+    }
+    val fg = when (kind) {
+        BotWorkerStatusKind.READY -> pal.success
+        BotWorkerStatusKind.ERROR -> pal.danger
+        BotWorkerStatusKind.RUNNING -> pal.unread
+    }
+    val label = when (kind) {
+        BotWorkerStatusKind.READY -> l10n.t("status.ready")
+        BotWorkerStatusKind.ERROR -> l10n.t("detail.toolFailed")
+        BotWorkerStatusKind.RUNNING -> l10n.t("status.running")
+    }
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg
+        )
+    }
+}
+
+@Composable
+internal fun BotQueuedMessagesStrip(
+    queued: List<BotQueuedMessage>,
+    modifier: Modifier = Modifier
+) {
+    if (queued.isEmpty()) return
+    val pal = LocalCovePalette.current
+    val l10n = LocalCoveL10n.current
+    var expanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(pal.surfaceMuted)
+            .border(1.dp, pal.borderSubtle, shape)
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(13.dp))
+            Text(
+                text = l10n.tf("chat.queueHeader", mapOf("count" to "${queued.size}")),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = pal.textSecondary
+            )
+            if (!expanded) {
+                Text(
+                    text = queued.first().text,
+                    fontSize = 11.5.sp,
+                    color = pal.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = pal.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        if (expanded) {
+            queued.forEachIndexed { idx, item ->
+                key(item.id) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${idx + 1}.",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = pal.textMuted
+                        )
+                        Text(
+                            text = item.text,
+                            fontSize = 12.sp,
+                            color = pal.text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal suspend fun LazyListState.scrollToBottomIfNear(force: Boolean = false) {
+    val info = layoutInfo
+    val total = info.totalItemsCount
+    if (total <= 0) return
+    val lastVisible = info.visibleItemsInfo.lastOrNull()
+    val nearBottom = force || lastVisible == null || lastVisible.index >= total - 2
+    if (!nearBottom) return
+    val lastIdx = total - 1
+    if (lastVisible != null && lastVisible.index == lastIdx) {
+        val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(0)
+        val bottomOffset = (lastVisible.size - viewportHeight).coerceAtLeast(0)
+        scrollToItem(lastIdx, bottomOffset)
+    } else {
+        animateScrollToItem(lastIdx)
+    }
+}
+
+@Composable
 internal fun BotWorkerInlineCard(worker: BotWorker, onClick: () -> Unit) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val shape = RoundedCornerShape(15.dp)
-    val isReady = worker.status == "ready"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1634,19 +1826,7 @@ internal fun BotWorkerInlineCard(worker: BotWorker, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (isReady) pal.successBg else pal.surfaceMuted)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (isReady) l10n.t("status.ready") else l10n.t("status.running"),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isReady) pal.success else pal.textSecondary
-                )
-            }
+            BotWorkerStatusBadge(worker.status)
         }
         Text(worker.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
         if (worker.summary.isNotEmpty()) {

@@ -93,7 +93,7 @@ interface CoveBackendClient {
     suspend fun tidyBotMemory(botId: String) {}
     suspend fun undoBotMemoryTidy(botId: String) {}
     suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String = "") {}
-    suspend fun removeBotConnector(botId: String, kind: String) {}
+    suspend fun removeBotConnector(botId: String, kind: String, connectorId: String = "") {}
     suspend fun allowBlockedBotSender(botId: String, messageId: String) {}
     suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) {}
     suspend fun keepOnlyBotOwner(botId: String) {}
@@ -105,6 +105,7 @@ interface CoveBackendClient {
     )
     suspend fun deleteBotGroup(id: String) {}
     suspend fun sendBotGroupMessage(groupId: String, text: String) {}
+    suspend fun cancelBotGroup(groupId: String) {}
 }
 
 internal suspend fun CoveBackendClient.devicesAfterPairing(

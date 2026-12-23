@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,7 +74,6 @@ fun BotWorkerDetailScreen(
         return
     }
 
-    val isReady = worker.status == "ready"
     Column(modifier = Modifier.fillMaxSize().background(pal.background)) {
         Column(
             modifier = Modifier
@@ -92,19 +92,7 @@ fun BotWorkerDetailScreen(
                     Text(worker.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = pal.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${worker.repoName} · ${worker.branch}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = pal.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (isReady) pal.successBg else pal.surfaceMuted)
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp)
-                ) {
-                    Text(
-                        text = if (isReady) l10n.t("status.ready") else l10n.t("status.running"),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isReady) pal.success else pal.textSecondary
-                    )
-                }
+                BotWorkerStatusBadge(worker.status)
             }
 
             CoveSegmented(
@@ -247,15 +235,35 @@ fun BotWorkerDetailScreen(
             }
         } else {
             val isStreaming = state.isBotWorkerStreaming(bot.id, worker.id)
+            val queued = state.botQueue("wk:${worker.id}")
+            val listState = rememberLazyListState()
+            val msgs = worker.messages
+            val lastMsg = msgs.lastOrNull()
+            val streamingGrowthKey = if (lastMsg?.streaming == true) {
+                "${lastMsg.id}:${lastMsg.text.length}:${lastMsg.toolCalls.size}"
+            } else ""
+
+            LaunchedEffect(worker.id, msgs.size) {
+                if (msgs.isNotEmpty()) {
+                    listState.scrollToBottomIfNear(force = true)
+                }
+            }
+            LaunchedEffect(worker.id, streamingGrowthKey) {
+                if (streamingGrowthKey.isNotEmpty()) {
+                    listState.scrollToBottomIfNear(force = false)
+                }
+            }
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (worker.summary.isNotEmpty() && worker.messages.isEmpty()) {
+                if (worker.summary.isNotEmpty() && msgs.isEmpty()) {
                     item { CoveMarkdownView(markdown = worker.summary) }
                 }
-                items(worker.messages, key = { it.id }) { msg ->
+                items(msgs, key = { it.id }) { msg ->
                     if (msg.kind == "user") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                             Box(
@@ -282,63 +290,73 @@ fun BotWorkerDetailScreen(
             }
 
             HorizontalDivider(thickness = 1.dp, color = pal.borderSubtle)
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(pal.background)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(pal.surface)
-                    .border(1.dp, pal.border, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(Modifier.weight(1f)) {
-                    if (composer.text.isEmpty()) {
-                        Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
-                    }
-                    key(composer.resetKey) {
-                        BasicTextField(
-                            value = composer.value,
-                            onValueChange = { composer.onValueChange(it) },
-                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                            cursorBrush = SolidColor(pal.text),
-                            maxLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                if (queued.isNotEmpty()) {
+                    BotQueuedMessagesStrip(queued = queued)
                 }
-                if (isStreaming) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.danger)
-                            .clickable { scope.launch { store.cancelBotWorker(bot.id, worker.id) } },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(pal.surface)
+                        .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (composer.text.isEmpty()) {
+                            Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
+                        }
+                        key(composer.resetKey) {
+                            BasicTextField(
+                                value = composer.value,
+                                onValueChange = { composer.onValueChange(it) },
+                                textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                                cursorBrush = SolidColor(pal.text),
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
-                } else {
                     val canSend = composer.canSend
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
-                            .clickable(enabled = canSend) {
-                                val text = composer.consumeForSend {
-                                    focusManager.clearFocus()
-                                    keyboard?.hide()
-                                } ?: return@clickable
-                                scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                    if (isStreaming) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.danger)
+                                .clickable { store.launchAction { store.cancelBotWorker(bot.id, worker.id) } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (!isStreaming || canSend) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
+                                .clickable(enabled = canSend) {
+                                    val text = composer.consumeForSend {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                    } ?: return@clickable
+                                    store.launchAction { store.sendBotWorkerMessage(bot.id, worker.id, text) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, l10n.t("detail.send"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }

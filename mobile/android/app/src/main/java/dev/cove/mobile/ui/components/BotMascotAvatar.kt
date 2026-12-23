@@ -34,6 +34,7 @@ import dev.cove.mobile.R
 import dev.cove.mobile.model.BotAvatarSpec
 import dev.cove.mobile.model.BotItem
 import dev.cove.mobile.model.BotModel
+import dev.cove.mobile.model.isBotApprovalDenial
 import dev.cove.mobile.ui.theme.LocalCoveL10n
 import dev.cove.mobile.ui.theme.LocalCovePalette
 
@@ -235,7 +236,8 @@ fun BotNeedsYouCard(
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             choices.forEachIndexed { idx, choice ->
-                val isPrimary = idx == 0
+                val isDenial = isBotApprovalDenial(choice, choices)
+                val isPrimary = idx == 0 && !isDenial
                 val btnShape = RoundedCornerShape(9.dp)
                 Box(
                     modifier = Modifier
@@ -250,7 +252,11 @@ fun BotNeedsYouCard(
                         text = choice,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isPrimary) pal.primaryText else pal.text
+                        color = when {
+                            isPrimary -> pal.primaryText
+                            isDenial -> pal.danger
+                            else -> pal.text
+                        }
                     )
                 }
             }

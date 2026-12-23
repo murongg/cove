@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 // MARK: - Navigation & Sheet Controls
 
@@ -83,8 +84,15 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
                 botModes = snap.modes,
                 botConnectorStatus = snap.connectorStatus,
                 botActiveRuns = snap.activeRuns,
+                botQueues = snap.queues,
                 botRepos = snap.repos
             )
+        }
+        // Revive the Bots SSE loop if a previous transient 404/401 caused it to exit.
+        liveClient?.let { live ->
+            if (botsSseJob?.isActive != true) {
+                startBotsSSELoop(live)
+            }
         }
         val currentPending = _state.value.allPendingBotItems
         knownPendingBotItemIds = currentPending.map { it.id }.toSet()
@@ -109,11 +117,13 @@ suspend fun CoveStore.refreshBotsSnapshot(silent: Boolean = true) {
                 botGoals = emptyMap(),
                 botModes = emptyMap(),
                 botConnectorStatus = emptyMap(),
-                botActiveRuns = emptyList()
+                botActiveRuns = emptyList(),
+                botQueues = emptyMap()
             )
         }
     } catch (e: Exception) {
         _state.update { it.copy(isBotsSyncing = false) }
+        if (e is CancellationException) throw e
         if (!silent) {
             showToast(l10n.t("bots.toastSyncFail"), e.message.orEmpty())
         }
@@ -180,6 +190,7 @@ suspend fun CoveStore.createBot(draft: BotCreateDraft) {
         refreshBotsSnapshot(silent = true)
         openBot(created.id)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -200,6 +211,7 @@ suspend fun CoveStore.deleteBot(id: String) {
         showToast(l10n.t("bots.toastDeleted"), name)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -215,6 +227,7 @@ suspend fun CoveStore.toggleBotPause(id: String) {
         showToast(l10n.t(key), _state.value.bot(id)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -229,6 +242,7 @@ suspend fun CoveStore.patchBot(id: String, patch: BotPatchDraft, toastTitle: Str
         if (toastTitle != null) showToast(toastTitle, updated.name)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -240,29 +254,72 @@ suspend fun CoveStore.createBotChat(botId: String, title: String = ""): BotChat?
         refreshBotsSnapshot(silent = true)
         created
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
         null
     }
+}
+
+private fun Map<String, List<BotQueuedMessage>>.appendQueued(laneKey: String, item: BotQueuedMessage): Map<String, List<BotQueuedMessage>> =
+    this + (laneKey to (this[laneKey].orEmpty() + item))
+
+private fun Map<String, List<BotQueuedMessage>>.removeQueued(laneKey: String, id: String): Map<String, List<BotQueuedMessage>> {
+    val filtered = this[laneKey].orEmpty().filterNot { it.id == id }
+    return if (filtered.isEmpty()) this - laneKey else this + (laneKey to filtered)
 }
 
 suspend fun CoveStore.sendBotChatMessage(botId: String, chatId: String, text: String) {
     val activeClient = client ?: return
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
-    // Optimistic local append
-    _state.update { cur ->
-        cur.copy(bots = cur.bots.map { b ->
-            if (b.id != botId) b else b.copy(chats = b.chats.map { ch ->
-                if (ch.id != chatId) ch else ch.copy(
-                    messages = ch.messages + BotMessage(kind = "user", sender = "Owner", text = trimmed, timeText = l10n.t("common.justNow"))
-                )
+    val laneKey = "chat:$botId:$chatId"
+    val wasStreaming = _state.value.isBotChatStreaming(botId, chatId)
+    val optimisticId = "opt-${UUID.randomUUID()}"
+
+    // While streaming, the host enqueues follow-ups into queues[laneKey] rather than appending
+    // immediately to messages; mirror that locally so the UI never shows a vanishing fake bubble.
+    if (wasStreaming) {
+        val queuedItem = BotQueuedMessage(
+            id = optimisticId,
+            text = trimmed,
+            sender = "Owner",
+            createdAtText = l10n.t("common.justNow")
+        )
+        _state.update { cur -> cur.copy(botQueues = cur.botQueues.appendQueued(laneKey, queuedItem)) }
+    } else {
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(chats = b.chats.map { ch ->
+                    if (ch.id != chatId) ch else ch.copy(
+                        messages = ch.messages + BotMessage(
+                            id = optimisticId,
+                            kind = "user",
+                            sender = "Owner",
+                            text = trimmed,
+                            timeText = l10n.t("common.justNow")
+                        )
+                    )
+                })
             })
-        })
+        }
     }
     try {
         activeClient.sendBotChatMessage(botId, chatId, trimmed)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        // Roll back the optimistic mutation immediately so offline failures never leave ghost items.
+        _state.update { cur ->
+            if (wasStreaming) {
+                cur.copy(botQueues = cur.botQueues.removeQueued(laneKey, optimisticId))
+            } else {
+                cur.copy(bots = cur.bots.map { b ->
+                    if (b.id != botId) b else b.copy(chats = b.chats.map { ch ->
+                        if (ch.id != chatId) ch else ch.copy(messages = ch.messages.filterNot { it.id == optimisticId })
+                    })
+                })
+            }
+        }
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
         refreshBotsSnapshot(silent = true)
     }
@@ -274,6 +331,7 @@ suspend fun CoveStore.cancelBotChat(botId: String, chatId: String) {
         activeClient.cancelBotChat(botId, chatId)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -285,6 +343,7 @@ suspend fun CoveStore.resetBotChat(botId: String, chatId: String) {
         showToast(l10n.t("bots.toastChatReset"), _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -301,6 +360,7 @@ suspend fun CoveStore.deleteBotChat(botId: String, chatId: String) {
         showToast(l10n.t("bots.toastChatDeleted"), _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -315,6 +375,7 @@ suspend fun CoveStore.dispatchBotWorker(botId: String, chatId: String, repo: Str
         refreshBotsSnapshot(silent = true)
         wk
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
         null
     }
@@ -333,6 +394,7 @@ suspend fun CoveStore.loadBotWorkerDiff(botId: String, workerId: String) {
         }
     } catch (e: Exception) {
         _state.update { it.copy(loadingWorkerDiffIds = it.loadingWorkerDiffIds - workerId) }
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -341,11 +403,53 @@ suspend fun CoveStore.sendBotWorkerMessage(botId: String, workerId: String, text
     val activeClient = client ?: return
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
+    val laneKey = "wk:$workerId"
+    val wasStreaming = _state.value.isBotWorkerStreaming(botId, workerId)
+    val optimisticId = "opt-${UUID.randomUUID()}"
+
+    if (wasStreaming) {
+        val queuedItem = BotQueuedMessage(
+            id = optimisticId,
+            text = trimmed,
+            sender = "Owner",
+            createdAtText = l10n.t("common.justNow")
+        )
+        _state.update { cur -> cur.copy(botQueues = cur.botQueues.appendQueued(laneKey, queuedItem)) }
+    } else {
+        _state.update { cur ->
+            cur.copy(bots = cur.bots.map { b ->
+                if (b.id != botId) b else b.copy(workers = b.workers.map { wk ->
+                    if (wk.id != workerId) wk else wk.copy(
+                        messages = wk.messages + BotMessage(
+                            id = optimisticId,
+                            kind = "user",
+                            sender = "Owner",
+                            text = trimmed,
+                            timeText = l10n.t("common.justNow")
+                        )
+                    )
+                })
+            })
+        }
+    }
     try {
         activeClient.sendBotWorkerMessage(botId, workerId, trimmed)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        _state.update { cur ->
+            if (wasStreaming) {
+                cur.copy(botQueues = cur.botQueues.removeQueued(laneKey, optimisticId))
+            } else {
+                cur.copy(bots = cur.bots.map { b ->
+                    if (b.id != botId) b else b.copy(workers = b.workers.map { wk ->
+                        if (wk.id != workerId) wk else wk.copy(messages = wk.messages.filterNot { it.id == optimisticId })
+                    })
+                })
+            }
+        }
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
+        refreshBotsSnapshot(silent = true)
     }
 }
 
@@ -355,6 +459,7 @@ suspend fun CoveStore.cancelBotWorker(botId: String, workerId: String) {
         activeClient.cancelBotWorker(botId, workerId)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -362,8 +467,7 @@ suspend fun CoveStore.cancelBotWorker(botId: String, workerId: String) {
 suspend fun CoveStore.resolveBotItem(botId: String, itemId: String, decision: String) {
     val activeClient = client ?: return
     val item = _state.value.bot(botId)?.items?.firstOrNull { it.id == itemId }
-    val lower = decision.lowercase()
-    val isDenial = listOf("deny", "reject", "cancel", "拒绝", "取消", "暂缓").any { it in lower }
+    val isDenial = isBotApprovalDenial(decision, item?.suggestions.orEmpty())
     if (_state.value.requireBiometrics && item?.kind == "approval" && !isDenial) {
         val ok = authenticator.authenticate(l10n.t("auth.reasonApproval"), item.title)
         if (!ok) return
@@ -380,6 +484,17 @@ suspend fun CoveStore.resolveBotItem(botId: String, itemId: String, decision: St
         showToast(l10n.t("bots.toastItemResolved"), decision)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        // Restore prior item state immediately so offline failures do not leave the item closed.
+        if (item != null) {
+            _state.update { cur ->
+                cur.copy(bots = cur.bots.map { b ->
+                    if (b.id != botId) b else b.copy(items = b.items.map { it2 ->
+                        if (it2.id != itemId) it2 else item
+                    })
+                })
+            }
+        }
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
         refreshBotsSnapshot(silent = true)
     }
@@ -392,6 +507,7 @@ suspend fun CoveStore.changeBotGoal(botId: String, change: BotGoalChange, toastT
         if (toastTitle != null) showToast(toastTitle, _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -405,6 +521,7 @@ suspend fun CoveStore.addBotAutomation(botId: String, draft: BotAutomationDraft)
         showToast(l10n.t("bots.toastAutoCreated"), cleanTitle)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -421,6 +538,7 @@ suspend fun CoveStore.deleteBotAutomation(botId: String, autoId: String) {
         showToast(l10n.t("bots.toastAutoDeleted"), _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -438,6 +556,7 @@ suspend fun CoveStore.toggleBotAutomation(botId: String, autoId: String) {
         }
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -449,6 +568,7 @@ suspend fun CoveStore.runBotAutomation(botId: String, autoId: String, title: Str
         showToast(l10n.t("bots.toastAutoTriggered"), title)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -462,6 +582,7 @@ suspend fun CoveStore.addBotMemory(botId: String, fact: String) {
         showToast(l10n.t("bots.toastMemorySaved"), "MEMORY.md")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -482,6 +603,7 @@ suspend fun CoveStore.updateBotMemory(botId: String, memId: String, fact: String
         showToast(l10n.t("bots.toastMemorySaved"), "MEMORY.md")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -498,6 +620,7 @@ suspend fun CoveStore.forgetBotMemory(botId: String, memId: String) {
         showToast(l10n.t("bots.toastMemoryForgotten"), "MEMORY.md")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -509,6 +632,7 @@ suspend fun CoveStore.tidyBotMemory(botId: String) {
         showToast(l10n.t("bots.toastMemoryTidied"), "MEMORY.md")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -520,6 +644,7 @@ suspend fun CoveStore.undoBotMemoryTidy(botId: String) {
         showToast(l10n.t("bots.toastMemoryUndone"), "MEMORY.md")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -530,17 +655,19 @@ suspend fun CoveStore.toggleBotConnector(botId: String, connector: BotConnector)
         activeClient.configureBotConnector(botId, connector.copy(enabled = !connector.enabled), "")
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
 
-suspend fun CoveStore.removeBotConnector(botId: String, kind: String) {
+suspend fun CoveStore.removeBotConnector(botId: String, kind: String, connectorId: String = "") {
     val activeClient = client ?: return
     try {
-        activeClient.removeBotConnector(botId, kind)
+        activeClient.removeBotConnector(botId, kind, connectorId)
         showToast(l10n.t("bots.toastConnectorRemoved"), kind)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -552,6 +679,7 @@ suspend fun CoveStore.allowBlockedBotSender(botId: String, messageId: String) {
         showToast(l10n.t("bots.toastSenderAllowed"), _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -573,6 +701,7 @@ suspend fun CoveStore.addBotAllowedUser(botId: String, name: String, userId: Str
         showToast(l10n.t("bots.toastCallerAdded"), user.name)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -584,6 +713,7 @@ suspend fun CoveStore.keepOnlyBotOwner(botId: String) {
         showToast(l10n.t("bots.toastOnlyOwnerKept"), _state.value.bot(botId)?.name.orEmpty())
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -615,6 +745,7 @@ suspend fun CoveStore.createBotGroup(name: String, memberBotIds: List<String>, r
         refreshBotsSnapshot(silent = true)
         openBotGroup(grp.id)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -634,6 +765,7 @@ suspend fun CoveStore.deleteBotGroup(id: String) {
         showToast(l10n.t("bots.toastGroupDeleted"), name)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }
@@ -642,18 +774,59 @@ suspend fun CoveStore.sendBotGroupMessage(groupId: String, text: String) {
     val activeClient = client ?: return
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
-    _state.update { cur ->
-        cur.copy(botGroups = cur.botGroups.map { g ->
-            if (g.id != groupId) g else g.copy(
-                messages = g.messages + BotMessage(kind = "user", sender = "Owner", text = trimmed, timeText = l10n.t("common.justNow"))
-            )
-        })
+    val laneKey = "grp:$groupId"
+    val wasRunning = _state.value.isBotGroupRunning(groupId)
+    val optimisticId = "opt-${UUID.randomUUID()}"
+
+    if (wasRunning) {
+        val queuedItem = BotQueuedMessage(
+            id = optimisticId,
+            text = trimmed,
+            sender = "Owner",
+            createdAtText = l10n.t("common.justNow")
+        )
+        _state.update { cur -> cur.copy(botQueues = cur.botQueues.appendQueued(laneKey, queuedItem)) }
+    } else {
+        _state.update { cur ->
+            cur.copy(botGroups = cur.botGroups.map { g ->
+                if (g.id != groupId) g else g.copy(
+                    messages = g.messages + BotMessage(
+                        id = optimisticId,
+                        kind = "user",
+                        sender = "Owner",
+                        text = trimmed,
+                        timeText = l10n.t("common.justNow")
+                    )
+                )
+            })
+        }
     }
     try {
         activeClient.sendBotGroupMessage(groupId, trimmed)
         refreshBotsSnapshot(silent = true)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        _state.update { cur ->
+            if (wasRunning) {
+                cur.copy(botQueues = cur.botQueues.removeQueued(laneKey, optimisticId))
+            } else {
+                cur.copy(botGroups = cur.botGroups.map { g ->
+                    if (g.id != groupId) g else g.copy(messages = g.messages.filterNot { it.id == optimisticId })
+                })
+            }
+        }
         showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
         refreshBotsSnapshot(silent = true)
+    }
+}
+
+suspend fun CoveStore.cancelBotGroup(groupId: String) {
+    val activeClient = client ?: return
+    try {
+        activeClient.cancelBotGroup(groupId)
+        refreshBotsSnapshot(silent = true)
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        showToast(l10n.t("bots.toastActionFail"), e.message.orEmpty())
     }
 }

@@ -115,9 +115,11 @@ data class BotConnector(
     val workspace: String = "",
     val hookId: String = "",
     val secretRef: String = "",
-    val settings: Map<String, String> = emptyMap()
+    val settings: Map<String, String> = emptyMap(),
+    val id: String = ""
 ) {
-    val id: String get() = "$kind-$hookId-$target"
+    /** Stable per-bot identifier mirroring Go `ConnectorConfig.Key()`. */
+    val stableKey: String get() = id.ifEmpty { kind }
 
     val displayName: String
         get() = when (kind.lowercase()) {
@@ -151,7 +153,7 @@ data class BotConnector(
             "zendesk" -> "Zendesk"
             "composio" -> "Composio"
             "webhook" -> "Webhook"
-            "mcp" -> settings["name"] ?: "Custom MCP"
+            "mcp" -> settings["name"]?.trim()?.ifEmpty { null } ?: "Custom MCP"
             else -> kind.replaceFirstChar { it.uppercase() }
         }
 
@@ -200,7 +202,7 @@ data class BotResolvedTrigger(
 
 data class BotMessage(
     val id: String = UUID.randomUUID().toString(),
-    val kind: String, // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+    val kind: String, // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot" | "context_reset"
     val triggerKind: String = "",
     val triggerLabel: String = "",
     val sender: String = "",
@@ -407,6 +409,13 @@ data class BotGroup(
     val updatedAtText: String = ""
 )
 
+data class BotQueuedMessage(
+    val id: String,
+    val text: String,
+    val sender: String = "",
+    val createdAtText: String = ""
+)
+
 data class BotsSnapshot(
     val bots: List<BotModel> = emptyList(),
     val groups: List<BotGroup> = emptyList(),
@@ -414,6 +423,7 @@ data class BotsSnapshot(
     val modes: Map<String, List<BotPermissionOption>> = emptyMap(),
     val connectorStatus: Map<String, String> = emptyMap(),
     val activeRuns: List<String> = emptyList(),
+    val queues: Map<String, List<BotQueuedMessage>> = emptyMap(),
     val repos: List<String> = emptyList()
 )
 
@@ -465,12 +475,59 @@ data class BotTemplatePreset(
 ) {
     companion object {
         val all = listOf(
-            BotTemplatePreset("release", "bots.tpl.release", "bots.tpl.releaseDesc", "whale", "#CCFBF1"),
-            BotTemplatePreset("review", "bots.tpl.review", "bots.tpl.reviewDesc", "owl", "#E0E7FF"),
-            BotTemplatePreset("oncall", "bots.tpl.oncall", "bots.tpl.oncallDesc", "crab", "#FFEDD5"),
+            BotTemplatePreset("release-ready", "bots.tpl.release", "bots.tpl.releaseDesc", "whale", "#CCFBF1"),
+            BotTemplatePreset("pr-reviewer", "bots.tpl.review", "bots.tpl.reviewDesc", "owl", "#E0E7FF"),
+            BotTemplatePreset("oncall-triage", "bots.tpl.oncall", "bots.tpl.oncallDesc", "crab", "#FFEDD5"),
             BotTemplatePreset("custom", "bots.tpl.custom", "bots.tpl.customDesc", "otter", "#FEF3C7")
         )
     }
+}
+
+private val botApprovalDenialKeywords = listOf(
+    "deny", "decline", "reject", "cancel",
+    "拒绝", "拒絕", "暂缓", "暫緩",
+    "拒否", "거부",
+    "ablehnen", "refuser", "denegar", "rechazar",
+    "取消", "キャンセル", "취소", "abbrechen", "annuler", "cancelar"
+)
+
+/**
+ * Classifies whether a Bot approval/decision choice is a denial so biometric gating
+ * and destructive button styling match all 8 bundled locales without misclassifying
+ * non-denial middle options (e.g. "Draft PR" in 3-choice worker PR approvals).
+ */
+fun isBotApprovalDenial(decision: String, suggestions: List<String> = emptyList()): Boolean {
+    val trimmed = decision.trim()
+    if (trimmed.isEmpty()) return false
+    // Only treat suggestions[1] as the denial choice for binary [Allow, Deny] cards;
+    // 3-option cards like [Approve & Push, Draft PR, Deny] put a non-denial option at index 1.
+    if (suggestions.size == 2 && trimmed.equals(suggestions[1].trim(), ignoreCase = true)) {
+        return true
+    }
+    val lower = trimmed.lowercase(java.util.Locale.ROOT)
+    return botApprovalDenialKeywords.any { it in lower }
+}
+
+enum class BotConnectorStatusTone { CONNECTED, PAUSED, ERROR, NEUTRAL }
+
+fun classifyConnectorStatus(status: String?): BotConnectorStatusTone {
+    val lower = status?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+    if (lower.isEmpty()) return BotConnectorStatusTone.NEUTRAL
+    return when {
+        lower == "connected" || lower == "ok" || lower == "online" -> BotConnectorStatusTone.CONNECTED
+        lower == "paused" -> BotConnectorStatusTone.PAUSED
+        "retrying" in lower || "offline" in lower || "err" in lower || "fail" in lower ||
+            "disconnect" in lower || "denied" in lower || "invalid" in lower -> BotConnectorStatusTone.ERROR
+        else -> BotConnectorStatusTone.NEUTRAL
+    }
+}
+
+enum class BotWorkerStatusKind { READY, ERROR, RUNNING }
+
+fun classifyWorkerStatus(status: String): BotWorkerStatusKind = when (status.trim().lowercase(java.util.Locale.ROOT)) {
+    "ready" -> BotWorkerStatusKind.READY
+    "error", "failed" -> BotWorkerStatusKind.ERROR
+    else -> BotWorkerStatusKind.RUNNING
 }
 
 object BotAvatarSpec {

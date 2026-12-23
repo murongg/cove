@@ -542,13 +542,14 @@ class LiveCoveServeClient(
     override suspend fun tidyBotMemory(botId: String) = tidyBotMemoryImpl(botId)
     override suspend fun undoBotMemoryTidy(botId: String) = undoBotMemoryTidyImpl(botId)
     override suspend fun configureBotConnector(botId: String, connector: BotConnector, secret: String) = configureBotConnectorImpl(botId, connector, secret)
-    override suspend fun removeBotConnector(botId: String, kind: String) = removeBotConnectorImpl(botId, kind)
+    override suspend fun removeBotConnector(botId: String, kind: String, connectorId: String) = removeBotConnectorImpl(botId, kind, connectorId)
     override suspend fun allowBlockedBotSender(botId: String, messageId: String) = allowBlockedBotSenderImpl(botId, messageId)
     override suspend fun addBotAllowedUser(botId: String, user: BotAllowedUser) = addBotAllowedUserImpl(botId, user)
     override suspend fun keepOnlyBotOwner(botId: String) = keepOnlyBotOwnerImpl(botId)
     override suspend fun createBotGroup(name: String, memberBotIds: List<String>, routingMode: String): BotGroup = createBotGroupImpl(name, memberBotIds, routingMode)
     override suspend fun deleteBotGroup(id: String) = deleteBotGroupImpl(id)
     override suspend fun sendBotGroupMessage(groupId: String, text: String) = sendBotGroupMessageImpl(groupId, text)
+    override suspend fun cancelBotGroup(groupId: String) = cancelBotGroupImpl(groupId)
 
     fun streamEvents(sinceSeq: Long, onConnected: () -> Unit): Flow<CoveSSEFrame> = callbackFlow {
         val urlBuilder = baseUrl.newBuilder().addPathSegments("api/v1/events")
@@ -606,6 +607,48 @@ class LiveCoveServeClient(
         awaitClose {
             call.cancel()
             readerThread.interrupt()
+        }
+    }
+
+    internal fun buildSegmentsUrl(
+        segments: List<String>,
+        query: Map<String, String> = emptyMap()
+    ): HttpUrl {
+        val ub = baseUrl.newBuilder()
+        // Use addPathSegment per raw segment so OkHttp percent-encodes /, %, spaces, ?, # exactly once.
+        segments.forEach { seg -> ub.addPathSegment(seg) }
+        query.forEach { (k, v) -> ub.addQueryParameter(k, v) }
+        return ub.build()
+    }
+
+    internal fun sendSegments(
+        method: String,
+        segments: List<String>,
+        query: Map<String, String> = emptyMap(),
+        body: JsonObject? = null,
+        readTimeoutSeconds: Long? = null
+    ): String {
+        val rb = Request.Builder()
+            .url(buildSegmentsUrl(segments, query))
+            .header("Authorization", "Bearer ${credentials.token}")
+
+        when (method) {
+            "GET" -> rb.get()
+            "DELETE" -> if (body != null) rb.delete(body.toString().toRequestBody(jsonMedia)) else rb.delete()
+            "POST" -> rb.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "PATCH" -> rb.patch((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            else -> rb.method(method, body?.toString()?.toRequestBody(jsonMedia))
+        }
+
+        val callClient = if (readTimeoutSeconds != null) {
+            httpClient.newBuilder().readTimeout(readTimeoutSeconds, TimeUnit.SECONDS).build()
+        } else {
+            httpClient
+        }
+        callClient.newCall(rb.build()).execute().use { resp ->
+            val str = resp.body?.string().orEmpty()
+            validateResponse(resp.code, str)
+            return str
         }
     }
 
