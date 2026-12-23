@@ -147,8 +147,8 @@ func (a *App) ensureSignals() {
 	a.sig.showDiff = ui.NewSignal(a.shouldShowDiffPanel())
 	a.sig.showPR = ui.NewSignal(a.prs.panel != nil)
 	a.sig.sidebarWidth = ui.NewSignal(a.SidebarWidth)
-	a.sig.botPanelWidth = ui.NewSignal(defaultBotPanelWidth)
-	a.sig.diffChatPct = ui.NewSignal(a.diffPctFromWidth())
+	a.sig.botPanelWidth = ui.NewSignal(a.botPanelWidth)
+	a.sig.diffChatPct = ui.NewSignal(a.diffChatPct)
 	a.sig.chatLayout = ui.NewSignal(a.chatLayout)
 	a.sig.diffFileKey = ui.NewSignal(a.activeDiffFileKey())
 
@@ -241,13 +241,6 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
-}
-
-func (a *App) diffPctFromWidth() float32 {
-	if a.DiffWidth > 0 {
-		return max(35, min(78, 100-(a.DiffWidth/11.5)))
-	}
-	return 62
 }
 
 func (a *App) tabKey(p *ChatPane) string {
@@ -568,7 +561,8 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.showPR, a.prs.panel != nil)
 	setIfDiff(a.sig.showDiff, a.shouldShowDiffPanel())
 	setIfDiff(a.sig.sidebarWidth, a.SidebarWidth)
-	setIfDiff(a.sig.diffChatPct, a.diffPctFromWidth())
+	setIfDiff(a.sig.botPanelWidth, a.botPanelWidth)
+	setIfDiff(a.sig.diffChatPct, a.diffChatPct)
 	setIfDiff(a.sig.chatLayout, a.chatLayout)
 	setIfDiff(a.sig.diffFileKey, a.activeDiffFileKey())
 
@@ -835,7 +829,8 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 		c.SetZoom(float32(size) / components.BaseFontSize)
 	})
 	ui.Effect(func() { a.SidebarWidth = a.sig.sidebarWidth.Get() })
-	ui.Effect(func() { a.DiffWidth = (100 - a.sig.diffChatPct.Get()) * 11.5 })
+	ui.Effect(func() { a.botPanelWidth = a.sig.botPanelWidth.Get() })
+	ui.Effect(func() { a.diffChatPct = a.sig.diffChatPct.Get() })
 	ui.Effect(func() { a.SearchQuery = a.sig.searchQuery.Get() })
 	ui.Effect(func() { a.StatusFilter = a.sig.statusFilter.Get() })
 	ui.Effect(func() { a.DiffLayout = a.sig.diffLayout.Get() })

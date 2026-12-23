@@ -250,8 +250,9 @@ type SavedPane struct {
 	Focused   bool       `json:"focused,omitempty"`
 }
 
-// SavedSidebar records the user's folds independently of temporary search results.
+// SavedSidebar stores the sidebar width and disclosure preferences.
 type SavedSidebar struct {
+	Width              float32           `json:"width,omitempty"`
 	Hidden             bool              `json:"hidden,omitempty"`
 	PinnedCollapsed    bool              `json:"pinned_collapsed,omitempty"`
 	ProjectsCollapsed  bool              `json:"projects_collapsed,omitempty"`
@@ -317,6 +318,10 @@ type Preferences struct {
 	BotsMobilePushNeedsYou      *bool  `json:"bots_mobile_push_needs_you,omitempty"`
 	BotsDefaultPermission       string `json:"bots_default_permission,omitempty"`
 	BotsAutoScanOrca            bool   `json:"bots_auto_scan_orca,omitempty"`
+
+	DiffPanelChatPercent float32 `json:"diff_panel_chat_percent,omitempty"`
+	DiffSplitPercent     float32 `json:"diff_split_percent,omitempty"`
+	BotPanelWidth        float32 `json:"bot_panel_width,omitempty"`
 }
 
 // BotsResidentOn reports whether Bots stay active inside resident cove serve (default true).

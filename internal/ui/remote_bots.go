@@ -2510,6 +2510,7 @@ func (r *remoteWorkspace) renderRemoteInspDiff(pal components.Palette, rb *remot
 			Font:            prev.Font,
 		}
 		next.Font.Family = pal.EffectiveMonoFont()
+		a.bindDiffSplit(next)
 		selFile.PanelDiff = next
 		components.Card(pal).Key("rb-diffview-"+selFile.Path).Style(s.Width(s.Fill), s.Height(360), s.Overflow(s.Clip)).Children(func() {
 			editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))

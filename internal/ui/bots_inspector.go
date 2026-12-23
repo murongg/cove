@@ -1175,6 +1175,7 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 			Font:            prev.Font,
 		}
 		next.Font.Family = pal.EffectiveMonoFont()
+		a.bindDiffSplit(next)
 		df.PanelDiff = next
 		components.Card(pal).Style(s.Width(s.Fill), s.Height(280), s.Overflow(s.Clip)).Children(func() {
 			editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))

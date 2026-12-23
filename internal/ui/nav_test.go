@@ -8,10 +8,126 @@ import (
 	"time"
 
 	"cove/internal/bots"
+	"cove/internal/config"
 	"cove/internal/remote"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestPanelSizesRestoreAcrossRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme int
+		show  func(*testing.T, *App)
+		reset bool
+	}{
+		{"sidebar", 1, func(_ *testing.T, a *App) { a.setActivePage("agents") }, true},
+		{"changes", 2, func(t *testing.T, a *App) {
+			a.activeThread().WorktreePath = t.TempDir()
+			a.ShowDiff = true
+			a.Sync()
+		}, true},
+		{"diff-columns", 2, func(t *testing.T, a *App) {
+			th := a.activeThread()
+			th.WorktreePath = t.TempDir()
+			th.Files = []*DiffFile{newDiffFile("example.txt", "example.txt", "modified", "before\n", "after\n")}
+			a.SidebarHidden, a.ShowDiff, a.DiffLayout = true, true, 1
+			a.Sync()
+		}, false},
+		{"bots", 1, func(t *testing.T, a *App) {
+			mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Test Bot", Provider: "claude"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.InitBotsManager(mgr)
+			a.openBotChat(bot.ID, "")
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			prefs := config.DefaultPreferences()
+			prefs.Onboarded, prefs.Locale, prefs.ThemeMode = true, "en", tc.theme
+			open := func(prefs config.Preferences) (*App, *ui.Tester) {
+				t.Helper()
+				a := NewApp()
+				t.Cleanup(a.Close)
+				a.DisableLiveTerminal()
+				a.ApplyPreferences(path, prefs)
+				tt := ui.NewTester(a.View, 1320, 840)
+				tc.show(t, a)
+				tt.Frame()
+				return a, tt
+			}
+			reopen := func(a *App) (*App, *ui.Tester) {
+				t.Helper()
+				a.Close()
+				saved, err := config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return open(saved)
+			}
+			divider := func(tt *ui.Tester) ui.Point {
+				t.Helper()
+				var x float32
+				for _, node := range tt.AccessAll() {
+					if node.Name == "Divider" && !node.Offscreen {
+						x = max(x, node.Bounds.Center().X)
+					}
+				}
+				if x == 0 {
+					t.Fatal("missing panel divider")
+				}
+				return ui.Point{X: x, Y: 240}
+			}
+
+			app, tester := open(prefs)
+			start := divider(tester)
+			tester.Drag(start, ui.Point{X: start.X - 72, Y: start.Y})
+			tester.Frame()
+			resized := divider(tester)
+			if resized.X >= start.X-30 {
+				t.Fatalf("drag moved divider from %.1f to %.1f", start.X, resized.X)
+			}
+			if tc.name == "diff-columns" {
+				app.DiffLayout = 0
+				app.Sync()
+				tester.Frame()
+				app.DiffLayout = 1
+				app.Sync()
+				tester.Frame()
+				if got := divider(tester); math.Abs(float64(got.X-resized.X)) > 1 {
+					t.Fatalf("after switching diff layouts divider is at %.1f, want %.1f", got.X, resized.X)
+				}
+			}
+			app, tester = reopen(app)
+			if got := divider(tester); math.Abs(float64(got.X-resized.X)) > 1 {
+				t.Fatalf("after restart divider is at %.1f, want %.1f", got.X, resized.X)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "restored-"+tc.name+".png"), tester.Image())
+			}
+
+			if !tc.reset {
+				return
+			}
+			tester.ClickCount(divider(tester), 2)
+			tester.Frame()
+			reset := divider(tester)
+			if reset.X <= resized.X+30 {
+				t.Fatalf("reset moved divider from %.1f to %.1f", resized.X, reset.X)
+			}
+			_, tester = reopen(app)
+			if got := divider(tester); math.Abs(float64(got.X-reset.X)) > 1 {
+				t.Fatalf("after restart divider is at %.1f, want reset to %.1f", got.X, reset.X)
+			}
+		})
+	}
+}
 
 func TestSidebarResizableAcrossPages(t *testing.T) {
 	for _, tc := range []struct {

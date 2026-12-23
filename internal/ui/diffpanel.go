@@ -371,6 +371,7 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 						}
 					}
 				}
+				a.bindDiffSplit(next)
 				cur.PanelDiff = next
 				a.bindReviewDiff(pal, t, cur, next)
 				diffEl := editor.DiffView(next).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
@@ -420,5 +421,27 @@ func (a *App) renderDiffPanel(pal components.Palette) {
 				}
 			})
 		})
+	})
+}
+
+func (a *App) currentDiffSplitPercent() float32 {
+	if a.mountedDiffSplitPercent != nil {
+		return *a.mountedDiffSplitPercent
+	}
+	return a.diffSplitPercent
+}
+
+func (a *App) bindDiffSplit(diff *editor.DiffState) {
+	if diff.Layout != editor.DiffSplit {
+		return
+	}
+	diff.SplitPercent = a.currentDiffSplitPercent()
+	a.mountedDiffSplitPercent = &diff.SplitPercent
+	// A replacement may mount before the previous view's cleanup runs.
+	ui.OnCleanup(func() {
+		if a.mountedDiffSplitPercent == &diff.SplitPercent {
+			a.diffSplitPercent = diff.SplitPercent
+			a.mountedDiffSplitPercent = nil
+		}
 	})
 }

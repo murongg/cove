@@ -38,6 +38,7 @@ import (
 )
 
 const defaultSidebarWidth = 260
+const defaultDiffChatPct float32 = 100 - 410.0/11.5
 
 // App holds the full UI state of Cove's pure-Go native workspace.
 type App struct {
@@ -116,14 +117,18 @@ type App struct {
 	NavIdx            int
 	navigatingHistory bool
 
-	// Layout state for nested ui.Split dividers.
-	SidebarWidth  float32
-	SidebarHidden bool
-	DiffWidth     float32
-	prs           prState
-	overlaps      overlapState
-	ShowDiff      bool
-	DiffLayout    int // 0 Unified, 1 Split
+	// Desktop layout state.
+	SidebarWidth            float32
+	SidebarHidden           bool
+	botPanelWidth           float32
+	diffChatPct             float32
+	diffSplitPercent        float32
+	mountedDiffSplitPercent *float32
+
+	prs        prState
+	overlaps   overlapState
+	ShowDiff   bool
+	DiffLayout int // 0 Unified, 1 Split
 
 	// Theme override: 0 follow system, 1 light, 2 dark.
 	ThemeMode int
@@ -327,7 +332,8 @@ func NewApp() *App {
 		},
 		FocusedPane:            0,
 		SidebarWidth:           defaultSidebarWidth,
-		DiffWidth:              410,
+		botPanelWidth:          defaultBotPanelWidth,
+		diffChatPct:            defaultDiffChatPct,
 		ShowDiff:               false,
 		BotsResidentEnabled:    true,
 		BotsMobilePushNeedsYou: true,
@@ -410,6 +416,22 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.ExternalEditor = p.ExternalEditor
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
+	a.SidebarWidth = defaultSidebarWidth
+	if p.Sidebar.Width > 0 {
+		a.SidebarWidth = p.Sidebar.Width
+	}
+	a.botPanelWidth = defaultBotPanelWidth
+	if p.BotPanelWidth > 0 {
+		a.botPanelWidth = p.BotPanelWidth
+	}
+	a.diffChatPct = defaultDiffChatPct
+	if p.DiffPanelChatPercent > 0 && p.DiffPanelChatPercent < 100 {
+		a.diffChatPct = p.DiffPanelChatPercent
+	}
+	a.diffSplitPercent = 0
+	if p.DiffSplitPercent > 0 && p.DiffSplitPercent < 100 {
+		a.diffSplitPercent = p.DiffSplitPercent
+	}
 	a.SidebarHidden = p.Sidebar.Hidden
 	a.PinnedSectionCollapsed = p.Sidebar.PinnedCollapsed
 	a.ProjectsSectionCollapsed = p.Sidebar.ProjectsCollapsed
@@ -1269,6 +1291,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		}
 	}
 	sidebar := config.SavedSidebar{
+		Width:             a.SidebarWidth,
 		Hidden:            a.SidebarHidden,
 		PinnedCollapsed:   a.PinnedSectionCollapsed,
 		ProjectsCollapsed: a.ProjectsSectionCollapsed,
@@ -1437,6 +1460,9 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		ThemeMode:                   a.ThemeMode,
 		CompactDensity:              a.CompactDensity,
 		DiffLayout:                  a.DiffLayout,
+		DiffPanelChatPercent:        a.diffChatPct,
+		DiffSplitPercent:            a.currentDiffSplitPercent(),
+		BotPanelWidth:               a.botPanelWidth,
 		FontSize:                    a.EffectiveFontSize(),
 		UIFont:                      strings.TrimSpace(a.UIFont),
 		MonoFont:                    strings.TrimSpace(a.MonoFont),

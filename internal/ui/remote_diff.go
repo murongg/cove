@@ -155,6 +155,7 @@ func (r *remoteWorkspace) renderUnifiedInspector(p components.Palette, tab *Chat
 						reviewText.Set("")
 						addReview.Set(true)
 					}
+					a.bindDiffSplit(state)
 					editor.DiffView(state).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 				})
 			})
