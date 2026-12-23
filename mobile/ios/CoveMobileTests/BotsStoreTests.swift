@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import CoveMobile
 
 private final class StubBotAuthenticator: CoveBiometricAuthenticator, @unchecked Sendable {
@@ -523,5 +525,141 @@ struct BotsStoreTests {
         #expect(seenPaths.contains("PATCH /api/v1/bots/b1/memory/mem-1"))
         #expect(seenPaths.contains("POST /api/v1/bots/b1/automations"))
         #expect(seenPaths.contains("DELETE /api/v1/bots/b1/automations/a2"))
+    }
+
+    @MainActor
+    @Test func botComposerStateResignsBeforeClearingAndResetsIdentity() async throws {
+        let composer = BotComposerState()
+        var events: [String] = []
+        var sent: [String] = []
+
+        // Blank drafts are ignored without touching resetID.
+        composer.text = "   \n  "
+        composer.submit(dismissFocus: { events.append("dismiss") }) { text in
+            sent.append(text)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(events.isEmpty)
+        #expect(sent.isEmpty)
+        #expect(composer.resetID == 0)
+
+        // Simulate IME committing final characters during resignFirstResponder before clear runs.
+        composer.text = "你好"
+        composer.submit(dismissFocus: {
+            events.append("dismiss")
+            composer.text = "你好世界"
+        }) { text in
+            events.append("send:\(text)")
+            sent.append(text)
+        }
+        // Rapid duplicate tap before the next MainActor turn must be ignored.
+        composer.submit(dismissFocus: { events.append("duplicate-dismiss") }) { text in
+            sent.append("dup:\(text)")
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(events == ["dismiss", "send:你好世界"])
+        #expect(sent == ["你好世界"])
+        #expect(composer.text == "")
+        #expect(composer.resetID == 1)
+        #expect(!composer.canSend)
+
+        // Mention helper handles both empty input and trailing "@".
+        composer.insertMention("Alpha")
+        #expect(composer.text == "@Alpha ")
+        composer.text += "@"
+        composer.insertMention("Beta")
+        #expect(composer.text == "@Alpha @Beta ")
+    }
+
+    @MainActor
+    @Test func botComposerTextFieldClearsAndRebuildsOnSendWithActiveIME() async throws {
+        let composer = BotComposerState()
+        var triggerSend: (() -> Void)?
+        var sentTexts: [String] = []
+
+        struct BotComposerProbeView: View {
+            @Bindable var composer: BotComposerState
+            @FocusState private var composerFocused: Bool
+            let onMount: (@escaping () -> Void) -> Void
+            let onSend: (String) -> Void
+
+            var body: some View {
+                TextField("Message", text: $composer.text, axis: .vertical)
+                    .id(composer.resetID)
+                    .focused($composerFocused)
+                    .onAppear {
+                        onMount {
+                            composer.submit(dismissFocus: {
+                                composerFocused = false
+                                BotComposerState.resignActiveResponder()
+                            }) { text in
+                                onSend(text)
+                            }
+                        }
+                    }
+            }
+        }
+
+        let host = UIHostingController(rootView: BotComposerProbeView(
+            composer: composer,
+            onMount: { triggerSend = $0 },
+            onSend: { sentTexts.append($0) }
+        ))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+
+        let firstTextView = try #require(findFirstSubview(of: UITextView.self, in: host.view))
+        #expect(firstTextView.becomeFirstResponder())
+        firstTextView.insertText("你好")
+        firstTextView.setMarkedText("shijie", selectedRange: NSRange(location: 6, length: 0))
+        #expect(firstTextView.markedTextRange != nil)
+        firstTextView.delegate?.textViewDidChange?(firstTextView)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let send = try #require(triggerSend)
+        send()
+        try await Task.sleep(for: .milliseconds(200))
+
+        let secondTextView = try #require(findFirstSubview(of: UITextView.self, in: host.view))
+        #expect(sentTexts == ["你好shijie"])
+        #expect(secondTextView !== firstTextView)
+        #expect(secondTextView.text == "")
+        #expect(secondTextView.markedTextRange == nil)
+        #expect(!secondTextView.isFirstResponder)
+        #expect(composer.text == "")
+        #expect(composer.resetID == 1)
+
+        // Confirm the freshly mounted input accepts and clears a follow-up message.
+        #expect(secondTextView.becomeFirstResponder())
+        secondTextView.insertText("第二条消息")
+        secondTextView.delegate?.textViewDidChange?(secondTextView)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let sendSecond = try #require(triggerSend)
+        sendSecond()
+        try await Task.sleep(for: .milliseconds(200))
+
+        let thirdTextView = try #require(findFirstSubview(of: UITextView.self, in: host.view))
+        #expect(sentTexts == ["你好shijie", "第二条消息"])
+        #expect(thirdTextView !== secondTextView)
+        #expect(thirdTextView.text == "")
+        #expect(composer.resetID == 2)
+        window.isHidden = true
+    }
+
+    @MainActor
+    private func findFirstSubview<T: UIView>(of type: T.Type, in root: UIView) -> T? {
+        if let match = root as? T { return match }
+        for child in root.subviews {
+            if let found = findFirstSubview(of: type, in: child) { return found }
+        }
+        return nil
     }
 }

@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +49,8 @@ fun BotWorkerDetailScreen(
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val bot = state.bot(botId)
     val worker = bot?.workers?.firstOrNull { it.id == workerId }
@@ -54,7 +58,7 @@ fun BotWorkerDetailScreen(
 
     var activeTab by remember(workerId) { mutableStateOf(initialTab) }
     var selectedFileId by remember(workerId) { mutableStateOf("") }
-    var draftText by remember(workerId) { mutableStateOf("") }
+    val composer = remember(workerId) { BotComposerDraftState() }
 
     LaunchedEffect(workerId) {
         if (state.workerDiffsById[workerId] == null) {
@@ -106,7 +110,11 @@ fun BotWorkerDetailScreen(
             CoveSegmented(
                 options = BotWorkerTab.entries,
                 selected = activeTab,
-                onSelect = { activeTab = it },
+                onSelect = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    activeTab = it
+                },
                 labelOf = { tab ->
                     when (tab) {
                         BotWorkerTab.DIFF -> l10n.tf("detail.tabDiff", mapOf("count" to "${maxOf(diffFiles.size, worker.filesCount)}"))
@@ -289,17 +297,19 @@ fun BotWorkerDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(Modifier.weight(1f)) {
-                    if (draftText.isEmpty()) {
+                    if (composer.text.isEmpty()) {
                         Text(l10n.t("bots.workerComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
                     }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = { draftText = it },
-                        textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                        cursorBrush = SolidColor(pal.text),
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    key(composer.resetKey) {
+                        BasicTextField(
+                            value = composer.value,
+                            onValueChange = { composer.onValueChange(it) },
+                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                            cursorBrush = SolidColor(pal.text),
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 if (isStreaming) {
                     Box(
@@ -313,15 +323,17 @@ fun BotWorkerDetailScreen(
                         Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
                     }
                 } else {
-                    val canSend = draftText.isNotBlank()
+                    val canSend = composer.canSend
                     Box(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(CircleShape)
                             .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                             .clickable(enabled = canSend) {
-                                val text = draftText
-                                draftText = ""
+                                val text = composer.consumeForSend {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                } ?: return@clickable
                                 scope.launch { store.sendBotWorkerMessage(bot.id, worker.id, text) }
                             },
                         contentAlignment = Alignment.Center

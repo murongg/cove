@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -49,11 +51,13 @@ fun BotGroupDetailScreen(
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val group = state.botGroup(groupId)
     val listState = rememberLazyListState()
 
-    var draftText by remember(groupId) { mutableStateOf("") }
+    val composer = remember(groupId) { BotComposerDraftState() }
     var showMentionPicker by remember(groupId) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -79,12 +83,7 @@ fun BotGroupDetailScreen(
     }
 
     fun insertMention(botName: String) {
-        draftText = if (draftText.endsWith("@")) {
-            "$draftText$botName "
-        } else {
-            val prefix = if (draftText.isEmpty() || draftText.endsWith(" ")) "" else " "
-            "$draftText$prefix@$botName "
-        }
+        composer.insertMention(botName)
         showMentionPicker = false
     }
 
@@ -296,20 +295,22 @@ fun BotGroupDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box {
-                    if (draftText.isEmpty()) {
+                    if (composer.text.isEmpty()) {
                         Text(l10n.t("bots.groupComposerPlaceholder"), fontSize = 14.sp, color = pal.textMuted)
                     }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = {
-                            draftText = it
-                            showMentionPicker = it.endsWith("@")
-                        },
-                        textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                        cursorBrush = SolidColor(pal.text),
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    key(composer.resetKey) {
+                        BasicTextField(
+                            value = composer.value,
+                            onValueChange = {
+                                composer.onValueChange(it)
+                                showMentionPicker = it.text.endsWith("@")
+                            },
+                            textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                            cursorBrush = SolidColor(pal.text),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -325,16 +326,18 @@ fun BotGroupDetailScreen(
                         Text("@ ${l10n.t("bots.mentionBtn")}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = pal.textSecondary)
                     }
                     Spacer(Modifier.weight(1f))
-                    val canSend = draftText.isNotBlank()
+                    val canSend = composer.canSend
                     Box(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(CircleShape)
                             .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                             .clickable(enabled = canSend) {
-                                val text = draftText
-                                draftText = ""
                                 showMentionPicker = false
+                                val text = composer.consumeForSend {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                } ?: return@clickable
                                 scope.launch { store.sendBotGroupMessage(group.id, text) }
                             },
                         contentAlignment = Alignment.Center

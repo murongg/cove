@@ -12,7 +12,8 @@ public struct BotWorkerDetailView: View {
 
     @State private var activeTab: BotWorkerTab
     @State private var selectedFileID: String = ""
-    @State private var draftText: String = ""
+    @State private var composer = BotComposerState()
+    @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, botID: String, workerID: String, initialTab: BotWorkerTab = .diff) {
         self.store = store
@@ -235,7 +236,19 @@ public struct BotWorkerDetailView: View {
         }
     }
 
+    private func dismissComposerFocus() {
+        composerFocused = false
+        BotComposerState.resignActiveResponder()
+    }
+
+    private func submitWorkerMessage(botID: String, workerID: String) {
+        composer.submit(dismissFocus: dismissComposerFocus) { text in
+            await store.sendBotWorkerMessage(botID: botID, workerID: workerID, text: text)
+        }
+    }
+
     private func chatBody(bot: BotModel, worker: BotWorker) -> some View {
+        @Bindable var composer = self.composer
         let isStreaming = store.isBotWorkerStreaming(botID: bot.id, workerID: worker.id)
         return VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
@@ -274,12 +287,22 @@ public struct BotWorkerDetailView: View {
                 }
                 .padding(14)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture {
+                dismissComposerFocus()
+            }
 
             HStack(spacing: 8) {
-                TextField(l10n.t("bots.workerComposerPlaceholder"), text: $draftText, axis: .vertical)
+                TextField(l10n.t("bots.workerComposerPlaceholder"), text: $composer.text, axis: .vertical)
+                    .id(composer.resetID)
                     .font(.system(size: 14))
                     .foregroundStyle(pal.text)
                     .lineLimit(1...3)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        submitWorkerMessage(botID: bot.id, workerID: worker.id)
+                    }
 
                 if isStreaming {
                     Button {
@@ -293,11 +316,9 @@ public struct BotWorkerDetailView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let canSend = composer.canSend
                     Button {
-                        let text = draftText
-                        draftText = ""
-                        Task { await store.sendBotWorkerMessage(botID: bot.id, workerID: worker.id, text: text) }
+                        submitWorkerMessage(botID: bot.id, workerID: worker.id)
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 13, weight: .bold))
@@ -307,6 +328,7 @@ public struct BotWorkerDetailView: View {
                     }
                     .disabled(!canSend)
                     .buttonStyle(.plain)
+                    .accessibilityLabel(l10n.t("detail.send"))
                 }
             }
             .padding(.horizontal, 13)

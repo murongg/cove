@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -51,6 +53,8 @@ fun BotDetailScreen(
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val bot = state.bot(botId)
 
@@ -59,7 +63,7 @@ fun BotDetailScreen(
     var configSection by remember(botId) { mutableStateOf(BotConfigSection.CONNECTORS) }
     var memFileTab by remember(botId) { mutableStateOf(BotMemoryFileTab.MEMORY) }
     var expandedWorklogs by remember(botId) { mutableStateOf(setOf<String>()) }
-    var draftText by remember(botId) { mutableStateOf("") }
+    val composer = remember(botId) { BotComposerDraftState() }
     var soulDraft by remember(botId) { mutableStateOf(bot?.soul.orEmpty()) }
     var lastSyncedSoul by remember(botId) { mutableStateOf(bot?.soul.orEmpty()) }
     var heartbeatDraft by remember(botId) { mutableStateOf(bot?.heartbeat.orEmpty()) }
@@ -175,7 +179,11 @@ fun BotDetailScreen(
             CoveSegmented(
                 options = BotDetailTab.entries,
                 selected = activeTab,
-                onSelect = { activeTab = it },
+                onSelect = {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    activeTab = it
+                },
                 labelOf = { tab ->
                     when (tab) {
                         BotDetailTab.CHAT -> l10n.t("bots.tabChat")
@@ -376,21 +384,23 @@ fun BotDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box {
-                            if (draftText.isEmpty()) {
+                            if (composer.text.isEmpty()) {
                                 Text(
                                     text = l10n.tf("bots.composerPlaceholder", mapOf("name" to bot.name)),
                                     fontSize = 14.sp,
                                     color = pal.textMuted
                                 )
                             }
-                            BasicTextField(
-                                value = draftText,
-                                onValueChange = { draftText = it },
-                                textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
-                                cursorBrush = SolidColor(pal.text),
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            key(composer.resetKey) {
+                                BasicTextField(
+                                    value = composer.value,
+                                    onValueChange = { composer.onValueChange(it) },
+                                    textStyle = TextStyle(fontSize = 14.sp, color = pal.text),
+                                    cursorBrush = SolidColor(pal.text),
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -418,15 +428,17 @@ fun BotDetailScreen(
                                     Icon(Icons.Rounded.Stop, l10n.t("detail.stop"), tint = pal.primaryText, modifier = Modifier.size(16.dp))
                                 }
                             } else {
-                                val canSend = draftText.isNotBlank() && chatId.isNotEmpty()
+                                val canSend = composer.canSend && chatId.isNotEmpty()
                                 Box(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
                                         .background(pal.primaryBg.copy(alpha = if (canSend) 1f else 0.35f))
                                         .clickable(enabled = canSend) {
-                                            val text = draftText
-                                            draftText = ""
+                                            val text = composer.consumeForSend {
+                                                focusManager.clearFocus()
+                                                keyboard?.hide()
+                                            } ?: return@clickable
                                             scope.launch { store.sendBotChatMessage(bot.id, chatId, text) }
                                         },
                                     contentAlignment = Alignment.Center

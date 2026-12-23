@@ -1,9 +1,12 @@
 package dev.cove.mobile
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import dev.cove.mobile.data.*
 import dev.cove.mobile.i18n.CoveL10n
 import dev.cove.mobile.model.*
 import dev.cove.mobile.store.*
+import dev.cove.mobile.ui.screens.BotComposerDraftState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -461,5 +464,57 @@ class BotsUnitTests {
         assertEquals(1, notified.size)
         assertTrue(notified[0].first.contains("Alpha Bot"))
         assertEquals("Deploy staging", notified[0].second)
+    }
+
+    @Test
+    fun botComposerDraftStateClearsImeCompositionAndAdvancesResetKey() {
+        val composer = BotComposerDraftState()
+        assertFalse(composer.canSend)
+        assertNull(composer.consumeForSend {})
+        assertEquals(0, composer.resetKey)
+
+        // Simulate active Chinese IME composing span when the user taps Send.
+        composer.onValueChange(
+            TextFieldValue(
+                text = "你好",
+                selection = TextRange(2),
+                composition = TextRange(0, 2)
+            )
+        )
+        assertTrue(composer.canSend)
+
+        var dismissed = false
+        val sent = composer.consumeForSend {
+            dismissed = true
+            // Simulate Android IME flushing composing text during focus clear.
+            composer.onValueChange(
+                TextFieldValue(
+                    text = "你好世界",
+                    selection = TextRange(4),
+                    composition = null
+                )
+            )
+        }
+
+        assertTrue(dismissed)
+        assertEquals("你好世界", sent)
+        assertEquals("", composer.text)
+        assertEquals(TextRange.Zero, composer.value.selection)
+        assertNull(composer.value.composition)
+        assertEquals(1, composer.resetKey)
+        assertFalse(composer.canSend)
+
+        // Immediate second send is a no-op.
+        assertNull(composer.consumeForSend {})
+        assertEquals(1, composer.resetKey)
+
+        // Mention insertion appends @Name with cursor at the end.
+        composer.insertMention("Alpha")
+        assertEquals("@Alpha ", composer.text)
+        assertEquals(TextRange(7), composer.value.selection)
+        composer.onValueChange(TextFieldValue("@Alpha @", selection = TextRange(8)))
+        composer.insertMention("Beta")
+        assertEquals("@Alpha @Beta ", composer.text)
+        assertEquals(TextRange(13), composer.value.selection)
     }
 }

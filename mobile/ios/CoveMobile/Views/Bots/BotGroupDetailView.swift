@@ -13,9 +13,10 @@ public struct BotGroupDetailView: View {
     @Environment(\.covePalette) private var pal
     @Environment(\.coveL10n) private var l10n
 
-    @State private var draftText: String = ""
+    @State private var composer = BotComposerState()
     @State private var showMentionPicker: Bool = false
     @State private var confirmDelete: Bool = false
+    @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, groupID: String) {
         self.store = store
@@ -203,6 +204,9 @@ public struct BotGroupDetailView: View {
                         }
                         .scrollDismissesKeyboard(.interactively)
                         .background(pal.background)
+                        .onTapGesture {
+                            dismissComposerFocus()
+                        }
                         .onAppear {
                             proxy.scrollTo("group-bottom", anchor: .bottom)
                         }
@@ -257,56 +261,7 @@ public struct BotGroupDetailView: View {
                             .padding(.bottom, 6)
                         }
 
-                        VStack(spacing: 6) {
-                            TextField(l10n.t("bots.groupComposerPlaceholder"), text: $draftText, axis: .vertical)
-                                .font(.system(size: 14))
-                                .foregroundStyle(pal.text)
-                                .lineLimit(1...4)
-                                .onChange(of: draftText) { _, val in
-                                    showMentionPicker = val.hasSuffix("@")
-                                }
-
-                            HStack {
-                                Button {
-                                    showMentionPicker.toggle()
-                                } label: {
-                                    Text("@ \(l10n.t("bots.mentionBtn"))")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(pal.textSecondary)
-                                        .padding(.horizontal, 9)
-                                        .frame(height: 26)
-                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
-                                }
-                                .buttonStyle(.plain)
-
-                                Spacer()
-
-                                let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                Button {
-                                    let text = draftText
-                                    draftText = ""
-                                    showMentionPicker = false
-                                    Task { await store.sendBotGroupMessage(groupID: group.id, text: text) }
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(pal.primaryText)
-                                        .frame(width: 30, height: 30)
-                                        .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
-                                }
-                                .disabled(!canSend)
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(pal.surface)
-                                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
+                        groupComposer(group: group)
                     }
                     .background(pal.background)
                     .overlay(alignment: .top) {
@@ -328,13 +283,78 @@ public struct BotGroupDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    private func insertMention(_ name: String) {
-        if draftText.hasSuffix("@") {
-            draftText += "\(name) "
-        } else {
-            let prefix = draftText.isEmpty || draftText.hasSuffix(" ") ? "" : " "
-            draftText += "\(prefix)@\(name) "
+    private func dismissComposerFocus() {
+        composerFocused = false
+        BotComposerState.resignActiveResponder()
+    }
+
+    private func submitGroupMessage(groupID: String) {
+        showMentionPicker = false
+        composer.submit(dismissFocus: dismissComposerFocus) { text in
+            await store.sendBotGroupMessage(groupID: groupID, text: text)
         }
+    }
+
+    private func groupComposer(group: BotGroup) -> some View {
+        @Bindable var composer = self.composer
+        return VStack(spacing: 6) {
+            TextField(l10n.t("bots.groupComposerPlaceholder"), text: $composer.text, axis: .vertical)
+                .id(composer.resetID)
+                .font(.system(size: 14))
+                .foregroundStyle(pal.text)
+                .lineLimit(1...4)
+                .focused($composerFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    submitGroupMessage(groupID: group.id)
+                }
+                .onChange(of: composer.text) { _, val in
+                    showMentionPicker = val.hasSuffix("@")
+                }
+
+            HStack {
+                Button {
+                    showMentionPicker.toggle()
+                } label: {
+                    Text("@ \(l10n.t("bots.mentionBtn"))")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(pal.textSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                let canSend = composer.canSend
+                Button {
+                    submitGroupMessage(groupID: group.id)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(pal.primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                }
+                .disabled(!canSend)
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t("detail.send"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(pal.surface)
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private func insertMention(_ name: String) {
+        composer.insertMention(name)
         showMentionPicker = false
     }
 }

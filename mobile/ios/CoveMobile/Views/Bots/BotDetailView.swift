@@ -17,7 +17,7 @@ public struct BotDetailView: View {
     @State private var configSection: BotConfigSection = .connectors
     @State private var memoryFileTab: BotMemoryFileTab = .memory
     @State private var expandedWorklogIDs: Set<String> = []
-    @State private var draftText: String = ""
+    @State private var composer = BotComposerState()
     @State private var soulDraft: String = ""
     @State private var heartbeatDraft: String = ""
     @State private var lastSyncedSoul: String = ""
@@ -385,7 +385,7 @@ public struct BotDetailView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .background(pal.background)
                 .onTapGesture {
-                    composerFocused = false
+                    dismissComposerFocus()
                 }
                 .onAppear {
                     proxy.scrollTo("bot-chat-bottom", anchor: .bottom)
@@ -788,13 +788,31 @@ public struct BotDetailView: View {
         }
     }
 
+    private func dismissComposerFocus() {
+        composerFocused = false
+        BotComposerState.resignActiveResponder()
+    }
+
+    private func submitChatMessage(botID: String, chatID: String) {
+        guard !chatID.isEmpty else { return }
+        composer.submit(dismissFocus: dismissComposerFocus) { text in
+            await store.sendBotChatMessage(botID: botID, chatID: chatID, text: text)
+        }
+    }
+
     private func botComposer(bot: BotModel, chatID: String, isStreaming: Bool) -> some View {
-        VStack(spacing: 6) {
-            TextField(l10n.tf("bots.composerPlaceholder", ["name": bot.name]), text: $draftText, axis: .vertical)
+        @Bindable var composer = self.composer
+        return VStack(spacing: 6) {
+            TextField(l10n.tf("bots.composerPlaceholder", ["name": bot.name]), text: $composer.text, axis: .vertical)
+                .id(composer.resetID)
                 .font(.system(size: 14))
                 .foregroundStyle(pal.text)
                 .lineLimit(1...4)
                 .focused($composerFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    submitChatMessage(botID: bot.id, chatID: chatID)
+                }
                 .padding(.horizontal, 4)
 
             HStack(spacing: 6) {
@@ -843,11 +861,9 @@ public struct BotDetailView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !chatID.isEmpty
+                    let canSend = composer.canSend && !chatID.isEmpty
                     Button {
-                        let text = draftText
-                        draftText = ""
-                        Task { await store.sendBotChatMessage(botID: bot.id, chatID: chatID, text: text) }
+                        submitChatMessage(botID: bot.id, chatID: chatID)
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 13, weight: .bold))
@@ -857,6 +873,8 @@ public struct BotDetailView: View {
                     }
                     .disabled(!canSend)
                     .buttonStyle(.plain)
+                    .accessibilityLabel(l10n.t("detail.send"))
+                    .accessibilityIdentifier("bot-composer-send")
                 }
             }
         }
