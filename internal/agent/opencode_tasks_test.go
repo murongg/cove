@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ func mockOpenCodeDB(t *testing.T) *sqlite3.Conn {
 func TestOpenCodeBackgroundShell(t *testing.T) {
 	db := mockOpenCodeDB(t)
 	if runtime.GOOS != "windows" {
-		mockOpenCodePipes(t)
+		mockOpenCodePipes(t, "")
 	}
 	t.Setenv("COVE_TEST_ACP_HELPER", "1")
 	t.Setenv("COVE_TEST_ACP_SCENARIO", "opencode_background")
@@ -56,7 +57,14 @@ func TestOpenCodeBackgroundShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Cancel()
-	var task, followed bool
+	var task, ready, followed bool
+	follow := func() {
+		followed = true
+		pool.CloseThread(req.ThreadID)
+		if !task || !h.CanSteer() || !h.Steer("follow up", nil) {
+			t.Fatal("the first end_turn lost the background shell or its follow-up channel")
+		}
+	}
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
@@ -68,24 +76,22 @@ func TestOpenCodeBackgroundShell(t *testing.T) {
 				t.Fatal(e.Err)
 			case EventBackgroundTasks:
 				if len(e.Tasks) == 1 {
-					task = e.Tasks[0].ID == "sh_mock" && e.Tasks[0].ToolID == "mock-tool" && e.Tasks[0].Label == "watch mock build"
-					if runtime.GOOS != "windows" && (!e.Tasks[0].CanStopOpenCode() || !h.StopTask("sh_mock")) {
-						t.Fatal("unable to interrupt the matching shell")
+					if !task {
+						task = e.Tasks[0].ID == "sh_mock" && e.Tasks[0].ToolID == "mock-tool" && e.Tasks[0].Label == "watch mock build"
+						if runtime.GOOS != "windows" && (!e.Tasks[0].CanStopOpenCode() || !h.StopTask("sh_mock")) {
+							t.Fatal("unable to interrupt the matching shell")
+						}
+					} else if ready && !followed && e.Tasks[0].ShellExited && !e.Tasks[0].CanStopOpenCode() {
+						follow()
 					}
 				}
 			case EventTurnCompleted:
-				if followed {
-					continue
-				}
-				// Evict idle workers immediately to exercise the normal five-minute
-				// cleanup path without making a test wait for the timer.
-				pool.CloseThread(req.ThreadID)
-				if !task || !h.CanSteer() || !h.Steer("follow up", nil) {
-					t.Fatal("the first end_turn lost the background shell or its follow-up channel")
+				ready = true
+				if !followed && runtime.GOOS == "windows" {
+					follow()
 				}
 			case EventText:
 				if e.Text == "follow-up received" {
-					followed = true
 					if err := db.Exec(`INSERT INTO session_message VALUES
 						('notice','acp-sess-101',2,'synthetic','{"metadata":{"shellID":"sh_mock","jobID":"sh_mock"}}',4000000000001),
 						('last','acp-sess-101',3,'idle','{"outcome":"succeeded"}',4000000000002)`); err != nil {
@@ -102,8 +108,50 @@ func TestOpenCodeBackgroundShell(t *testing.T) {
 	}
 }
 
-func mockOpenCodePipes(t *testing.T) {
+func TestOpenCodeStopShellConfirmsExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix sockets are required")
+	}
+	for _, tc := range []struct{ name, lostReply string }{
+		{"already exited", ""},
+		{"signal reply lost", "signal"},
+		{"wait timed out", "wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exited, signals := mockOpenCodePipes(t, tc.lostReply)
+			exited.Store(tc.lostReply == "")
+			m := &openCodeTasks{ptyRoot: filepath.Join(os.Getenv("XDG_STATE_HOME"), "opencode", "pty")}
+			task := BackgroundTask{ID: "sh_mock", ToolID: "mock-tool", ShellStop: true}
+			m.current.replace([]BackgroundTask{task})
+			if m.stop(t.Context(), "wrong-session", task.ID, nil) {
+				t.Fatal("accepted a shell owned by a different session")
+			}
+			m.current.replace([]BackgroundTask{{ID: task.ID, ToolID: "wrong-tool", ShellStop: true}})
+			if m.stop(t.Context(), "acp-sess-101", task.ID, nil) {
+				t.Fatal("accepted a shell owned by a different tool call")
+			}
+			m.current.replace([]BackgroundTask{task})
+			if !m.stop(t.Context(), "acp-sess-101", task.ID, nil) {
+				t.Fatal("the daemon confirmed the owned shell exited")
+			}
+			if !m.stop(t.Context(), "acp-sess-101", task.ID, nil) {
+				t.Fatal("a repeated stop should succeed")
+			}
+			var wantSignals int32
+			if tc.lostReply != "" {
+				wantSignals = 1
+			}
+			if got := signals.Load(); got != wantSignals {
+				t.Fatalf("sent %d signals, want %d", got, wantSignals)
+			}
+		})
+	}
+}
+
+func mockOpenCodePipes(t *testing.T, lostReply string) (*atomic.Bool, *atomic.Int32) {
 	t.Helper()
+	var exited atomic.Bool
+	var signals atomic.Int32
 	root := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", root)
 	dir := filepath.Join(root, "opencode", "pty", "mock")
@@ -147,14 +195,30 @@ func mockOpenCodePipes(t *testing.T) {
 			var reply string
 			switch {
 			case r.Op == "list" && r.Mode == "pipe":
+				status := "running"
+				if exited.Load() {
+					status = "exited"
+				}
 				reply = `{"type":"processes","processes":[
 				{"id":1,"mode":"pipe","lifecycle":{"status":"running"},"pipe":{"metadata":{"id":"sh_mock","toolCall":{"sessionID":"other","callID":"mock-tool"}}}},
-				{"id":2,"mode":"pipe","lifecycle":{"status":"exited"},"pipe":{"metadata":{"id":"sh_mock","toolCall":{"sessionID":"acp-sess-101","callID":"mock-tool"}}}},
+					{"id":2,"mode":"pipe","lifecycle":{"status":"exited"},"pipe":{"metadata":{"id":"sh_mock","toolCall":{"sessionID":"acp-sess-101","callID":"mock-tool"}}}},
 				{"id":3,"mode":"pipe","lifecycle":{"status":"running"},"pipe":{"metadata":{"id":"sh_other","toolCall":{"sessionID":"acp-sess-101","callID":"mock-tool"}}}},
-				{"id":4,"mode":"pipe","lifecycle":{"status":"running"},"pipe":{"metadata":{"id":"sh_mock","toolCall":{"sessionID":"acp-sess-101","callID":"mock-tool"}}}}]}`
+					{"id":4,"mode":"pipe","lifecycle":{"status":"` + status + `"},"pipe":{"metadata":{"id":"sh_mock","toolCall":{"sessionID":"acp-sess-101","callID":"mock-tool"}}}}]}`
 			case r.Op == "signal" && r.ID == 4 && r.Signal == "SIGKILL":
+				signals.Add(1)
+				exited.Store(true)
+				if lostReply == "signal" {
+					conn.Close()
+					continue
+				}
 				reply = `{"type":"ok"}`
 			case r.Op == "wait" && r.ID == 4:
+				if lostReply == "wait" {
+					// The client closes the pipe when its deadline expires.
+					_, _ = conn.Read(make([]byte, 1))
+					conn.Close()
+					continue
+				}
 				reply = `{"type":"exited","signal":"SIGKILL"}`
 			default:
 				t.Errorf("unexpected pipe request: %+v", r)
@@ -164,6 +228,7 @@ func mockOpenCodePipes(t *testing.T) {
 			conn.Close()
 		}
 	}()
+	return &exited, &signals
 }
 
 func TestOpenCodeTimerWaitsForReplyAfterDelivery(t *testing.T) {

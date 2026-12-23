@@ -375,12 +375,7 @@ func (m *openCodeTasks) wait(ctx context.Context, req RunRequest, sid string, wo
 			}
 			return err
 		}
-		for i, task := range tasks {
-			if m.ptyRoot != "" && strings.HasPrefix(task.ID, "sh_") {
-				previous := m.current.lookup(task.ID)
-				tasks[i].ShellStop = previous.ShellStop || (previous.ID == "" && m.shellPipe(ctx, sid, task, false))
-			}
-		}
+		m.updateShellTasks(ctx, sid, tasks)
 		if m.current.replace(tasks) {
 			emit(Event{Kind: EventBackgroundTasks, Tasks: tasks})
 		}

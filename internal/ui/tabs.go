@@ -105,6 +105,7 @@ type ChatTab struct {
 	NewPrompt      string
 	blankModeSig   *ui.Signal[int]
 	tasksOpen      *ui.Signal[bool]
+	taskOutputOpen *ui.Signal[string]
 	slashSelSig    *ui.Signal[int]
 	slashDismissed bool
 	slashLastInput string

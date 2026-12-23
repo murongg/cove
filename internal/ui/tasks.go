@@ -15,47 +15,88 @@ func (a *App) renderAgentTasks(pal components.Palette, pane *ChatPane, tab *Chat
 	if tab.tasksOpen == nil {
 		tab.tasksOpen = ui.NewSignal(false)
 	}
+	if tab.taskOutputOpen == nil {
+		tab.taskOutputOpen = ui.NewSignal("")
+	}
 	open := tab.tasksOpen
+	outputOpen := tab.taskOutputOpen
 	components.GhostButton(pal, a.tf("chat.backgroundTasks", map[string]any{"count": len(t.tasks)}), icons.terminal, pal.TextSecondary, false).
 		Key(key).OnClick(func() { open.Set(!open.Peek()) })
 	ui.Show(open, func() {
 		ui.ScrollView().Key(key+"-list").Style(style.Width(style.Fill), style.MaxHeight(148)).Children(func() {
 			for _, task := range t.tasks {
+				rowKey := key + "-" + task.ID
 				label := strings.TrimSpace(task.Label)
-				if label == "" {
-					label = task.ID
+				if _, item := t.taskTool(task, ""); item != nil && strings.TrimSpace(item.Summary) != "" {
+					label = strings.TrimSpace(item.Summary)
 				}
-				ui.Column().Key(key+"-"+task.ID).Style(style.Width(style.Fill), style.Gap(4), style.Padding(4, 0)).Children(func() {
+				label, _, _ = strings.Cut(label, "\n")
+				if label == "" {
+					label = a.t("chat.backgroundTask")
+				}
+				output := ui.NewMemo(func() string {
+					a.trackChat(&t.outputRev)
+					return t.taskOutput(task)
+				})
+				ui.Column().Key(rowKey).Style(style.Width(style.Fill), style.Gap(4), style.Padding(4, 0)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(label).Style(style.FontSize(12), style.TextColor(pal.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(label).Key(rowKey+"-title").Style(style.Width(style.Fill), style.FontSize(12), style.TextColor(pal.Text), style.SingleLine(true))
+							ui.Text(a.taskStatus(task)).Key(rowKey+"-status").Style(style.Width(style.Fill), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+						})
+						ui.Show(func() bool { return task.Timer == "" && output.Get() != "" }, func() {
+							ui.Dynamic(func() {
+								button := a.t("chat.showTaskOutput")
+								if outputOpen.Get() == task.ID {
+									button = a.t("chat.hideTaskOutput")
+								}
+								components.GhostButton(pal, button, nil, pal.TextSecondary, false).Key(rowKey + "-output-toggle").
+									OnClick(func() {
+										if outputOpen.Peek() == task.ID {
+											outputOpen.Set("")
+										} else {
+											outputOpen.Set(task.ID)
+										}
+									})
+							})
+						})
 						button := a.t("chat.stopTask")
 						if task.Timer != "" {
 							button = a.t("goal.pause")
 						}
 						if !task.MonitorOnly && (t.Provider == ProviderOpenCode && task.CanStopOpenCode() || t.Provider != ProviderOpenCode && task.Timer == "") {
-							components.GhostButton(pal, button, nil, pal.Danger, false).Key(key + "-stop-" + task.ID).
+							components.GhostButton(pal, button, nil, pal.Danger, false).Key(rowKey + "-stop").
 								OnClick(func() { a.stopAgentTask(t, task.ID) })
 						}
 					})
-					if task.Timer != "" {
-						status := a.t("chat.taskScheduled")
-						switch task.Timer {
-						case "fired", "draining":
-							status = a.t("chat.taskFired")
-						case "cron", "every":
-							status = a.t("chat.taskRepeating")
-						case "event":
-							status = a.t("chat.taskEvent")
-						}
-						ui.Text(status).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
-					} else if task.ToolID != "" || t.Provider != ProviderOpenCode {
-						ui.Text(func() string { a.trackChat(&t.outputRev); return t.taskOutput(task) }).Selectable().
-							Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextSecondary))
-					}
+					ui.Show(func() bool { return task.Timer == "" && outputOpen.Get() == task.ID && output.Get() != "" }, func() {
+						components.Inset(pal).Key(rowKey + "-output").Style(style.Padding(8, 12)).Children(func() {
+							ui.Text(output).Selectable().Style(style.Width(style.Fill), style.Font(pal.EffectiveMonoFont()),
+								style.FontSize(11), style.LineHeight(1.45), style.TextColor(pal.TextSecondary))
+						})
+					})
 				})
 			}
 		})
 	})
+}
+
+func (a *App) taskStatus(task agent.BackgroundTask) string {
+	switch task.Timer {
+	case "fired", "draining":
+		return a.t("chat.taskFired")
+	case "cron", "every":
+		return a.t("chat.taskRepeating")
+	case "event":
+		return a.t("chat.taskEvent")
+	case "":
+		if task.ShellExited {
+			return a.t("chat.taskExited")
+		}
+		return a.t("status.running")
+	default:
+		return a.t("chat.taskScheduled")
+	}
 }
 
 func matchesTask(id string, task agent.BackgroundTask) bool {

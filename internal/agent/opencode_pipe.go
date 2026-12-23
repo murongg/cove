@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,16 +20,18 @@ type openCodePTY struct {
 }
 
 type openCodePipeResponse struct {
-	Type, Signal string
-	Processes    []struct {
-		ID        int64
-		Mode      string
-		Lifecycle struct{ Status string }
-		Pipe      struct {
-			Metadata struct {
-				ID       string
-				ToolCall struct{ SessionID, CallID string }
-			}
+	Type      string
+	Processes []openCodePipeProcess
+}
+
+type openCodePipeProcess struct {
+	ID        int64
+	Mode      string
+	Lifecycle struct{ Status string }
+	Pipe      struct {
+		Metadata struct {
+			ID       string
+			ToolCall struct{ SessionID, CallID string }
 		}
 	}
 }
@@ -63,18 +66,20 @@ func (d openCodePTY) request(ctx context.Context, request map[string]any) openCo
 	return result
 }
 
-// Revalidate ownership at click time. The daemon's opaque pipe ID is scoped
-// to this registration; never signal an OS PID from a tool result.
-func (m *openCodeTasks) shellPipe(ctx context.Context, sid string, task BackgroundTask, stop bool) bool {
+const openCodePipeTimeout = 2 * time.Second
+
+// The daemon's opaque pipe ID is scoped to this registration; never use an
+// OS PID from a tool result to identify or signal a command.
+func (m *openCodeTasks) shellPipe(ctx context.Context, sid string, task BackgroundTask) (openCodePTY, openCodePipeProcess) {
 	if sid == "" || m.ptyRoot == "" {
-		return false
+		return openCodePTY{}, openCodePipeProcess{}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
 	dirs, err := os.ReadDir(m.ptyRoot)
 	if err != nil {
-		return false
+		return openCodePTY{}, openCodePipeProcess{}
 	}
+	var exitedDaemon openCodePTY
+	var exited openCodePipeProcess
 	for _, dir := range dirs {
 		if !dir.IsDir() || ctx.Err() != nil {
 			continue
@@ -95,18 +100,64 @@ func (m *openCodeTasks) shellPipe(ctx context.Context, sid string, task Backgrou
 		}
 		for _, p := range list.Processes {
 			meta := p.Pipe.Metadata
-			if p.ID <= 0 || p.Mode != "pipe" || p.Lifecycle.Status != "running" || meta.ID != task.ID || meta.ToolCall.SessionID != sid || (task.ToolID != "" && meta.ToolCall.CallID != task.ToolID) {
+			if p.ID <= 0 || p.Mode != "pipe" || meta.ID != task.ID || meta.ToolCall.SessionID != sid || (task.ToolID != "" && meta.ToolCall.CallID != task.ToolID) {
 				continue
 			}
-			if !stop {
-				return true
+			switch p.Lifecycle.Status {
+			case "running":
+				return d, p
+			case "exited":
+				exitedDaemon, exited = d, p
 			}
-			if d.request(ctx, map[string]any{"op": "signal", "id": p.ID, "signal": "SIGKILL"}).Type != "ok" {
-				return false
-			}
-			exit := d.request(ctx, map[string]any{"op": "wait", "id": p.ID})
-			return exit.Type == "exited" && exit.Signal == "SIGKILL"
 		}
 	}
-	return false
+	return exitedDaemon, exited
+}
+
+func (m *openCodeTasks) stopShell(ctx context.Context, sid string, task BackgroundTask) bool {
+	attempt, cancel := context.WithTimeout(ctx, openCodePipeTimeout)
+	defer cancel()
+	d, p := m.shellPipe(attempt, sid, task)
+	switch p.Lifecycle.Status {
+	case "exited":
+		return true
+	case "running":
+		if d.request(attempt, map[string]any{"op": "signal", "id": p.ID, "signal": "SIGKILL"}).Type == "ok" &&
+			d.request(attempt, map[string]any{"op": "wait", "id": p.ID}).Type == "exited" {
+			return true
+		}
+	default:
+		return false
+	}
+
+	// A lost response can follow a successful signal. Recheck ownership and
+	// exit state with a fresh deadline before reporting a failure.
+	check, cancelCheck := context.WithTimeout(ctx, openCodePipeTimeout)
+	defer cancelCheck()
+	_, p = m.shellPipe(check, sid, task)
+	return p.Lifecycle.Status == "exited"
+}
+
+// A pipe exit disables the stop action. The monitor keeps the task until
+// OpenCode handles the completion notification and reaches idle.
+func (m *openCodeTasks) updateShellTasks(ctx context.Context, sid string, tasks []BackgroundTask) {
+	if m.ptyRoot == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, openCodePipeTimeout)
+	defer cancel()
+	for i, task := range tasks {
+		if !strings.HasPrefix(task.ID, "sh_") {
+			continue
+		}
+		previous := m.current.lookup(task.ID)
+		tasks[i].ShellStop, tasks[i].ShellExited = previous.ShellStop, previous.ShellExited
+		if previous.ShellExited {
+			continue
+		}
+		_, p := m.shellPipe(ctx, sid, task)
+		if p.ID > 0 {
+			tasks[i].ShellStop, tasks[i].ShellExited = true, p.Lifecycle.Status == "exited"
+		}
+	}
 }

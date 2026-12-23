@@ -18,6 +18,7 @@ type BackgroundTask struct {
 	Trigger     string `json:"trigger,omitempty"`
 	Run         int64  `json:"run,omitempty"`
 	ShellStop   bool   `json:"shell_stop,omitempty"`
+	ShellExited bool   `json:"shell_exited,omitempty"`
 	MonitorOnly bool   `json:"monitor_only,omitempty"`
 }
 

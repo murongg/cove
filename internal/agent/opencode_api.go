@@ -48,16 +48,19 @@ func openCodeTaskAPI(req RunRequest, bin string) func(context.Context, string, s
 
 func (m *openCodeTasks) stop(ctx context.Context, sid, id string, closeChild func(string) bool) bool {
 	target := m.current.lookup(id)
-	if !target.CanStopOpenCode() || id == sid || strings.ContainsAny(id, "./\\?#%") {
+	if id == sid || strings.ContainsAny(id, "./\\?#%") {
+		return false
+	}
+	if strings.HasPrefix(id, "sh_") && target.ShellStop {
+		return m.stopShell(ctx, sid, target)
+	}
+	if !target.CanStopOpenCode() {
 		return false
 	}
 	if target.Timer != "" {
 		var result struct{ Data openCodeSchedule }
 		err := m.api(ctx, "post", "/api/experimental/automation/"+url.PathEscape(id)+"/pause", &result)
 		return err == nil && result.Data.ID == id && result.Data.SessionID == sid && result.Data.Status == "paused"
-	}
-	if target.ShellStop {
-		return m.shellPipe(ctx, sid, target, true)
 	}
 	return m.ownsChild(ctx, sid, id) && closeChild(id)
 }
@@ -70,7 +73,7 @@ func (t BackgroundTask) CanStopOpenCode() bool {
 	if t.Timer != "" {
 		return t.Timer != "draining" && (t.Timer != "fired" || t.recurring())
 	}
-	return strings.HasPrefix(t.ID, "ses_") || (strings.HasPrefix(t.ID, "sh_") && t.ShellStop)
+	return strings.HasPrefix(t.ID, "ses_") || (strings.HasPrefix(t.ID, "sh_") && t.ShellStop && !t.ShellExited)
 }
 
 func (m *openCodeTasks) ownsChild(ctx context.Context, sid, id string) bool {

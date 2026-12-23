@@ -160,6 +160,7 @@ func TestLiveClaudeSchedules(t *testing.T) {
 
 func TestAgentTaskPanel(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
 	th := a.activeThread()
 	th.IsDemo, th.Provider, th.Status = false, ProviderCodex, StatusRunning
 	m := &Message{ID: "mock-turn", ThinkingLive: true}
@@ -167,7 +168,7 @@ func TestAgentTaskPanel(t *testing.T) {
 	stopped := make(chan string, 1)
 	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithTaskStop(func(id string) bool { stopped <- id; return true })
 	for _, e := range []agent.Event{
-		{Kind: agent.EventToolStart, ToolKind: "command", ToolID: "mock-item", ToolTarget: "mock-server", ToolCommand: "mock-server"},
+		{Kind: agent.EventToolStart, ToolKind: "command", ToolID: "mock-item", ToolTarget: "mock-server", ToolCommand: "mock-server", ToolSummary: "Start preview server"},
 		{Kind: agent.EventToolUpdate, ToolID: "mock-item", ToolDetail: "mock log"},
 		{Kind: agent.EventText, Text: "The mock preview is running. You can inspect its output or stop it from the task list."},
 		{Kind: agent.EventTurnCompleted},
@@ -181,11 +182,36 @@ func TestAgentTaskPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Advance(time.Second)
+	if tester.HasText("mock log") || !tester.HasExactText("Running") {
+		t.Fatal("task summary should show the status with output collapsed")
+	}
+	if !tester.HasExactText("Start preview server") {
+		t.Fatal("task summary should use the tool description when available")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "tasks-light.png"), tester.Image())
+	}
+	if err := tester.Click("Show output"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	if !tester.HasText("mock log") {
 		t.Fatal("task output missing")
 	}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventToolUpdate, ToolID: "mock-item", ToolDetail: "mock updated log"}, nil, false)
+	tester.Frame()
+	if !tester.HasText("mock updated log") {
+		t.Fatal("expanded task output did not update")
+	}
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
-		savePNG(t, filepath.Join(dir, "tasks.png"), tester.Image())
+		savePNG(t, filepath.Join(dir, "tasks-light-output.png"), tester.Image())
+	}
+	if err := tester.Click("Hide output"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("mock updated log") {
+		t.Fatal("task output remained visible after collapsing")
 	}
 	if err := tester.Click("Stop task"); err != nil {
 		t.Fatal(err)
@@ -202,6 +228,43 @@ func TestAgentTaskPanel(t *testing.T) {
 	m.finishOutput()
 	if item := m.Tools.Items[0]; item.Running || item.Meta == "stopped" {
 		t.Fatalf("task disappearance alone should not imply interruption: %+v", item)
+	}
+}
+
+func TestOpenCodeExitedShellPanel(t *testing.T) {
+	a, tester := newHeadlessApp(true, "zh-Hans")
+	defer a.Close()
+	tester.Resize(880, 580)
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.Status = false, ProviderOpenCode, StatusRunning
+	m := &Message{ID: "mock-turn", Text: "预览已启动。"}
+	th.Messages, th.runningMessage = []*Message{m}, m
+	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+	task := agent.BackgroundTask{ID: "sh_mock", ToolID: "mock-tool", Label: "mock-serve --host example.test --port 12345", ShellStop: true}
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventToolStart, ToolKind: "command", ToolID: task.ToolID, ToolSummary: "启动预览服务"}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventToolUpdate, ToolID: task.ToolID, ToolDetail: "mock shell output"}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+	a.Sync()
+	tester.Frame()
+	if err := tester.Click("后台任务 · 1"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasExactText("启动预览服务") || !tester.HasExactText("停止任务") || tester.HasText("mock shell output") {
+		t.Fatal("running shell should have a compact summary and stop control")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "tasks-dark.png"), tester.Image())
+	}
+	task.ShellExited = true
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{task}}, nil, false)
+	tester.Frame()
+	if tester.HasExactText("停止任务") || !tester.HasExactText("已退出 · 等待结果") || !th.monitoringTasks() {
+		t.Fatal("exited shell should hide the stop action and keep waiting for the result")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "tasks-dark-exited.png"), tester.Image())
 	}
 }
 
