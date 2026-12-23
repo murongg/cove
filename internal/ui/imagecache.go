@@ -22,6 +22,7 @@ const (
 
 type imageResult struct {
 	src       ui.ImageSource
+	download  []byte  // Original HTTP response for copying without a second request.
 	w, h      float32 // original dimensions, including JPEG orientation
 	hasAlpha  bool    // true when decoded image contains non-opaque pixels (or vector SVG)
 	err       error
@@ -122,6 +123,8 @@ func (c *imageCache) trim() {
 		if bitmap, ok := oldest.src.(*ui.Bitmap); ok && !overCount {
 			oldest.evicted = weak.Make(bitmap)
 			oldest.src = nil
+			oldest.cost -= int64(len(oldest.download))
+			oldest.download = nil
 		} else {
 			delete(c.entries, key)
 		}
@@ -336,7 +339,15 @@ func (a *App) loadImage(target string, cache *imageCache, remote, inSidebar bool
 		if err != nil {
 			return imageResult{err: err}
 		}
-		return decodeImage(data, maxSide)
+		result := decodeImage(data, maxSide)
+		scheme, _, _ := strings.Cut(target, ":")
+		if _, ok := result.src.(*ui.Bitmap); ok && !strings.EqualFold(scheme, "data") {
+			result.download = data
+			if maxSide > 0 {
+				result.cost += int64(len(data))
+			}
+		}
+		return result
 	}
 	apply := func(result imageResult) {
 		a.applyCachedImageResult(target, key, cache, entry, remote, result, a.Win != nil)

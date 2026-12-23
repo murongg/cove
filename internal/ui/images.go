@@ -1,8 +1,11 @@
 package coveui
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
@@ -21,7 +24,9 @@ import (
 	"cove/internal/components"
 	"cove/internal/process"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -1005,6 +1010,77 @@ func (a *App) renderMarkdownImageBlock(d *parser.Document, i int) bool {
 	return true
 }
 
+func (a *App) imageClipboardPNG(target string, src ui.ImageSource, data []byte) ([]byte, error) {
+	var img image.Image
+	if svg, ok := src.(*ui.SVG); ok {
+		// Vector dimensions are untrusted and can exceed available memory.
+		w, h := svg.Size()
+		w, h = fitImageSize(w, h, 4096, 4096)
+		img = svg.Image(max(1, int(w)), max(1, int(h)), nil)
+	} else {
+		var err error
+		if data == nil {
+			if isRemoteOrDataImageURL(target) {
+				data, err = a.readRemoteImage(target)
+			} else if _, _, err = statLocalImageFile(target); err == nil {
+				data, err = os.ReadFile(target)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return data, nil
+		}
+		img, _, err = image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+	}
+	var buf bytes.Buffer
+	err := png.Encode(&buf, img)
+	return buf.Bytes(), err
+}
+
+func (a *App) copyImage(target string, entry *cachedImage) {
+	src, data := entry.src, entry.download
+	finish := func(err error) {
+		if err != nil {
+			a.toast(a.t("chat.copyImageFailed"))
+			return
+		}
+		a.toast(a.t("common.copied"))
+	}
+	if win := a.Win; win != nil {
+		go func() {
+			b, err := a.imageClipboardPNG(target, src, data)
+			if err == nil {
+				err = mygo.Clipboard.WriteImage(b)
+			}
+			win.Update(func() { finish(err) })
+		}()
+		return
+	}
+	// Headless views have their own clipboard and no native app.
+	b, err := a.imageClipboardPNG(target, src, data)
+	if err == nil {
+		a.uiCtx.Clipboard().SetData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, b))))
+	}
+	finish(err)
+}
+
+func (a *App) imageCopyButton(pal components.Palette, target string, entry *cachedImage) ui.Element {
+	label := a.t("chat.copyImage")
+	return components.IconButton(pal, label, icons.copyIcon, false).Key("copy-image").Tooltip(label).
+		Style(style.Width(24), style.Height(24), style.FontSize(13)).OnClick(func() { a.copyImage(target, entry) })
+}
+
+func (a *App) inlineImageCopy(pal components.Palette, target string, entry *cachedImage) {
+	a.imageCopyButton(pal, target, entry).Style(
+		style.Position(style.Absolute), style.Top(4), style.Right(4), style.Background(pal.Surface),
+		style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Focused(style.Opacity(1)))
+}
+
 func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPane, thread *Thread, phBg, phFg style.Color, items []markdownImageItem) {
 	row := ui.Row().Key(rowKey).Style(style.Wrap(true), style.Gap(6.5), style.AlignSelf(style.Stretch))
 	row.Children(func() {
@@ -1023,12 +1099,12 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				}
 
 				var (
+					entry      *cachedImage
 					src        ui.ImageSource
 					natW, natH float32
 					hasAlpha   bool
 				)
 				if !item.pending {
-					var entry *cachedImage
 					if localPath != "" {
 						entry = a.loadCachedImage(localPath)
 					} else if cleanedDest != "" {
@@ -1088,7 +1164,7 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 				if clickable {
 					imgAttrs = append(imgAttrs, style.Cursor(style.CursorPointer))
 				}
-				frame := ui.Box().Key(fmt.Sprintf("%s-frame-%d", itemKeyPrefix, k)).Style(frameAttrs...)
+				frame := ui.Box().Key(fmt.Sprintf("%s-frame-%d", itemKeyPrefix, k)).Group().Style(frameAttrs...)
 				if hasAlpha {
 					// Paint the checkerboard on the frame before its child image so
 					// white glyphs on light theme and dark glyphs on dark theme stay legible.
@@ -1119,6 +1195,7 @@ func (a *App) renderMarkdownImageRow(rowKey, itemKeyPrefix string, pane *ChatPan
 							a.markOverlays()
 						})
 					}
+					a.inlineImageCopy(pal, lightboxTarget, entry)
 				})
 			}
 		})
@@ -1165,7 +1242,7 @@ func (a *App) renderToolImages(pal components.Palette, paths []string) {
 			continue
 		}
 		w, h = fitImageSize(w, h, 200, 140)
-		btn := ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Label(label).
+		btn := ui.ButtonBase().Key(fmt.Sprintf("tool-image-%d", index)).Group().Label(label).
 			Style(style.AlignSelf(style.Start), style.Cursor(style.CursorPointer), style.Radius(6), style.BorderWidth(1), style.BorderColor(pal.BorderSubtle), style.Overflow(style.Clip)).
 			OnClick(func() { a.openImageLightboxWithList(paths, path); a.markOverlays() })
 		if hasAlpha {
@@ -1175,6 +1252,7 @@ func (a *App) renderToolImages(pal components.Palette, paths []string) {
 		}
 		btn.Children(func() {
 			ui.Image(func() ui.ImageSource { return src }).Style(style.Width(w), style.Height(h), style.MaxWidth(style.Percent(100)))
+			a.inlineImageCopy(pal, path, entry)
 		})
 	}
 }
@@ -1254,6 +1332,9 @@ func (a *App) renderMessageImageGalleryPaths(pal components.Palette, t *Thread, 
 							})
 						})
 
+						if src != nil {
+							a.imageCopyButton(pal, imgPath, entry)
+						}
 						extBtn := ui.ButtonBase().Key(fmt.Sprintf("msg-img-ext-%s-%d", m.ID, idx)).
 							Label("Open "+baseName).
 							Style(
@@ -1534,6 +1615,10 @@ func (a *App) setLightboxZoom(next float32) {
 
 func (a *App) renderImageLightbox(pal components.Palette) {
 	ui.DialogBase(a.sig.lightboxOpen, func(backdrop, panel ui.Element) {
+		dismiss := func() {
+			a.closeImageLightbox()
+			a.markOverlays()
+		}
 		var curFitScale float32 = 1
 		var hasImage bool
 		effectiveZoom := func() float32 {
@@ -1548,7 +1633,9 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 			}
 			a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), +1))
 		}
-		backdrop.
+		// Scroll and pinch handlers make the backdrop a hit target, bypassing
+		// DialogBase's automatic outside-press dismissal.
+		backdrop.OnClick(dismiss).
 			// Register Lightbox keyboard controls as OverlayShortcuts on the modal
 			// backdrop so DialogBase's modal focus trap delivers arrow and zoom keys.
 			OverlayShortcut(0, ui.KeyLeft, func() {
@@ -1669,8 +1756,8 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				hasImage = src != nil
 
 				ui.Column().Key("img-lightbox-card").Children(func() {
-					// Header toolbar: filename + dimensions + Prev/Next + Zoom + Reveal / Open / Close.
-					ui.Row().Key("img-lightbox-head").Style(
+					// Absorb clicks between toolbar buttons before they reach the backdrop.
+					ui.Row().Key("img-lightbox-head").OnClick(func() {}).Style(
 						style.Width(style.Fill),
 						style.Padding(10, 14),
 						style.Gap(10),
@@ -1838,6 +1925,9 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 								})
 							}
 
+							if src != nil {
+								a.imageCopyButton(pal, imgTarget, entry)
+							}
 							closeBtn := ui.ButtonBase().Key("img-lightbox-close").Label(a.t("menu.close")).Style(
 								style.Width(26),
 								style.Height(26),
@@ -1847,18 +1937,14 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 								style.Cursor(style.CursorPointer),
 								style.Hover(style.Background(pal.SurfaceHover)),
 								components.HoverTransition,
-							).OnClick(func() {
-								a.closeImageLightbox()
-								a.markOverlays()
-							})
+							).OnClick(dismiss)
 							closeBtn.Children(func() {
 								ui.Icon(icons.closeX).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 							})
 						})
 					})
 
-					// Image viewport: click image to toggle Fit vs 100% (or 200%), with
-					// 2D scrolling when zoomed larger than the available viewport.
+					// Keep dismissal inside the viewport so toolbar controls stay independent.
 					if src != nil {
 						imgSrc := src
 						// Subscribe only the image viewport to lightboxZoom so
@@ -1891,7 +1977,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
 										Label(baseName).
 										Style(style.Width(dispW), style.Height(dispH), style.Cursor(style.CursorPointer)).
-										OnClick(toggleZoom)
+										OnClick(dismiss)
 								})
 							}
 							if dispW > maxW+1 || dispH > maxH+1 {
@@ -1901,14 +1987,14 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									style.Height(maxH),
 									style.Background(pal.SurfaceMuted),
 									style.Padding(14),
-								).Children(renderImg)
+								).OnClick(dismiss).Children(renderImg)
 							} else {
 								ui.Box().Key("img-lightbox-body").Style(
 									style.Padding(14),
 									style.Background(pal.SurfaceMuted),
 									style.Align(style.Center),
 									style.Justify(style.Center),
-								).Children(renderImg)
+								).OnClick(dismiss).Children(renderImg)
 							}
 						})
 					} else {

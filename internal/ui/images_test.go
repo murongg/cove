@@ -7,6 +7,8 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"cove/internal/bots"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -178,6 +181,17 @@ func TestChatRendersLinkedImagePreviewAndLightbox(t *testing.T) {
 	tester.Frame()
 	if _, ok := tester.Find("portrait_demo.jpg"); !ok {
 		t.Fatalf("expected linked image preview caption portrait_demo.jpg to render")
+	}
+	if err := tester.Click("复制图片"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := tester.ClipboardData().Read(transfer.PNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width != 300 || cfg.Height != 400 || app.LightboxImagePath != "" {
+		t.Fatalf("gallery copy: %+v, %v, preview %q", cfg, err, app.LightboxImagePath)
 	}
 
 	// Clicking the image preview opens the in-app Lightbox.
@@ -546,6 +560,105 @@ func TestLinkedGalleryImageReloadsWhenOverwrittenOnDisk(t *testing.T) {
 	px2 := sampleCenterRGBA(tester.Image(), el2)
 	if px2.B < 180 || px2.R > 80 {
 		t.Fatalf("expected overwritten gallery image to be blue, got %+v", px2)
+	}
+}
+
+func TestReplyParagraphCopy(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.activeThread().Messages = []*Message{{ID: "reply", Text: "First paragraph.\n\nSecond **paragraph** with `code`."}}
+	app.Sync()
+	tester.Frame()
+	if err := tester.Hover("Second paragraph with code."); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Hover("Copy paragraph"); err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "paragraph.png"), tester.Image())
+	}
+	if err := tester.Click("Copy paragraph"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tester.Clipboard(); got != "Second paragraph with code." {
+		t.Fatalf("copied %q", got)
+	}
+	if err := tester.Hover("First paragraph."); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy paragraph"); err != nil || tester.Clipboard() != "First paragraph." {
+		t.Fatalf("first paragraph: %q, %v", tester.Clipboard(), err)
+	}
+	tester.MoveTo(ui.Point{X: 10, Y: 150})
+	if _, ok := tester.Find("Copy paragraph"); ok {
+		t.Fatal("copy button stayed visible after leaving the reply")
+	}
+}
+
+func TestCopyRemoteImageUsesDisplayedResponse(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	data := writeSyntheticPNGBytes(t, 120, 60)
+	requests := 0
+	app.remoteImageClient = &http.Client{Transport: stubRoundTripper(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	app.activeThread().Messages = []*Message{{ID: "reply", Text: "![Sample](https://example.test/sample.png)"}}
+	app.Sync()
+	tester.Frame()
+	if err := tester.Hover("Sample"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy image"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tester.ClipboardData().Read(transfer.PNG)
+	if err != nil || !bytes.Equal(got, data) || requests != 1 {
+		t.Fatalf("copied %d bytes after %d requests: %v", len(got), requests, err)
+	}
+}
+
+func TestInlineImageCopyAndDismiss(t *testing.T) {
+	data := writeSyntheticPNGBytes(t, 1400, 240)
+	uri := "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+	app, tester := newHeadlessApp(true, "en")
+	app.activeThread().Messages = []*Message{{ID: "reply", Text: "![Sample](" + uri + ")"}}
+	app.Sync()
+	tester.Frame()
+	copyImage := func() {
+		t.Helper()
+		tester.SetClipboard("before")
+		if err := tester.Click("Copy image"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := tester.ClipboardData().Read(transfer.PNG)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("want original PNG, got %d bytes: %v", len(got), err)
+		}
+	}
+	if err := tester.Hover("Sample"); err != nil {
+		t.Fatal(err)
+	}
+	copyImage()
+	if app.LightboxImagePath != "" {
+		t.Fatal("inline copy opened preview")
+	}
+	for _, backdrop := range []bool{false, true} {
+		if err := tester.Click("Sample"); err != nil {
+			t.Fatal(err)
+		}
+		copyImage()
+		if app.LightboxImagePath != uri {
+			t.Fatal("toolbar copy closed preview")
+		}
+		if backdrop {
+			tester.ClickAt(ui.Point{X: 10, Y: 150})
+		} else {
+			tester.ClickAt(app.currentWinBounds().Center())
+		}
+		if app.LightboxImagePath != "" {
+			t.Fatalf("preview stayed open (backdrop=%v)", backdrop)
+		}
 	}
 }
 

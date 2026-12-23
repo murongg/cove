@@ -986,8 +986,34 @@ func cloneMarkdownOptions(base *markdown.Options) *markdown.Options {
 	}
 }
 
-func (a *App) assistantLinkOptions(pane *ChatPane, tab *ChatTab, th *Thread) *markdown.Options {
+func (a *App) assistantLinkOptions(pane *ChatPane, tab *ChatTab, th *Thread, pointerY *ui.Signal[float32]) *markdown.Options {
 	opts := a.markdownLinkOptions(&a.MarkdownOpts, pane, th)
+	block := opts.Block
+	opts.Block = func(d *parser.Document, i int) bool {
+		if block != nil && block(d, i) {
+			return true
+		}
+		if b := d.Block(i); b.Kind == parser.Paragraph && b.Parent == 0 {
+			// Add only a gutter action; leave text, links and selection to Markdown.
+			gutter := ui.Box().Key(fmt.Sprintf("paragraph-copy-%d", i)).Style(
+				style.Position(style.Absolute), style.Right(-22), style.Top(0), style.Bottom(0), style.Width(22), style.Justify(style.End))
+			gutter.Children(func() {
+				ui.Show(func() bool {
+					y, r := pointerY.Get(), gutter.Bounds()
+					return y >= 0 && y >= r.Y && y < r.Y+r.H
+				}, func() {
+					label := a.t("chat.copyParagraph")
+					components.IconButton(components.AdaptivePalette(), label, icons.copyIcon, false).
+						Style(style.Width(22), style.Height(22), style.FontSize(12)).Tooltip(label).
+						OnClick(func() {
+							a.writeClipboardText(parser.PlainText(d.Inlines(i)))
+							a.toast(a.t("common.copied"))
+						})
+				})
+			})
+		}
+		return false
+	}
 	open := opts.OnLink
 	opts.OnLink = func(dest string) {
 		encoded, ok := strings.CutPrefix(dest, followupPrefix)

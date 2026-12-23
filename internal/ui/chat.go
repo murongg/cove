@@ -2110,6 +2110,15 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 	}
 
 	msgCol := ui.Column().Key(m.ID).Group().Style(style.Width(style.Fill), style.Gap(10))
+	pointerY := ui.NewSignal(float32(-1))
+	msgCol.OnPointerMove(func(x, y float32) {
+		_, wy := msgCol.LocalToWindow(x, y)
+		pointerY.Set(wy)
+	}).OnHover(func(in bool) {
+		if !in {
+			pointerY.Set(-1)
+		}
+	})
 	msgCol.Children(func() {
 		// Capture the jump before the question card mounts and consumes it.
 		jumping := tab.jumpQuestion != nil && slices.Contains(m.questionCards(), tab.jumpQuestion)
@@ -2182,7 +2191,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			ui.Dynamic(func() {
 				if text := preceding.Get(); text != "" {
 					defer a.bindRenderThread(t)()
-					bindQuote(markdown.View(formatAssistantMarkdown(text, t.WorktreePath, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
+					bindQuote(markdown.View(formatAssistantMarkdown(text, t.WorktreePath, false), a.assistantLinkOptions(pane, tab, t, pointerY)).Style(style.FontWeight(components.WeightRegular)))
 				}
 			})
 			if g.Peek().card != nil {
@@ -2230,7 +2239,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 			}
 			return m.withoutQuestionEcho(text, len(m.Text))
 		})
-		opts := a.assistantLinkOptions(pane, tab, t)
+		opts := a.assistantLinkOptions(pane, tab, t, pointerY)
 		if jumping {
 			// Replaying existing prose would keep the list following the end
 			// and push the notification's question out of view.
@@ -2269,7 +2278,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				if t != nil {
 					wt = t.WorktreePath
 				}
-				bindQuote(markdown.View(formatAssistantMarkdown(afterText, wt, false), a.assistantLinkOptions(pane, tab, t)).Style(style.FontWeight(components.WeightRegular)))
+				bindQuote(markdown.View(formatAssistantMarkdown(afterText, wt, false), a.assistantLinkOptions(pane, tab, t, pointerY)).Style(style.FontWeight(components.WeightRegular)))
 			}
 			linkedText := ui.NewMemo(func() string {
 				_ = textSig.Get()
