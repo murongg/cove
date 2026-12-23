@@ -481,7 +481,6 @@ func (r *approvalTestRunner) Start(ctx context.Context, req agent.RunRequest, on
 		})
 		select {
 		case res := <-resolved:
-			// EventDone persists the reply before the test can remove the bot's temporary directory.
 			onEvent(agent.Event{Kind: agent.EventText, Text: "Approved and finished."})
 			onEvent(agent.Event{Kind: agent.EventDone})
 			r.externalDecision <- res.dec
@@ -574,6 +573,16 @@ func TestRemoteBotsApprovalsInAskMode(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for external approval resolution")
+	}
+	// The host syncs sidecars after EventDone. Let it finish before TempDir cleanup.
+	changes, unsubscribe := srv.bots.subscribe()
+	defer unsubscribe()
+	for srv.bots.isRunActive("chat:" + b.ID + ":" + b.Chats[0].ID) {
+		select {
+		case <-changes:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the approved bot turn to finish")
+		}
 	}
 }
 
