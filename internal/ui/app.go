@@ -258,6 +258,7 @@ type App struct {
 	tailscaleDetect       func(port string) remote.TailscaleStatus
 	AgentUpdates          map[Provider]*AgentUpdateEntry
 	AgentLogModalProvider Provider
+	agentPackageSlots     sync.Map // agent.InstallMethod -> chan struct{}
 	agentUpdateChecked    bool
 	cliStatusRev          uint64
 	installPreviewCache   agentInstallPreviewCache

@@ -950,10 +950,8 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 	if err != nil {
 		return err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
+	// Download headings and progress frames can be written to different streams.
+	cmd.Stderr = cmd.Stdout
 
 	if err := cmd.Start(); err != nil {
 		return err
@@ -996,43 +994,20 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 	stopWatch := context.AfterFunc(ctx, killAll)
 	defer stopWatch()
 
-	var (
-		wg          sync.WaitGroup
-		logMu       sync.Mutex
-		tailLines   []string
-		emitCleaned = func(raw string) {
-			// Handle \r progress rewrites by keeping the final non-empty segment.
-			if idx := strings.LastIndexByte(raw, '\r'); idx >= 0 {
-				raw = raw[idx+1:]
-			}
-			line := strings.TrimSpace(stripANSI(raw))
-			if line == "" {
-				return
-			}
-			logMu.Lock()
-			if len(tailLines) >= 20 {
-				tailLines = append(tailLines[1:], line)
-			} else {
-				tailLines = append(tailLines, line)
-			}
-			logMu.Unlock()
-			if onLog != nil {
-				onLog(line)
-			}
+	var tailLines []string
+	scanLines(updateOutput{stdout}, func(raw string) {
+		line := strings.TrimSpace(stripANSI(raw))
+		if line == "" {
+			return
 		}
-	)
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		scanLines(stdout, emitCleaned, func(error) {})
-	}()
-	go func() {
-		defer wg.Done()
-		scanLines(stderr, emitCleaned, func(error) {})
-	}()
-
-	wg.Wait()
+		if len(tailLines) >= 20 {
+			tailLines = tailLines[1:]
+		}
+		tailLines = append(tailLines, line)
+		if onLog != nil {
+			onLog(line)
+		}
+	}, func(error) {})
 	close(pipesDone)
 	killMu.Lock()
 	reaping = true
@@ -1042,13 +1017,24 @@ func (u *CLIUpdater) RunUpdate(ctx context.Context, plan UpdatePlan, onLog func(
 		return ctx.Err()
 	}
 	if waitErr != nil {
-		logMu.Lock()
 		summary := summarizeStderr(tailLines)
-		logMu.Unlock()
 		if summary != "" {
 			return fmt.Errorf("%s (%w)", summary, waitErr)
 		}
 		return waitErr
 	}
 	return nil
+}
+
+type updateOutput struct{ io.Reader }
+
+func (r updateOutput) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	// Split carriage-return progress frames before the line reader waits for a newline.
+	for i, c := range p[:n] {
+		if c == '\r' {
+			p[i] = '\n'
+		}
+	}
+	return n, err
 }

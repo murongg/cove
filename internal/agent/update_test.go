@@ -303,7 +303,7 @@ func TestCLIUpdaterCheckProviderAndRunUpdate(t *testing.T) {
 		"fi\n" +
 		"if [ \"$1\" = \"update\" ]; then\n" +
 		"  echo \"Downloading Claude Code 2.1.90...\"\n" +
-		"  echo \"Installing update...\" >&2\n" +
+		"  printf '\\r##### 42.0%%\\r########## 100.0%%\\nInstalling update...\\n' >&2\n" +
 		"  printf '2.1.90 (Claude Code)\\n' > " + versionFile + "\n" +
 		"  echo \"Updated successfully.\"\n" +
 		"  exit 0\n" +
@@ -347,7 +347,7 @@ func TestCLIUpdaterCheckProviderAndRunUpdate(t *testing.T) {
 		t.Fatalf("RunUpdate failed: %v", err)
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "Downloading Claude Code 2.1.90") || !strings.Contains(joined, "Updated successfully.") {
+	if !strings.Contains(joined, "Downloading Claude Code 2.1.90") || !strings.Contains(joined, "##### 42.0%\n########## 100.0%") || !strings.Contains(joined, "Updated successfully.") {
 		t.Fatalf("expected streamed stdout/stderr logs, got: %q", joined)
 	}
 

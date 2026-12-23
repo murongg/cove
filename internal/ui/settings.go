@@ -1421,8 +1421,21 @@ func (a *App) renderAgentInlineVersionMeta(pal components.Palette, entry *AgentU
 		}
 
 	case AgentUpdateUpdating:
-		ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextSecondary))
-		ui.Text(a.t("settings.agents.updating")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+		label := entry.progress.label
+		if label == "" {
+			label = "settings.agents.updating"
+		}
+		pct := entry.progress.percent
+		if !entry.progress.hasPercent && label != "settings.agents.updateQueued" {
+			ui.Spinner().Style(s.FontSize(10), s.TextColor(pal.TextSecondary))
+		}
+		ui.Text(a.t(label)).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+		if entry.progress.hasPercent {
+			ui.Box().Style(s.Width(48), s.Height(4), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted), s.Overflow(s.Clip), s.NoShrink(true)).Children(func() {
+				ui.Box().Style(s.Width(s.Percent(float32(pct))), s.Height(s.Fill), s.Background(pal.PrimaryBg))
+			})
+			ui.Textf("%d%%", pct).Style(s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.NoShrink(true))
+		}
 
 	case AgentUpdateUpdated:
 		ui.Icon(icons.check).Style(s.FontSize(11), s.TextColor(pal.Success))

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +45,44 @@ type AgentUpdateEntry struct {
 	Logs           []string
 	IsInstall      bool
 	ErrorMsg       string
+	progress       agentUpdateProgress
 	cancel         context.CancelFunc
+}
+
+type agentUpdateProgress struct {
+	label      string
+	percent    int
+	hasPercent bool
+}
+
+var curlProgress = regexp.MustCompile(`^#*\s*(\d{1,3}(?:\.\d+)?)%$`)
+
+// shortcut: recognize installer output that Cove can identify, use structured stages when installers expose them.
+func (p *agentUpdateProgress) observe(line string) {
+	if p.label == "settings.agents.installing" {
+		return
+	}
+	switch {
+	case strings.HasPrefix(line, "==> Fetching downloads for:"),
+		strings.HasPrefix(line, "==> Downloading "),
+		strings.HasPrefix(line, "[2/4] Fetching packages"):
+		*p = agentUpdateProgress{label: "settings.agents.updateDownloading"}
+	case strings.HasPrefix(line, "==> Installing "),
+		strings.HasPrefix(line, "==> Pouring "),
+		strings.HasPrefix(line, "[3/4] Linking dependencies"),
+		strings.HasPrefix(line, "[4/4] Building fresh packages"):
+		*p = agentUpdateProgress{label: "settings.agents.installing"}
+	default:
+		if p.label == "settings.agents.updateDownloading" {
+			if match := curlProgress.FindStringSubmatch(line); match != nil {
+				percent, err := strconv.ParseFloat(match[1], 64)
+				if err == nil && percent <= 100 {
+					p.percent = int(percent)
+					p.hasPercent = true
+				}
+			}
+		}
+	}
 }
 
 const maxAgentUpdateLogLines = 80
@@ -81,11 +121,13 @@ func appendAgentUpdateLogs(entry *AgentUpdateEntry, lines []string) {
 // updaters/installers into 50ms UI batches calling markSettings() rather than
 // triggering a full workspace a.Sync() per line.
 type agentLogBatcher struct {
-	app   *App
-	prov  Provider
-	mu    sync.Mutex
-	buf   []string
-	timer *time.Timer
+	app           *App
+	prov          Provider
+	mu            sync.Mutex
+	buf           []string
+	timer         *time.Timer
+	trackProgress bool
+	progress      agentUpdateProgress
 }
 
 func newAgentLogBatcher(app *App, prov Provider) *agentLogBatcher {
@@ -94,41 +136,47 @@ func newAgentLogBatcher(app *App, prov Provider) *agentLogBatcher {
 
 func (b *agentLogBatcher) Push(line string) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.trackProgress {
+		b.progress.observe(line)
+	}
 	b.buf = append(b.buf, line)
 	if len(b.buf) > maxAgentUpdateLogLines {
 		b.buf = b.buf[len(b.buf)-maxAgentUpdateLogLines:]
 	}
 	if b.app.Win == nil {
 		// Headless tests stay synchronous/deterministic without a wall-clock wait.
-		lines := b.buf
-		b.buf = nil
-		b.mu.Unlock()
-		b.app.postOnUI(func() {
-			appendAgentUpdateLogs(b.app.agentUpdateEntry(b.prov), lines)
-			b.app.markSettings()
-		})
+		b.flushLocked()
 		return
 	}
 	if b.timer == nil {
 		b.timer = time.AfterFunc(50*time.Millisecond, b.Flush)
 	}
-	b.mu.Unlock()
 }
 
 func (b *agentLogBatcher) Flush() {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.flushLocked()
+}
+
+func (b *agentLogBatcher) flushLocked() {
 	if b.timer != nil {
 		b.timer.Stop()
 		b.timer = nil
 	}
 	lines := b.buf
+	progress := b.progress
 	b.buf = nil
-	b.mu.Unlock()
 	if len(lines) == 0 {
 		return
 	}
 	b.app.postOnUI(func() {
-		appendAgentUpdateLogs(b.app.agentUpdateEntry(b.prov), lines)
+		entry := b.app.agentUpdateEntry(b.prov)
+		appendAgentUpdateLogs(entry, lines)
+		if entry.Phase == AgentUpdateUpdating && progress.label != "" {
+			entry.progress = progress
+		}
 		b.app.markSettings()
 	})
 }
@@ -143,6 +191,64 @@ func (a *App) agentUpdateEntry(prov Provider) *AgentUpdateEntry {
 		a.AgentUpdates[prov] = entry
 	}
 	return entry
+}
+
+func (a *App) runAgentPackageCommand(ctx context.Context, u *agent.CLIUpdater, plan agent.UpdatePlan, logs *agentLogBatcher) error {
+	method := plan.Method
+	switch method {
+	case agent.InstallMethodHomebrewCask:
+		method = agent.InstallMethodHomebrew
+	case agent.InstallMethodHomebrew, agent.InstallMethodNpm, agent.InstallMethodPnpm, agent.InstallMethodBun, agent.InstallMethodYarn:
+	default:
+		return u.RunUpdate(ctx, plan, logs.Push)
+	}
+
+	// Global package operations can touch the same package tree even for different agents.
+	value, _ := a.agentPackageSlots.LoadOrStore(method, make(chan struct{}, 1))
+	slot := value.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+	default:
+		if logs.trackProgress {
+			a.setAgentUpdateProgress(logs.prov, "settings.agents.updateQueued")
+		}
+		select {
+		case slot <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if logs.trackProgress {
+			a.setAgentUpdateProgress(logs.prov, "settings.agents.updating")
+		}
+	}
+	defer func() { <-slot }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return u.RunUpdate(ctx, plan, logs.Push)
+}
+
+func (a *App) setAgentUpdateProgress(prov Provider, label string) {
+	a.postOnUI(func() {
+		a.agentUpdateEntry(prov).progress = agentUpdateProgress{label: label}
+		a.markSettings()
+	})
+}
+
+func (a *App) applyAgentCLIStatus(prov Provider, detected map[agent.Provider]agent.CLIStatus) {
+	if detected == nil {
+		return
+	}
+	// Concurrent package operations may finish version checks in a different order.
+	status := make(map[agent.Provider]agent.CLIStatus, len(a.CLIStatus)+1)
+	maps.Copy(status, a.CLIStatus)
+	key := agent.Provider(prov)
+	if next, ok := detected[key]; ok {
+		status[key] = next
+	} else {
+		delete(status, key)
+	}
+	a.applyCLIStatus(status)
 }
 
 func formatAgentVersion(v string) string {
@@ -362,6 +468,7 @@ func (a *App) UpdateAgent(prov Provider) {
 	entry.cancel = cancel
 	entry.Phase = AgentUpdateUpdating
 	entry.IsInstall = false
+	entry.progress = agentUpdateProgress{}
 	entry.ErrorMsg = ""
 	entry.Logs = nil
 	if plan.DisplayCommand != "" {
@@ -406,7 +513,8 @@ func (a *App) UpdateAgent(prov Provider) {
 		}
 
 		batcher := newAgentLogBatcher(a, prov)
-		runErr := u.RunUpdate(ctx, plan, batcher.Push)
+		batcher.trackProgress = true
+		runErr := a.runAgentPackageCommand(ctx, u, plan, batcher)
 		batcher.Flush()
 
 		if runErr != nil {
@@ -431,6 +539,7 @@ func (a *App) UpdateAgent(prov Provider) {
 			return
 		}
 
+		a.setAgentUpdateProgress(prov, "settings.agents.updateVerifying")
 		// Re-detect binary path on live runs (e.g. if a package manager relinked
 		// the shim), then probe the newly installed version.
 		binPath := st.Path
@@ -447,9 +556,7 @@ func (a *App) UpdateAgent(prov Provider) {
 		probeCancel()
 
 		a.runOnUI(func() {
-			if refreshedCLI != nil {
-				a.applyCLIStatus(refreshedCLI)
-			}
+			a.applyAgentCLIStatus(prov, refreshedCLI)
 			cur := a.agentUpdateEntry(prov)
 			cur.cancel = nil
 			if newVer != "" {
@@ -596,7 +703,7 @@ func (a *App) InstallAgent(prov Provider) {
 		}
 
 		batcher := newAgentLogBatcher(a, prov)
-		runErr := u.RunUpdate(ctx, plan, batcher.Push)
+		runErr := a.runAgentPackageCommand(ctx, u, plan, batcher)
 		batcher.Flush()
 
 		if runErr != nil {
@@ -631,9 +738,7 @@ func (a *App) InstallAgent(prov Provider) {
 		next, detected := refreshedCLI[agent.Provider(prov)]
 		if !detected || !next.Installed || strings.TrimSpace(next.Path) == "" {
 			a.runOnUI(func() {
-				if refreshedCLI != nil {
-					a.applyCLIStatus(refreshedCLI)
-				}
+				a.applyAgentCLIStatus(prov, refreshedCLI)
 				cur := a.agentUpdateEntry(prov)
 				cur.cancel = nil
 				cur.Phase = AgentUpdateError
@@ -668,9 +773,7 @@ func (a *App) InstallAgent(prov Provider) {
 		}
 
 		a.runOnUI(func() {
-			if refreshedCLI != nil {
-				a.applyCLIStatus(refreshedCLI)
-			}
+			a.applyAgentCLIStatus(prov, refreshedCLI)
 			if hasAuth {
 				if a.CLIAuth == nil {
 					a.CLIAuth = make(map[agent.Provider]agent.AuthStatus)

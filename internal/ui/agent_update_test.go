@@ -46,6 +46,91 @@ func waitForAgentPhase(t *testing.T, app *App, tester *ui.Tester, prov Provider,
 	})
 }
 
+func TestAgentBatchUpdateProgress(t *testing.T) {
+	for _, theme := range []struct {
+		name, locale string
+		dark         bool
+	}{{"light", "zh-Hans", false}, {"dark", "zh-Hans", true}, {"light-en", "en", false}} {
+		t.Run(theme.name, func(t *testing.T) {
+			app, tester := newHeadlessApp(theme.dark, theme.locale)
+			defer app.closeAgentUpdates()
+			app.CLIStatus = map[agent.Provider]agent.CLIStatus{}
+			for prov, method := range map[Provider]agent.InstallMethod{
+				ProviderClaude: agent.InstallMethodHomebrewCask, ProviderCodex: agent.InstallMethodNative,
+				ProviderAntigravity: agent.InstallMethodHomebrew, ProviderOpenCode: agent.InstallMethodNpm,
+			} {
+				path := "/mock/bin/" + string(prov)
+				app.CLIStatus[agent.Provider(prov)] = agent.CLIStatus{Provider: agent.Provider(prov), Installed: true, Path: path}
+				app.AgentUpdates[prov] = &AgentUpdateEntry{
+					Phase: AgentUpdateAvailable, CurrentVersion: "1.0.0", LatestVersion: "1.1.0",
+					UpdatePlan: agent.UpdatePlan{Provider: agent.Provider(prov), Method: method, Command: path},
+				}
+			}
+			finishDownload := make(chan struct{})
+			finishInstall := make(chan struct{})
+			app.AgentUpdater = &agent.CLIUpdater{
+				ProbeVersionFn: func(context.Context, agent.Provider, string) (string, error) { return "1.1.0", nil },
+				RunUpdateFn: func(ctx context.Context, plan agent.UpdatePlan, onLog func(string)) error {
+					var finish <-chan struct{}
+					switch Provider(plan.Provider) {
+					case ProviderClaude, ProviderAntigravity:
+						onLog("==> Fetching downloads for: mock-agent")
+						onLog("##### 42.0%")
+						onLog("warning: package contains a 99% test fixture")
+						finish = finishDownload
+					case ProviderCodex:
+						onLog("==> Downloading Codex CLI")
+						onLog("==> Installing standalone package to /mock/agent")
+						finish = finishInstall
+					case ProviderOpenCode:
+						return errors.New("mock package fetch failed")
+					}
+					select {
+					case <-finish:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+			}
+			app.SettingsSection = settingsSecAgents
+			app.OpenSettings()
+			tester.Frame()
+			app.UpdateAgent(ProviderClaude)
+			frameUntil(t, tester, "first download", func() bool { return tester.HasText("42%") })
+			if err := tester.Click(app.tf("settings.agents.updateAll", map[string]any{"count": 3})); err != nil {
+				t.Fatal(err)
+			}
+			waitForAgentPhase(t, app, tester, ProviderOpenCode, AgentUpdateError)
+			frameUntil(t, tester, "download, install and queued status", func() bool {
+				return tester.HasText("42%") && tester.HasText(app.t("settings.agents.installing")) &&
+					tester.HasText(app.t("settings.agents.updateQueued"))
+			})
+			if tester.HasText("99%") {
+				t.Fatal("unrelated log text must not become download progress")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(5 * time.Second)
+				savePNG(t, filepath.Join(dir, "agent-update-"+theme.name+".png"), tester.Image())
+			}
+			app.CancelAgentUpdate(ProviderAntigravity)
+			waitForAgentPhase(t, app, tester, ProviderAntigravity, AgentUpdateAvailable)
+			if len(app.AgentUpdates[ProviderAntigravity].Logs) != 0 {
+				t.Fatal("cancelling a queued update started its package command")
+			}
+			app.UpdateAgent(ProviderAntigravity)
+			close(finishDownload)
+			close(finishInstall)
+			for _, prov := range []Provider{ProviderClaude, ProviderCodex, ProviderAntigravity} {
+				waitForAgentPhase(t, app, tester, prov, AgentUpdateUpdated)
+			}
+			if app.AgentUpdates[ProviderOpenCode].Phase != AgentUpdateError {
+				t.Fatal("another agent's completion changed the failed agent")
+			}
+		})
+	}
+}
+
 func TestAgentUpdatesSettingsSidebarAndInAppUpgradeFlow(t *testing.T) {
 	var mu sync.Mutex
 	versions := map[agent.Provider]string{
@@ -420,7 +505,7 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			out := map[agent.Provider]agent.CLIStatus{
-				agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true, Path: "/Users/dev/.local/bin/claude"},
+				agent.ProviderClaude: {Provider: agent.ProviderClaude, Binary: "claude", Installed: true, Path: "/mock/stale/claude"},
 				agent.ProviderHermes: {Provider: agent.ProviderHermes, Binary: "hermes", Installed: false},
 				agent.ProviderZCode:  {Provider: agent.ProviderZCode, Binary: "zcode", Installed: false},
 			}
@@ -556,6 +641,9 @@ func TestAgentInstallFlowCopyErrorCancelAndPostInstallDetection(t *testing.T) {
 
 	if !app.CLIStatus[agent.ProviderOpenCode].Installed {
 		t.Fatalf("expected OpenCode CLIStatus.Installed=true after install")
+	}
+	if got := app.CLIStatus[agent.ProviderClaude].Path; got != "/Users/dev/.local/bin/claude" {
+		t.Fatalf("install replaced an unrelated CLI path with %q", got)
 	}
 	if !app.EnabledAgents[ProviderOpenCode] {
 		t.Fatalf("expected newly installed OpenCode to be auto-enabled")
