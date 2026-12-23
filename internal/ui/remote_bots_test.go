@@ -216,8 +216,10 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 			if err := os.WriteFile(path, []byte("External mock role\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if !mgr.SyncAllSidecars() {
-				t.Fatal("remote host missed SOUL.md change")
+			// A concurrent snapshot request may have already picked up the edit.
+			mgr.SyncAllSidecars()
+			if got := mgr.Soul(remoteBot.ID); got != "External mock role" {
+				t.Fatalf("unexpected remote SOUL.md content: %q", got)
 			}
 			frameUntil(t, tester, "external SOUL change reached remote editor", func() bool {
 				return r.bots.soulDraft.Peek() == "External mock role"
