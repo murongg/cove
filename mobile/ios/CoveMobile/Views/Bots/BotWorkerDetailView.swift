@@ -13,6 +13,7 @@ public struct BotWorkerDetailView: View {
     @State private var activeTab: BotWorkerTab
     @State private var selectedFileID: String = ""
     @State private var composer = BotComposerState()
+    @State private var isNearChatBottom: Bool = true
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, botID: String, workerID: String, initialTab: BotWorkerTab = .diff) {
@@ -39,9 +40,18 @@ public struct BotWorkerDetailView: View {
                     }
                 }
                 .background(pal.background.ignoresSafeArea())
-                .task {
+                .task(id: workerID) {
                     if store.workerDiffsByID[workerID] == nil {
                         await store.loadBotWorkerDiff(botID: botID, workerID: workerID)
+                    }
+                }
+                .onChange(of: worker.status) { oldStatus, newStatus in
+                    let wasActive = oldStatus == "running" || oldStatus == "waiting"
+                    let isTerminal = newStatus == "ready" || newStatus == "error"
+                    if wasActive && isTerminal {
+                        Task {
+                            await store.loadBotWorkerDiff(botID: botID, workerID: workerID)
+                        }
                     }
                 }
             } else {
@@ -53,7 +63,6 @@ public struct BotWorkerDetailView: View {
     }
 
     private func headerBar(bot: BotModel, worker: BotWorker) -> some View {
-        let isReady = worker.status == "ready"
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Button {
@@ -81,12 +90,7 @@ public struct BotWorkerDetailView: View {
 
                 Spacer(minLength: 4)
 
-                Text(isReady ? l10n.t("status.ready") : l10n.t("status.running"))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isReady ? pal.success : pal.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Capsule().fill(isReady ? pal.successBg : pal.surfaceMuted))
+                BotWorkerStatusBadge(status: worker.status)
             }
 
             CoveSegmented(options: BotWorkerTab.allCases, selection: $activeTab) { tab in
@@ -193,34 +197,7 @@ public struct BotWorkerDetailView: View {
                                 .background(pal.diffHunkBg)
 
                             ForEach(file.lines) { line in
-                                let bg: Color = switch line.kind {
-                                case .addition: pal.diffAddBg
-                                case .deletion: pal.diffDelBg
-                                case .context: .clear
-                                }
-                                let fg: Color = switch line.kind {
-                                case .addition: pal.success
-                                case .deletion: pal.danger
-                                case .context: pal.textSecondary
-                                }
-                                let prefix: String = switch line.kind {
-                                case .addition: "+"
-                                case .deletion: "-"
-                                case .context: " "
-                                }
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text("\(line.lineNumber)")
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(pal.textMuted)
-                                        .frame(width: 28, alignment: .trailing)
-                                    Text("\(prefix) \(line.text)")
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(fg)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(bg)
+                                diffLineRow(line)
                             }
                         }
                         .background(pal.codeBg)
@@ -236,6 +213,46 @@ public struct BotWorkerDetailView: View {
         }
     }
 
+    private func diffLineRow(_ line: DiffLine) -> some View {
+        let isHunkSeparator = line.kind == .context && line.lineNumber == 0
+        let bg: Color
+        let fg: Color
+        let prefix: String
+        if isHunkSeparator {
+            bg = pal.diffHunkBg
+            fg = pal.textMuted
+            prefix = ""
+        } else {
+            switch line.kind {
+            case .addition:
+                bg = pal.diffAddBg
+                fg = pal.success
+                prefix = "+"
+            case .deletion:
+                bg = pal.diffDelBg
+                fg = pal.danger
+                prefix = "-"
+            case .context:
+                bg = .clear
+                fg = pal.textSecondary
+                prefix = " "
+            }
+        }
+        return HStack(alignment: .top, spacing: 8) {
+            Text(isHunkSeparator ? "···" : "\(line.lineNumber)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(pal.textMuted)
+                .frame(width: 28, alignment: .trailing)
+            Text(isHunkSeparator ? line.text : "\(prefix) \(line.text)")
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(fg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, isHunkSeparator ? 4 : 2)
+        .background(bg)
+    }
+
     private func dismissComposerFocus() {
         composerFocused = false
         BotComposerState.resignActiveResponder()
@@ -249,97 +266,148 @@ public struct BotWorkerDetailView: View {
 
     private func chatBody(bot: BotModel, worker: BotWorker) -> some View {
         @Bindable var composer = self.composer
+        let laneKey = "wk:\(worker.id)"
+        let queued = store.queuedBotMessages(for: laneKey)
         let isStreaming = store.isBotWorkerStreaming(botID: bot.id, workerID: worker.id)
+        let canSend = composer.canSend
+
         return VStack(spacing: 0) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !worker.summary.isEmpty && worker.messages.isEmpty {
-                        CoveMarkdownView(worker.summary, baseFontSize: 14)
-                    }
-                    ForEach(worker.messages) { msg in
-                        if msg.kind == "user" {
-                            Text(msg.text)
-                                .font(.system(size: 14))
-                                .foregroundStyle(pal.text)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 10)
-                                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(pal.surfaceMuted))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                        } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    BotMascotAvatarView(avatarSpec: bot.avatar, size: 22)
-                                    Text("\(bot.name) · Worker")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(pal.text)
-                                }
-                                if msg.streaming && msg.text.isEmpty {
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if !worker.summary.isEmpty && worker.messages.isEmpty {
+                            CoveMarkdownView(worker.summary, baseFontSize: 14)
+                        }
+                        ForEach(worker.messages) { msg in
+                            if msg.kind == "user" {
+                                Text(msg.text)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(pal.text)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(pal.surfaceMuted))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            } else {
+                                VStack(alignment: .leading, spacing: 6) {
                                     HStack(spacing: 6) {
-                                        CoveSpinner(size: 12, lineWidth: 1.5)
-                                        Text(l10n.t("detail.working")).font(.system(size: 12.5)).foregroundStyle(pal.textMuted)
+                                        BotMascotAvatarView(avatarSpec: bot.avatar, size: 22)
+                                        Text("\(bot.name) · Worker")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(pal.text)
                                     }
-                                } else {
-                                    CoveMarkdownView(msg.text, baseFontSize: 14)
+                                    if msg.streaming && msg.text.isEmpty {
+                                        HStack(spacing: 6) {
+                                            CoveSpinner(size: 12, lineWidth: 1.5)
+                                            Text(l10n.t("detail.working")).font(.system(size: 12.5)).foregroundStyle(pal.textMuted)
+                                        }
+                                    } else {
+                                        CoveMarkdownView(msg.text, baseFontSize: 14)
+                                    }
                                 }
                             }
                         }
+                        Color.clear
+                            .frame(height: 12)
+                            .id("worker-chat-bottom")
+                            .onAppear { isNearChatBottom = true }
+                            .onDisappear { isNearChatBottom = false }
+                    }
+                    .padding(14)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onTapGesture {
+                    dismissComposerFocus()
+                }
+                .onAppear {
+                    proxy.scrollTo("worker-chat-bottom", anchor: .bottom)
+                }
+                .onChange(of: worker.messages.count) { _, _ in
+                    withAnimation(CoveMotion.panel) {
+                        proxy.scrollTo("worker-chat-bottom", anchor: .bottom)
                     }
                 }
-                .padding(14)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onTapGesture {
-                dismissComposerFocus()
-            }
-
-            HStack(spacing: 8) {
-                TextField(l10n.t("bots.workerComposerPlaceholder"), text: $composer.text, axis: .vertical)
-                    .id(composer.resetID)
-                    .font(.system(size: 14))
-                    .foregroundStyle(pal.text)
-                    .lineLimit(1...3)
-                    .focused($composerFocused)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        submitWorkerMessage(botID: bot.id, workerID: worker.id)
+                .onChange(of: worker.messages.last?.text.count ?? 0) { _, _ in
+                    if isNearChatBottom {
+                        proxy.scrollTo("worker-chat-bottom", anchor: .bottom)
                     }
-
-                if isStreaming {
-                    Button {
-                        Task { await store.cancelBotWorker(botID: bot.id, workerID: worker.id) }
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.danger))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    let canSend = composer.canSend
-                    Button {
-                        submitWorkerMessage(botID: bot.id, workerID: worker.id)
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(pal.primaryText)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
-                    }
-                    .disabled(!canSend)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(l10n.t("detail.send"))
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(pal.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+
+            VStack(spacing: 0) {
+                BotQueuedMessagesStrip(
+                    messages: queued,
+                    onSteer: { item in
+                        Task { await store.steerQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
+                    },
+                    onRemove: { item in
+                        Task { await store.removeQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
+                    }
+                )
+
+                HStack(spacing: 8) {
+                    TextField(l10n.t("bots.workerComposerPlaceholder"), text: $composer.text, axis: .vertical)
+                        .id(composer.resetID)
+                        .font(.system(size: 14))
+                        .foregroundStyle(pal.text)
+                        .lineLimit(1...3)
+                        .focused($composerFocused)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            guard canSend else { return }
+                            submitWorkerMessage(botID: bot.id, workerID: worker.id)
+                        }
+
+                    if isStreaming {
+                        if canSend {
+                            Button {
+                                submitWorkerMessage(botID: bot.id, workerID: worker.id)
+                            } label: {
+                                Text(l10n.t("chat.queue"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(pal.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(Capsule().fill(pal.primaryBg))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(l10n.t("chat.queue"))
+                        }
+                        Button {
+                            Task { await store.cancelBotWorker(botID: bot.id, workerID: worker.id) }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.danger))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.stop"))
+                    } else {
+                        Button {
+                            submitWorkerMessage(botID: bot.id, workerID: worker.id)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(pal.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                        }
+                        .disabled(!canSend)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.send"))
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(pal.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                )
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
             .overlay(alignment: .top) {
                 Rectangle().fill(pal.borderSubtle).frame(height: 1)
             }

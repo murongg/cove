@@ -123,6 +123,7 @@ public final class CoveStore {
     public var botModes: [String: [BotPermissionOption]] = [:]
     public var botConnectorStatus: [String: String] = [:]
     public var botActiveRuns: [String] = []
+    public var botQueues: [String: [BotQueuedMessage]] = [:]
     public var botRepos: [String] = []
     public var botsSupported: Bool = true
     public var isBotsSyncing: Bool = false
@@ -404,7 +405,8 @@ public final class CoveStore {
     /// while agents are active so the live SSE stream can keep updating the Live Activity
     /// without requiring an APNs push gateway.
     public func handleSceneDidEnterBackground() {
-        guard isLiveMode, enableLiveActivities, (runningThreadCount > 0 || !pendingApprovals.isEmpty) else {
+        let hasActiveWork = runningThreadCount > 0 || runningBotCount > 0 || !pendingApprovals.isEmpty || !allPendingBotItems.isEmpty
+        guard isLiveMode, enableLiveActivities, hasActiveWork else {
             endBackgroundSyncTask()
             return
         }
@@ -1187,8 +1189,13 @@ public final class CoveStore {
         bots = []
         botGroups = []
         botGoals = [:]
+        botModes = [:]
+        botConnectorStatus = [:]
         botActiveRuns = []
+        botQueues = [:]
         botRepos = []
+        knownPendingBotItemIDs = []
+        hasLoadedBotsSnapshotOnce = false
         botsSupported = true
         activeBotRoute = nil
         activeWorkerRoute = nil
@@ -1232,18 +1239,56 @@ public final class CoveStore {
             return
         }
         let pendingGate = pendingApprovals.first
+        let pendingBotRef = allPendingBotItems.first
         let gateThread = pendingGate.flatMap { gate in threads.first(where: { $0.id == gate.threadID }) }
-        let focusThread = gateThread
+        let activeThread = gateThread
             ?? threads.first(where: { $0.status == .waiting })
             ?? threads.first(where: { $0.status == .running })
-            ?? threads.first
+        let focusThread = activeThread ?? threads.first
+        let runningBot = bots.first(where: { isBotRunning($0) })
         let headline: String
+        let activeRepo: String
+        let activeBranch: String
+        let activeProvider: String
+        let activeThreadID: String?
+
         if let gate = pendingGate {
             headline = "\(gate.provider.displayName) 等待批准 \(gate.command)"
+            activeRepo = gate.repoName
+            activeBranch = gate.branch
+            activeProvider = gate.provider.displayName
+            activeThreadID = gate.threadID
+        } else if let ref = pendingBotRef {
+            headline = "\(ref.bot.name) · \(ref.item.title)"
+            activeRepo = ref.bot.allowedRepos.first ?? "workspace"
+            activeBranch = "main"
+            activeProvider = ref.bot.providerEnum.displayName
+            activeThreadID = nil
+        } else if let t = activeThread {
+            headline = "\(t.provider.displayName) · \(t.snippet)"
+            activeRepo = t.repoName
+            activeBranch = t.branch
+            activeProvider = t.provider.displayName
+            activeThreadID = t.id
+        } else if let rb = runningBot {
+            let preview = rb.latestPreviewText
+            headline = preview.isEmpty ? "\(rb.name) · \(l10n.t("status.running"))" : "\(rb.name) · \(preview)"
+            activeRepo = rb.allowedRepos.first ?? "workspace"
+            activeBranch = "main"
+            activeProvider = rb.providerEnum.displayName
+            activeThreadID = nil
         } else if let t = focusThread {
             headline = "\(t.provider.displayName) · \(t.snippet)"
+            activeRepo = t.repoName
+            activeBranch = t.branch
+            activeProvider = t.provider.displayName
+            activeThreadID = t.id
         } else {
             headline = "所有 Agent 已空闲"
+            activeRepo = "workspace"
+            activeBranch = "main"
+            activeProvider = "Claude"
+            activeThreadID = nil
         }
 
         let runningCount = runningThreadCount + runningBotCount
@@ -1258,10 +1303,10 @@ public final class CoveStore {
             runningCount: runningCount,
             pendingApprovalCount: pendingCount,
             headline: headline,
-            activeRepo: pendingGate?.repoName ?? focusThread?.repoName ?? "workspace",
-            activeBranch: pendingGate?.branch ?? focusThread?.branch ?? "main",
-            activeProvider: pendingGate?.provider.displayName ?? focusThread?.provider.displayName ?? "Claude",
-            activeThreadID: pendingGate?.threadID ?? focusThread?.id
+            activeRepo: activeRepo,
+            activeBranch: activeBranch,
+            activeProvider: activeProvider,
+            activeThreadID: activeThreadID
         )
     }
 

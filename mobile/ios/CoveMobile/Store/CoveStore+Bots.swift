@@ -87,9 +87,25 @@ extension CoveStore {
         }
     }
 
-    public func connectorStatusMessage(botID: String, kind: String) -> String? {
+    public func activePermissionDisplayLabel(for bot: BotModel) -> String {
+        let options = permissionOptions(for: bot)
+        if let matched = options.first(where: { $0.id.caseInsensitiveCompare(bot.permissionMode) == .orderedSame }) {
+            return permissionDisplayLabel(for: matched)
+        }
+        return permissionDisplayLabel(for: BotPermissionOption(id: bot.permissionMode))
+    }
+
+    public func connectorStatusMessage(botID: String, kind: String, connectorID: String = "") -> String? {
+        if !connectorID.isEmpty {
+            let byID = botConnectorStatus["\(botID):\(connectorID)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !byID.isEmpty { return byID }
+        }
         let msg = botConnectorStatus["\(botID):\(kind)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return msg.isEmpty ? nil : msg
+    }
+
+    public func queuedBotMessages(for laneKey: String) -> [BotQueuedMessage] {
+        botQueues[laneKey] ?? []
     }
 
     public func isBotRunning(_ bot: BotModel) -> Bool {
@@ -120,6 +136,12 @@ extension CoveStore {
         return bot(id: botID)?.workers.first(where: { $0.id == workerID })?.messages.contains(where: \.streaming) == true
     }
 
+    public func isBotGroupStreaming(groupID: String) -> Bool {
+        let prefix = "grp:\(groupID):"
+        if botActiveRuns.contains(where: { $0.hasPrefix(prefix) }) { return true }
+        return botGroup(id: groupID)?.messages.contains(where: \.streaming) == true
+    }
+
     // MARK: - Navigation Helpers
 
     public func openBot(id: String, tab: BotDetailTab = .chat, chatID: String? = nil) {
@@ -138,9 +160,6 @@ extension CoveStore {
             activeWorkerRoute = route
         } else {
             activeBotRoute = route
-        }
-        Task {
-            await loadBotWorkerDiff(botID: botID, workerID: workerID)
         }
     }
 
@@ -162,11 +181,12 @@ extension CoveStore {
             botModes = snap.modes
             botConnectorStatus = snap.connectorStatus
             botActiveRuns = snap.activeRuns
+            botQueues = snap.queues
             botRepos = snap.repos
             let currentPending = allPendingBotItems
             knownPendingBotItemIDs = Set(currentPending.map(\.id))
             hasLoadedBotsSnapshotOnce = true
-            if wasLoadedBefore && isLiveMode {
+            if wasLoadedBefore && isLiveMode && notifyApprovals {
                 for ref in currentPending where !previousPendingIDs.contains(ref.id) {
                     notifications.scheduleThreadNotification(
                         id: "cove-bot-item-\(ref.item.id)",
@@ -186,6 +206,7 @@ extension CoveStore {
             botModes = [:]
             botConnectorStatus = [:]
             botActiveRuns = []
+            botQueues = [:]
         } catch {
             if !silent {
                 showToast(title: l10n.t("bots.toastSyncFail"), subtitle: error.localizedDescription)
@@ -334,9 +355,20 @@ extension CoveStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Optimistic user turn so mobile chat feels instantaneous.
-        if let bIdx = bots.firstIndex(where: { $0.id == botID }),
-           let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
+        let laneKey = "chat:\(botID):\(chatID)"
+        if isBotChatStreaming(botID: botID, chatID: chatID) {
+            // While streaming, the host enqueues follow-ups rather than appending a transcript bubble immediately.
+            botQueues[laneKey, default: []].append(
+                BotQueuedMessage(
+                    id: "optimistic-\(UUID().uuidString)",
+                    text: trimmed,
+                    sender: "Owner",
+                    createdAtText: l10n.t("common.justNow")
+                )
+            )
+        } else if let bIdx = bots.firstIndex(where: { $0.id == botID }),
+                  let cIdx = bots[bIdx].chats.firstIndex(where: { $0.id == chatID }) {
+            // Optimistic user turn so idle mobile chat feels instantaneous.
             bots[bIdx].chats[cIdx].messages.append(
                 BotMessage(kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
             )
@@ -406,6 +438,7 @@ extension CoveStore {
 
     public func loadBotWorkerDiff(botID: String, workerID: String) async {
         guard let activeClient = client else { return }
+        guard !loadingWorkerDiffIDs.contains(workerID) else { return }
         loadingWorkerDiffIDs.insert(workerID)
         defer { loadingWorkerDiffIDs.remove(workerID) }
         do {
@@ -420,11 +453,23 @@ extension CoveStore {
         guard let activeClient = client else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let laneKey = "wk:\(workerID)"
+        if isBotWorkerStreaming(botID: botID, workerID: workerID) {
+            botQueues[laneKey, default: []].append(
+                BotQueuedMessage(
+                    id: "optimistic-\(UUID().uuidString)",
+                    text: trimmed,
+                    sender: "Owner",
+                    createdAtText: l10n.t("common.justNow")
+                )
+            )
+        }
         do {
             try await activeClient.sendBotWorkerMessage(botID: botID, workerID: workerID, text: trimmed)
             await refreshBotsSnapshot(silent: true)
         } catch {
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            await refreshBotsSnapshot(silent: true)
         }
     }
 
@@ -444,8 +489,10 @@ extension CoveStore {
     public func resolveBotItem(botID: String, itemID: String, decision: String) async {
         guard let activeClient = client else { return }
         let targetItem = bot(id: botID)?.items.first(where: { $0.id == itemID })
-        let lower = decision.lowercased()
-        let isDenial = lower.contains("deny") || lower.contains("reject") || lower.contains("cancel") || lower.contains("拒绝") || lower.contains("取消") || lower.contains("暂缓")
+        let isDenial = BotApprovalClassifier.isDenial(
+            decision: decision,
+            suggestions: targetItem?.suggestions ?? []
+        )
         if requireFaceIDForApprovals && targetItem?.kind == "approval" && !isDenial {
             let ok = await authenticator.authenticate(reason: l10n.t("auth.reasonApproval"))
             guard ok else { return }
@@ -619,12 +666,12 @@ extension CoveStore {
         }
     }
 
-    public func removeBotConnector(botID: String, kind: String) async {
+    public func removeBotConnector(botID: String, kind: String, connectorID: String = "") async {
         guard let activeClient = client else { return }
         do {
-            try await activeClient.removeBotConnector(botID: botID, kind: kind)
+            try await activeClient.removeBotConnector(botID: botID, kind: kind, connectorID: connectorID)
             CoveHaptics.selection()
-            showToast(title: l10n.t("bots.toastConnectorRemoved"), subtitle: kind)
+            showToast(title: l10n.t("bots.toastConnectorRemoved"), subtitle: connectorID.isEmpty ? kind : connectorID)
             await refreshBotsSnapshot(silent: true)
         } catch {
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
@@ -735,7 +782,17 @@ extension CoveStore {
         guard let activeClient = client else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
+        let laneKey = "grp:\(groupID)"
+        if isBotGroupStreaming(groupID: groupID) {
+            botQueues[laneKey, default: []].append(
+                BotQueuedMessage(
+                    id: "optimistic-\(UUID().uuidString)",
+                    text: trimmed,
+                    sender: "Owner",
+                    createdAtText: l10n.t("common.justNow")
+                )
+            )
+        } else if let idx = botGroups.firstIndex(where: { $0.id == groupID }) {
             botGroups[idx].messages.append(
                 BotMessage(kind: "user", sender: "Owner", text: trimmed, timeText: l10n.t("common.justNow"))
             )
@@ -745,6 +802,40 @@ extension CoveStore {
             await refreshBotsSnapshot(silent: true)
         } catch {
             showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+            await refreshBotsSnapshot(silent: true)
+        }
+    }
+
+    public func cancelBotGroup(groupID: String) async {
+        guard let activeClient = client else { return }
+        do {
+            try await activeClient.cancelBotGroup(groupID: groupID)
+            CoveHaptics.impact(.medium)
+            await refreshBotsSnapshot(silent: true)
+        } catch {
+            showToast(title: l10n.t("bots.toastActionFail"), subtitle: error.localizedDescription)
+        }
+    }
+
+    public func removeQueuedBotMessage(laneKey: String, messageID: String) async {
+        guard let activeClient = client else { return }
+        do {
+            try await activeClient.performBotQueueAction(key: laneKey, action: "remove", messageID: messageID)
+            await refreshBotsSnapshot(silent: true)
+        } catch {
+            showToast(title: l10n.t("toast.queueActionFailed"), subtitle: error.localizedDescription)
+            await refreshBotsSnapshot(silent: true)
+        }
+    }
+
+    public func steerQueuedBotMessage(laneKey: String, messageID: String) async {
+        guard let activeClient = client else { return }
+        do {
+            try await activeClient.performBotQueueAction(key: laneKey, action: "steer", messageID: messageID)
+            CoveHaptics.impact(.medium)
+            await refreshBotsSnapshot(silent: true)
+        } catch {
+            showToast(title: l10n.t("toast.queueActionFailed"), subtitle: error.localizedDescription)
             await refreshBotsSnapshot(silent: true)
         }
     }

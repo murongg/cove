@@ -3,9 +3,8 @@ import Foundation
 extension LiveCoveServeClient {
     // MARK: - Bots REST API (`/api/v1/bots/*`)
 
-    private func botEndpoint(_ botID: String, suffix: String = "") -> String {
-        let escaped = botID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botID
-        return "api/v1/bots/\(escaped)\(suffix)"
+    private func botPath(_ botID: String, _ tail: String...) -> [String] {
+        ["api", "v1", "bots", botID] + tail
     }
 
     private func mapBotsError(_ error: Error) -> Error {
@@ -17,7 +16,7 @@ extension LiveCoveServeClient {
 
     public func fetchBotsSnapshot() async throws -> BotsSnapshot {
         do {
-            let data = try await send(method: "GET", path: "api/v1/bots/snapshot", body: nil)
+            let data = try await send(method: "GET", pathSegments: ["api", "v1", "bots", "snapshot"], body: nil)
             let dto = try Self.makeDecoder().decode(BotsSnapshotDTO.self, from: data)
             return dto.toDomain()
         } catch {
@@ -82,16 +81,16 @@ extension LiveCoveServeClient {
         ]
         if !draft.templateID.isEmpty { body["TemplateID"] = draft.templateID }
         if !draft.model.isEmpty { body["Model"] = draft.model }
-        let data = try await send(method: "POST", path: "api/v1/bots", body: body)
+        let data = try await send(method: "POST", pathSegments: ["api", "v1", "bots"], body: body)
         return try Self.makeDecoder().decode(WireBotDTO.self, from: data).toDomain()
     }
 
     public func deleteBot(id: String) async throws {
-        _ = try await send(method: "DELETE", path: botEndpoint(id), body: nil)
+        _ = try await send(method: "DELETE", pathSegments: botPath(id), body: nil)
     }
 
     public func toggleBotPause(id: String) async throws -> Bool {
-        let data = try await send(method: "POST", path: botEndpoint(id, suffix: "/pause"), body: [:])
+        let data = try await send(method: "POST", pathSegments: botPath(id, "pause"), body: [:])
         let dto = try Self.makeDecoder().decode(BotPauseResponseDTO.self, from: data)
         return dto.paused
     }
@@ -106,73 +105,65 @@ extension LiveCoveServeClient {
         if let avatar = patch.avatar { body["avatar"] = avatar }
         if let allowedRepos = patch.allowedRepos { body["allowed_repos"] = allowedRepos }
         if let toggleUpkeep = patch.toggleUpkeep { body["toggle_upkeep"] = toggleUpkeep }
-        let data = try await send(method: "PATCH", path: botEndpoint(id), body: body)
+        let data = try await send(method: "PATCH", pathSegments: botPath(id), body: body)
         return try Self.makeDecoder().decode(WireBotDTO.self, from: data).toDomain()
     }
 
     public func createBotChat(botID: String, title: String) async throws -> BotChat {
-        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/chats"), body: ["title": title])
+        let data = try await send(method: "POST", pathSegments: botPath(botID, "chats"), body: ["title": title])
         return try Self.makeDecoder().decode(WireBotChatDTO.self, from: data).toDomain()
     }
 
     public func deleteBotChat(botID: String, chatID: String) async throws {
-        let escapedChat = chatID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatID
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/chats/\(escapedChat)"), body: nil)
+        _ = try await send(method: "DELETE", pathSegments: botPath(botID, "chats", chatID), body: nil)
     }
 
     public func resetBotChat(botID: String, chatID: String) async throws {
-        let escapedChat = chatID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatID
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/chats/\(escapedChat)/reset"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "chats", chatID, "reset"), body: [:])
     }
 
     public func sendBotChatMessage(botID: String, chatID: String, text: String) async throws {
-        let escapedChat = chatID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatID
         _ = try await send(
             method: "POST",
-            path: botEndpoint(botID, suffix: "/chats/\(escapedChat)/messages"),
+            pathSegments: botPath(botID, "chats", chatID, "messages"),
             body: ["text": text]
         )
     }
 
     public func cancelBotChat(botID: String, chatID: String) async throws {
-        let escapedChat = chatID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chatID
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/chats/\(escapedChat)/cancel"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "chats", chatID, "cancel"), body: [:])
     }
 
     public func dispatchBotWorker(botID: String, chatID: String, repo: String, prompt: String) async throws -> BotWorker {
         var body: [String: Any] = ["prompt": prompt]
         if !chatID.isEmpty { body["chat_id"] = chatID }
         if !repo.isEmpty { body["repo"] = repo }
-        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/workers"), body: body)
+        let data = try await send(method: "POST", pathSegments: botPath(botID, "workers"), body: body)
         return try Self.makeDecoder().decode(WireBotWorkerDTO.self, from: data).toDomain()
     }
 
     public func fetchBotWorkerDiff(botID: String, workerID: String) async throws -> [DiffFile] {
-        let escapedWorker = workerID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workerID
-        let data = try await send(method: "GET", path: botEndpoint(botID, suffix: "/workers/\(escapedWorker)/diff"), body: nil)
+        let data = try await send(method: "GET", pathSegments: botPath(botID, "workers", workerID, "diff"), body: nil)
         let dto = try Self.makeDecoder().decode(BotWorkerDiffResponseDTO.self, from: data)
         return (dto.files ?? []).map { $0.toDomain() }
     }
 
     public func sendBotWorkerMessage(botID: String, workerID: String, text: String) async throws {
-        let escapedWorker = workerID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workerID
         _ = try await send(
             method: "POST",
-            path: botEndpoint(botID, suffix: "/workers/\(escapedWorker)/messages"),
+            pathSegments: botPath(botID, "workers", workerID, "messages"),
             body: ["text": text]
         )
     }
 
     public func cancelBotWorker(botID: String, workerID: String) async throws {
-        let escapedWorker = workerID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workerID
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/workers/\(escapedWorker)/cancel"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "workers", workerID, "cancel"), body: [:])
     }
 
     public func resolveBotItem(botID: String, itemID: String, decision: String) async throws {
-        let escapedItem = itemID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? itemID
         _ = try await send(
             method: "POST",
-            path: botEndpoint(botID, suffix: "/items/\(escapedItem)/resolve"),
+            pathSegments: botPath(botID, "items", itemID, "resolve"),
             body: ["decision": decision]
         )
     }
@@ -185,7 +176,7 @@ extension LiveCoveServeClient {
         if let mode = change.mode { body["mode"] = mode }
         if let limit = change.limit { body["limit"] = limit }
         if let text = change.text { body["text"] = text }
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/goals"), body: body)
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "goals"), body: body)
     }
 
     public func addBotAutomation(botID: String, draft: BotAutomationDraft) async throws -> BotAutomation {
@@ -199,48 +190,44 @@ extension LiveCoveServeClient {
         ]
         if !draft.cronExpr.isEmpty { body["cron"] = draft.cronExpr }
         if !draft.precheck.isEmpty { body["precheck"] = draft.precheck }
-        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations"), body: body)
+        let data = try await send(method: "POST", pathSegments: botPath(botID, "automations"), body: body)
         return try Self.makeDecoder().decode(BotAutomationDTO.self, from: data).toDomain()
     }
 
     public func deleteBotAutomation(botID: String, autoID: String) async throws {
-        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)"), body: nil)
+        _ = try await send(method: "DELETE", pathSegments: botPath(botID, "automations", autoID), body: nil)
     }
 
     public func toggleBotAutomation(botID: String, autoID: String) async throws -> Bool {
-        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
-        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)/toggle"), body: [:])
+        let data = try await send(method: "POST", pathSegments: botPath(botID, "automations", autoID, "toggle"), body: [:])
         let dto = try Self.makeDecoder().decode(BotAutomationToggleDTO.self, from: data)
         return dto.enabled
     }
 
     public func runBotAutomation(botID: String, autoID: String) async throws {
-        let escapedAuto = autoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? autoID
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/automations/\(escapedAuto)/run"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "automations", autoID, "run"), body: [:])
     }
 
     public func addBotMemory(botID: String, fact: String) async throws -> BotMemoryEntry {
-        let data = try await send(method: "POST", path: botEndpoint(botID, suffix: "/memory"), body: ["fact": fact])
+        let data = try await send(method: "POST", pathSegments: botPath(botID, "memory"), body: ["fact": fact])
         return try Self.makeDecoder().decode(BotMemoryEntryDTO.self, from: data).toDomain()
     }
 
     public func updateBotMemory(botID: String, memID: String, fact: String) async throws {
-        let escapedMem = memID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? memID
-        _ = try await send(method: "PATCH", path: botEndpoint(botID, suffix: "/memory/\(escapedMem)"), body: ["fact": fact])
+        _ = try await send(method: "PATCH", pathSegments: botPath(botID, "memory", memID), body: ["fact": fact])
     }
 
     public func forgetBotMemory(botID: String, memID: String) async throws {
-        let escapedMem = memID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? memID
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/memory/\(escapedMem)"), body: nil)
+        _ = try await send(method: "DELETE", pathSegments: botPath(botID, "memory", memID), body: nil)
     }
 
     public func tidyBotMemory(botID: String) async throws {
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/memory/tidy"), body: [:])
+        // Semantic memory tidy-up invokes an LLM pass on the host and can take longer than the 20s default timeout.
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "memory", "tidy"), body: [:], timeout: 120)
     }
 
     public func undoBotMemoryTidy(botID: String) async throws {
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/memory/undo"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "memory", "undo"), body: [:])
     }
 
     public func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {
@@ -248,6 +235,7 @@ extension LiveCoveServeClient {
             "kind": connector.kind,
             "enabled": connector.enabled
         ]
+        if !connector.connectorID.isEmpty { cfg["id"] = connector.connectorID }
         if !connector.target.isEmpty { cfg["target"] = connector.target }
         if !connector.workspace.isEmpty { cfg["workspace"] = connector.workspace }
         if !connector.hookID.isEmpty { cfg["hook_id"] = connector.hookID }
@@ -255,18 +243,23 @@ extension LiveCoveServeClient {
         if !connector.settings.isEmpty { cfg["settings"] = connector.settings }
         var body: [String: Any] = ["config": cfg]
         if !secret.isEmpty { body["secret"] = secret }
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/connectors"), body: body)
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "connectors"), body: body)
     }
 
-    public func removeBotConnector(botID: String, kind: String) async throws {
-        let escapedKind = kind.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? kind
-        _ = try await send(method: "DELETE", path: botEndpoint(botID, suffix: "/connectors/\(escapedKind)"), body: nil)
+    public func removeBotConnector(botID: String, kind: String, connectorID: String = "") async throws {
+        let query = connectorID.isEmpty ? [] : [URLQueryItem(name: "id", value: connectorID)]
+        _ = try await send(
+            method: "DELETE",
+            pathSegments: botPath(botID, "connectors", kind),
+            queryItems: query,
+            body: nil
+        )
     }
 
     public func allowBlockedBotSender(botID: String, messageID: String) async throws {
         _ = try await send(
             method: "POST",
-            path: botEndpoint(botID, suffix: "/allow-blocked"),
+            pathSegments: botPath(botID, "allow-blocked"),
             body: ["message_id": messageID]
         )
     }
@@ -281,13 +274,13 @@ extension LiveCoveServeClient {
         if !user.channel.isEmpty { body["channel"] = user.channel }
         _ = try await send(
             method: "POST",
-            path: botEndpoint(botID, suffix: "/allowed-users"),
+            pathSegments: botPath(botID, "allowed-users"),
             body: body
         )
     }
 
     public func keepOnlyBotOwner(botID: String) async throws {
-        _ = try await send(method: "POST", path: botEndpoint(botID, suffix: "/keep-only-owner"), body: [:])
+        _ = try await send(method: "POST", pathSegments: botPath(botID, "keep-only-owner"), body: [:])
     }
 
     public func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup {
@@ -296,18 +289,29 @@ extension LiveCoveServeClient {
             "member_bot_ids": memberBotIDs,
             "routing_mode": routingMode
         ]
-        let data = try await send(method: "POST", path: "api/v1/bots/groups", body: body)
+        let data = try await send(method: "POST", pathSegments: ["api", "v1", "bots", "groups"], body: body)
         return try Self.makeDecoder().decode(WireBotGroupDTO.self, from: data).toDomain()
     }
 
     public func deleteBotGroup(id: String) async throws {
-        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        _ = try await send(method: "DELETE", path: "api/v1/bots/groups/\(escaped)", body: nil)
+        _ = try await send(method: "DELETE", pathSegments: ["api", "v1", "bots", "groups", id], body: nil)
     }
 
     public func sendBotGroupMessage(groupID: String, text: String) async throws {
-        let escaped = groupID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? groupID
-        _ = try await send(method: "POST", path: "api/v1/bots/groups/\(escaped)/messages", body: ["text": text])
+        _ = try await send(method: "POST", pathSegments: ["api", "v1", "bots", "groups", groupID, "messages"], body: ["text": text])
+    }
+
+    public func cancelBotGroup(groupID: String) async throws {
+        _ = try await send(method: "POST", pathSegments: ["api", "v1", "bots", "groups", groupID, "cancel"], body: [:])
+    }
+
+    public func performBotQueueAction(key: String, action: String, messageID: String = "") async throws {
+        var body: [String: Any] = [
+            "key": key,
+            "action": action
+        ]
+        if !messageID.isEmpty { body["id"] = messageID }
+        _ = try await send(method: "POST", pathSegments: ["api", "v1", "bots", "queue"], body: body)
     }
 }
 
@@ -457,6 +461,7 @@ private struct BotActivityEntryDTO: Decodable {
 }
 
 private struct BotConnectorDTO: Decodable {
+    let id: String?
     let kind: String?
     let enabled: Bool?
     let target: String?
@@ -467,6 +472,7 @@ private struct BotConnectorDTO: Decodable {
 
     func toDomain() -> BotConnector {
         BotConnector(
+            connectorID: id ?? "",
             kind: kind ?? "",
             enabled: enabled ?? false,
             target: target ?? "",
@@ -773,6 +779,22 @@ private struct WireBotGroupDTO: Decodable {
     }
 }
 
+private struct BotQueuedMessageDTO: Decodable {
+    let id: String?
+    let text: String?
+    let sender: String?
+    let created_at: String?
+
+    func toDomain() -> BotQueuedMessage {
+        BotQueuedMessage(
+            id: id ?? UUID().uuidString,
+            text: text ?? "",
+            sender: sender ?? "",
+            createdAtText: RelativeTimeFormatter.format(isoString: created_at)
+        )
+    }
+}
+
 private struct BotsSnapshotDTO: Decodable {
     let modes: [String: [BotPermissionOptionDTO]]?
     let goals: [String: BotGoalBoardDTO]?
@@ -780,6 +802,7 @@ private struct BotsSnapshotDTO: Decodable {
     let bots: [WireBotDTO]?
     let groups: [WireBotGroupDTO]?
     let active_runs: [String]?
+    let queues: [String: [BotQueuedMessageDTO]]?
     let repos: [String]?
 
     func toDomain() -> BotsSnapshot {
@@ -791,6 +814,10 @@ private struct BotsSnapshotDTO: Decodable {
         for (k, v) in modes ?? [:] {
             modeMap[k] = v.map { $0.toDomain() }.filter { !$0.id.isEmpty }
         }
+        var queueMap: [String: [BotQueuedMessage]] = [:]
+        for (k, v) in queues ?? [:] {
+            queueMap[k] = v.map { $0.toDomain() }
+        }
         return BotsSnapshot(
             bots: (bots ?? []).map { $0.toDomain() },
             groups: (groups ?? []).map { $0.toDomain() },
@@ -798,6 +825,7 @@ private struct BotsSnapshotDTO: Decodable {
             modes: modeMap,
             connectorStatus: connector_status ?? [:],
             activeRuns: active_runs ?? [],
+            queues: queueMap,
             repos: repos ?? []
         )
     }

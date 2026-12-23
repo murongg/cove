@@ -22,6 +22,8 @@ public struct BotDetailView: View {
     @State private var heartbeatDraft: String = ""
     @State private var lastSyncedSoul: String = ""
     @State private var lastSyncedHeartbeat: String = ""
+    @State private var hasLoadedDrafts: Bool = false
+    @State private var isNearChatBottom: Bool = true
     @State private var showDispatchWorkerSheet = false
     @State private var showNewGoalSheet = false
     @State private var showNewAutomationSheet = false
@@ -62,10 +64,23 @@ public struct BotDetailView: View {
                     if activeChatID.isEmpty, let first = bot.chats.first?.id {
                         activeChatID = first
                     }
-                    soulDraft = bot.soul
-                    lastSyncedSoul = bot.soul
-                    heartbeatDraft = bot.heartbeat
-                    lastSyncedHeartbeat = bot.heartbeat
+                    // Preserve unsaved local drafts when returning from a pushed child screen (e.g. Worker detail).
+                    if !hasLoadedDrafts {
+                        soulDraft = bot.soul
+                        lastSyncedSoul = bot.soul
+                        heartbeatDraft = bot.heartbeat
+                        lastSyncedHeartbeat = bot.heartbeat
+                        hasLoadedDrafts = true
+                    } else {
+                        if soulDraft == lastSyncedSoul {
+                            soulDraft = bot.soul
+                        }
+                        lastSyncedSoul = bot.soul
+                        if heartbeatDraft == lastSyncedHeartbeat {
+                            heartbeatDraft = bot.heartbeat
+                        }
+                        lastSyncedHeartbeat = bot.heartbeat
+                    }
                 }
                 .onChange(of: bot.soul) { _, newVal in
                     // Sync remote edits when local draft has not diverged from last synced snapshot.
@@ -127,6 +142,7 @@ public struct BotDetailView: View {
                 .navigationDestination(item: $store.activeWorkerRoute) { route in
                     if case let .worker(bID, wID, tab) = route {
                         BotWorkerDetailView(store: store, botID: bID, workerID: wID, initialTab: tab)
+                            .id("\(bID):\(wID)")
                     }
                 }
             } else {
@@ -377,7 +393,11 @@ public struct BotDetailView: View {
                             .padding(.horizontal, 20)
                         }
 
-                        Color.clear.frame(height: 12).id("bot-chat-bottom")
+                        Color.clear
+                            .frame(height: 12)
+                            .id("bot-chat-bottom")
+                            .onAppear { isNearChatBottom = true }
+                            .onDisappear { isNearChatBottom = false }
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 14)
@@ -391,10 +411,16 @@ public struct BotDetailView: View {
                     proxy.scrollTo("bot-chat-bottom", anchor: .bottom)
                 }
                 .onChange(of: activeChatID) { _, _ in
+                    isNearChatBottom = true
                     proxy.scrollTo("bot-chat-bottom", anchor: .bottom)
                 }
                 .onChange(of: chat?.messages.count ?? 0) { _, _ in
                     withAnimation(CoveMotion.panel) {
+                        proxy.scrollTo("bot-chat-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: chat?.messages.last?.text.count ?? 0) { _, _ in
+                    if isNearChatBottom {
                         proxy.scrollTo("bot-chat-bottom", anchor: .bottom)
                     }
                 }
@@ -408,6 +434,20 @@ public struct BotDetailView: View {
     @ViewBuilder
     private func botMessageRow(_ msg: BotMessage, bot: BotModel) -> some View {
         switch msg.kind {
+        case "context_reset":
+            let resetLabel = msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? l10n.t("bots.resetChat")
+                : msg.text
+            HStack(spacing: 10) {
+                Rectangle().fill(pal.borderSubtle).frame(height: 1)
+                Text(resetLabel)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(pal.textMuted)
+                    .lineLimit(1)
+                Rectangle().fill(pal.borderSubtle).frame(height: 1)
+            }
+            .padding(.vertical, 6)
+
         case "origin":
             HStack(spacing: 8) {
                 if !msg.channel.isEmpty {
@@ -802,92 +842,123 @@ public struct BotDetailView: View {
 
     private func botComposer(bot: BotModel, chatID: String, isStreaming: Bool) -> some View {
         @Bindable var composer = self.composer
-        return VStack(spacing: 6) {
-            TextField(l10n.tf("bots.composerPlaceholder", ["name": bot.name]), text: $composer.text, axis: .vertical)
-                .id(composer.resetID)
-                .font(.system(size: 14))
-                .foregroundStyle(pal.text)
-                .lineLimit(1...4)
-                .focused($composerFocused)
-                .submitLabel(.send)
-                .onSubmit {
-                    submitChatMessage(botID: bot.id, chatID: chatID)
-                }
-                .padding(.horizontal, 4)
+        let laneKey = "chat:\(bot.id):\(chatID)"
+        let queued = chatID.isEmpty ? [] : store.queuedBotMessages(for: laneKey)
+        let canSend = composer.canSend && !chatID.isEmpty
 
-            HStack(spacing: 6) {
-                Button {
-                    showDispatchWorkerSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(l10n.t("bots.dispatchWorker"))
-                            .font(.system(size: 11, weight: .medium))
+        return VStack(spacing: 0) {
+            BotQueuedMessagesStrip(
+                messages: queued,
+                onSteer: { item in
+                    Task { await store.steerQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
+                },
+                onRemove: { item in
+                    Task { await store.removeQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
+                }
+            )
+
+            VStack(spacing: 6) {
+                TextField(l10n.tf("bots.composerPlaceholder", ["name": bot.name]), text: $composer.text, axis: .vertical)
+                    .id(composer.resetID)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1...4)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        guard canSend else { return }
+                        submitChatMessage(botID: bot.id, chatID: chatID)
                     }
-                    .foregroundStyle(pal.textSecondary)
-                    .padding(.horizontal, 8.5)
-                    .frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
-                }
-                .buttonStyle(.plain)
+                    .padding(.horizontal, 4)
 
-                Button {
-                    activeTab = .config
-                    configSection = .security
-                } label: {
-                    let permLabel = store.permissionDisplayLabel(for: BotPermissionOption(id: bot.permissionMode))
-                    Text(permLabel)
-                        .font(.system(size: 11, weight: .medium))
+                HStack(spacing: 6) {
+                    Button {
+                        showDispatchWorkerSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(l10n.t("bots.dispatchWorker"))
+                                .font(.system(size: 11, weight: .medium))
+                        }
                         .foregroundStyle(pal.textSecondary)
-                        .lineLimit(1)
                         .padding(.horizontal, 8.5)
                         .frame(height: 26)
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                if isStreaming {
-                    Button {
-                        Task { await store.cancelBotChat(botID: bot.id, chatID: chatID) }
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.danger))
                     }
                     .buttonStyle(.plain)
-                } else {
-                    let canSend = composer.canSend && !chatID.isEmpty
+
                     Button {
-                        submitChatMessage(botID: bot.id, chatID: chatID)
+                        activeTab = .config
+                        configSection = .security
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(pal.primaryText)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                        let permLabel = store.activePermissionDisplayLabel(for: bot)
+                        Text(permLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(pal.textSecondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8.5)
+                            .frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
                     }
-                    .disabled(!canSend)
                     .buttonStyle(.plain)
-                    .accessibilityLabel(l10n.t("detail.send"))
-                    .accessibilityIdentifier("bot-composer-send")
+
+                    Spacer()
+
+                    if isStreaming {
+                        if canSend {
+                            Button {
+                                submitChatMessage(botID: bot.id, chatID: chatID)
+                            } label: {
+                                Text(l10n.t("chat.queue"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(pal.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(Capsule().fill(pal.primaryBg))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(l10n.t("chat.queue"))
+                        }
+                        Button {
+                            Task { await store.cancelBotChat(botID: bot.id, chatID: chatID) }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.danger))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.stop"))
+                    } else {
+                        Button {
+                            submitChatMessage(botID: bot.id, chatID: chatID)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(pal.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                        }
+                        .disabled(!canSend)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.send"))
+                        .accessibilityIdentifier("bot-composer-send")
+                    }
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+                    .shadow(color: .black.opacity(pal.isDark ? 0.22 : 0.05), radius: 8, y: 3)
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(pal.surface)
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-                .shadow(color: .black.opacity(pal.isDark ? 0.22 : 0.05), radius: 8, y: 3)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
         .background(pal.background)
         .overlay(alignment: .top) {
             Rectangle().fill(pal.borderSubtle).frame(height: 1)
@@ -1238,13 +1309,7 @@ public struct BotDetailView: View {
                     }
                     .foregroundStyle(pal.textSecondary)
                     Spacer()
-                    let isReady = worker.status == "ready"
-                    Text(isReady ? l10n.t("status.ready") : l10n.t("status.running"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isReady ? pal.success : pal.textSecondary)
-                        .padding(.horizontal, 7.5)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(isReady ? pal.successBg : pal.surfaceMuted))
+                    BotWorkerStatusBadge(status: worker.status)
                 }
 
                 Text(worker.title)
@@ -1333,6 +1398,7 @@ public struct BotDetailView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 36)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -1344,7 +1410,7 @@ public struct BotDetailView: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(bot.connectors.enumerated()), id: \.element.id) { idx, conn in
-                    let statusText = store.connectorStatusMessage(botID: bot.id, kind: conn.kind)
+                    let statusText = store.connectorStatusMessage(botID: bot.id, kind: conn.kind, connectorID: conn.connectorID)
                     let isStatusErr = statusText.map {
                         let lo = $0.lowercased()
                         return lo.contains("err") || lo.contains("fail") || lo.contains("disconnect") || lo.contains("denied") || lo.contains("invalid")
@@ -1380,7 +1446,7 @@ public struct BotDetailView: View {
                     .padding(.vertical, 11)
                     .contextMenu {
                         Button(role: .destructive) {
-                            Task { await store.removeBotConnector(botID: bot.id, kind: conn.kind) }
+                            Task { await store.removeBotConnector(botID: bot.id, kind: conn.kind, connectorID: conn.connectorID) }
                         } label: {
                             Label(l10n.t("inbox.delete"), systemImage: "trash")
                         }

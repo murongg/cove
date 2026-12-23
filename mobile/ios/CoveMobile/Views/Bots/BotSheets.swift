@@ -358,6 +358,7 @@ public struct CreateBotGroupSheet: View {
     @State private var name: String = ""
     @State private var selectedBotIDs: [String] = []
     @State private var coordinatorMode: Bool = false
+    @State private var isSubmitting: Bool = false
 
     public init(store: CoveStore) {
         self.store = store
@@ -444,10 +445,16 @@ public struct CreateBotGroupSheet: View {
                                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
                         )
 
-                    let canCreate = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedBotIDs.count >= 2
+                    let canCreate = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedBotIDs.count >= 2 && !isSubmitting
                     Button {
+                        isSubmitting = true
                         let mode = coordinatorMode ? (selectedBotIDs.first ?? "mention") : "mention"
-                        Task { await store.createBotGroup(name: name, memberBotIDs: selectedBotIDs, routingMode: mode) }
+                        let groupName = name
+                        let members = selectedBotIDs
+                        Task {
+                            await store.createBotGroup(name: groupName, memberBotIDs: members, routingMode: mode)
+                            isSubmitting = false
+                        }
                     } label: {
                         Text(l10n.t("bots.createGroupSubmit"))
                             .font(.system(size: 14, weight: .semibold))
@@ -832,6 +839,7 @@ public struct NewBotAutomationSheet: View {
 
             let canSubmit = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button {
                 let draft = BotAutomationDraft(
                     title: title,

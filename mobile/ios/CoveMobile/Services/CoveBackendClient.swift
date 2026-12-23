@@ -66,13 +66,15 @@ public protocol CoveBackendClient: Sendable {
     func tidyBotMemory(botID: String) async throws
     func undoBotMemoryTidy(botID: String) async throws
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws
-    func removeBotConnector(botID: String, kind: String) async throws
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws
     func allowBlockedBotSender(botID: String, messageID: String) async throws
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws
     func keepOnlyBotOwner(botID: String) async throws
     func createBotGroup(name: String, memberBotIDs: [String], routingMode: String) async throws -> BotGroup
     func deleteBotGroup(id: String) async throws
     func sendBotGroupMessage(groupID: String, text: String) async throws
+    func cancelBotGroup(groupID: String) async throws
+    func performBotQueueAction(key: String, action: String, messageID: String) async throws
 }
 
 public extension CoveBackendClient {
@@ -112,7 +114,10 @@ public extension CoveBackendClient {
     func tidyBotMemory(botID: String) async throws {}
     func undoBotMemoryTidy(botID: String) async throws {}
     func configureBotConnector(botID: String, connector: BotConnector, secret: String) async throws {}
-    func removeBotConnector(botID: String, kind: String) async throws {}
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {}
+    func removeBotConnector(botID: String, kind: String) async throws {
+        try await removeBotConnector(botID: botID, kind: kind, connectorID: "")
+    }
     func allowBlockedBotSender(botID: String, messageID: String) async throws {}
     func addBotAllowedUser(botID: String, user: BotAllowedUser) async throws {}
     func keepOnlyBotOwner(botID: String) async throws {}
@@ -121,6 +126,8 @@ public extension CoveBackendClient {
     }
     func deleteBotGroup(id: String) async throws {}
     func sendBotGroupMessage(groupID: String, text: String) async throws {}
+    func cancelBotGroup(groupID: String) async throws {}
+    func performBotQueueAction(key: String, action: String, messageID: String) async throws {}
 }
 
 extension CoveBackendClient {

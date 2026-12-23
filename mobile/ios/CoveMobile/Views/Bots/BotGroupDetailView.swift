@@ -16,6 +16,7 @@ public struct BotGroupDetailView: View {
     @State private var composer = BotComposerState()
     @State private var showMentionPicker: Bool = false
     @State private var confirmDelete: Bool = false
+    @State private var isNearBottom: Bool = true
     @FocusState private var composerFocused: Bool
 
     public init(store: CoveStore, groupID: String) {
@@ -197,7 +198,11 @@ public struct BotGroupDetailView: View {
                                         }
                                     }
                                 }
-                                Color.clear.frame(height: 12).id("group-bottom")
+                                Color.clear
+                                    .frame(height: 12)
+                                    .id("group-bottom")
+                                    .onAppear { isNearBottom = true }
+                                    .onDisappear { isNearBottom = false }
                             }
                             .padding(.horizontal, 14)
                             .padding(.top, 14)
@@ -212,6 +217,11 @@ public struct BotGroupDetailView: View {
                         }
                         .onChange(of: group.messages.count) { _, _ in
                             withAnimation(CoveMotion.panel) {
+                                proxy.scrollTo("group-bottom", anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: group.messages.last?.text.count ?? 0) { _, _ in
+                            if isNearBottom {
                                 proxy.scrollTo("group-bottom", anchor: .bottom)
                             }
                         }
@@ -297,60 +307,105 @@ public struct BotGroupDetailView: View {
 
     private func groupComposer(group: BotGroup) -> some View {
         @Bindable var composer = self.composer
-        return VStack(spacing: 6) {
-            TextField(l10n.t("bots.groupComposerPlaceholder"), text: $composer.text, axis: .vertical)
-                .id(composer.resetID)
-                .font(.system(size: 14))
-                .foregroundStyle(pal.text)
-                .lineLimit(1...4)
-                .focused($composerFocused)
-                .submitLabel(.send)
-                .onSubmit {
-                    submitGroupMessage(groupID: group.id)
-                }
-                .onChange(of: composer.text) { _, val in
-                    showMentionPicker = val.hasSuffix("@")
-                }
+        let laneKey = "grp:\(group.id)"
+        let queued = store.queuedBotMessages(for: laneKey)
+        let isStreaming = store.isBotGroupStreaming(groupID: group.id)
+        let canSend = composer.canSend
 
-            HStack {
-                Button {
-                    showMentionPicker.toggle()
-                } label: {
-                    Text("@ \(l10n.t("bots.mentionBtn"))")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(pal.textSecondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
+        return VStack(spacing: 0) {
+            BotQueuedMessagesStrip(
+                messages: queued,
+                onSteer: { item in
+                    Task { await store.steerQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
+                },
+                onRemove: { item in
+                    Task { await store.removeQueuedBotMessage(laneKey: laneKey, messageID: item.id) }
                 }
-                .buttonStyle(.plain)
+            )
 
-                Spacer()
+            VStack(spacing: 6) {
+                TextField(l10n.t("bots.groupComposerPlaceholder"), text: $composer.text, axis: .vertical)
+                    .id(composer.resetID)
+                    .font(.system(size: 14))
+                    .foregroundStyle(pal.text)
+                    .lineLimit(1...4)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        guard canSend else { return }
+                        submitGroupMessage(groupID: group.id)
+                    }
+                    .onChange(of: composer.text) { _, val in
+                        showMentionPicker = val.hasSuffix("@")
+                    }
 
-                let canSend = composer.canSend
-                Button {
-                    submitGroupMessage(groupID: group.id)
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(pal.primaryText)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                HStack(spacing: 6) {
+                    Button {
+                        showMentionPicker.toggle()
+                    } label: {
+                        Text("@ \(l10n.t("bots.mentionBtn"))")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(pal.textSecondary)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pal.surfaceMuted))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    if isStreaming {
+                        if canSend {
+                            Button {
+                                submitGroupMessage(groupID: group.id)
+                            } label: {
+                                Text(l10n.t("chat.queue"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(pal.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(Capsule().fill(pal.primaryBg))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(l10n.t("chat.queue"))
+                        }
+                        Button {
+                            Task { await store.cancelBotGroup(groupID: group.id) }
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.danger))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.stop"))
+                    } else {
+                        Button {
+                            submitGroupMessage(groupID: group.id)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(pal.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(pal.primaryBg.opacity(canSend ? 1 : 0.35)))
+                        }
+                        .disabled(!canSend)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(l10n.t("detail.send"))
+                    }
                 }
-                .disabled(!canSend)
-                .buttonStyle(.plain)
-                .accessibilityLabel(l10n.t("detail.send"))
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(pal.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(pal.surface)
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(pal.border, lineWidth: 1))
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
     }
 
     private func insertMention(_ name: String) {

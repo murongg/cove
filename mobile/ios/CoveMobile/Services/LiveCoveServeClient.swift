@@ -602,11 +602,35 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
 
     // MARK: - HTTP Core
 
+    /// Allowed characters for a single RFC 3986 path segment (excludes `/` so segment boundaries cannot be injected).
+    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+
+    /// Builds a URL from raw path segments, percent-encoding each segment exactly once via
+    /// `URLComponents.percentEncodedPath` (avoiding `URL.appendingPathComponent`'s double-encoding of `%`).
+    public static func buildURL(
+        baseURL: URL,
+        pathSegments: [String],
+        queryItems: [URLQueryItem] = []
+    ) -> URL {
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) ?? URLComponents()
+        let basePercentPath = comps.percentEncodedPath
+        let trimmedBase = basePercentPath.hasSuffix("/") ? String(basePercentPath.dropLast()) : basePercentPath
+        let encodedSegments = pathSegments.map { segment in
+            segment.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? segment
+        }
+        comps.percentEncodedPath = trimmedBase + "/" + encodedSegments.joined(separator: "/")
+        if !queryItems.isEmpty {
+            comps.queryItems = queryItems
+        }
+        return comps.url ?? baseURL
+    }
+
     func send(
         method: String,
         path: String,
         queryItems: [URLQueryItem] = [],
-        body: [String: Any]?
+        body: [String: Any]?,
+        timeout: TimeInterval? = nil
     ) async throws -> Data {
         let targetURL: URL
         if queryItems.isEmpty {
@@ -616,9 +640,29 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
             comps.queryItems = queryItems
             targetURL = comps.url ?? baseURL.appendingPathComponent(path)
         }
+        return try await sendRequest(method: method, url: targetURL, body: body, timeout: timeout)
+    }
+
+    func send(
+        method: String,
+        pathSegments: [String],
+        queryItems: [URLQueryItem] = [],
+        body: [String: Any]?,
+        timeout: TimeInterval? = nil
+    ) async throws -> Data {
+        let targetURL = Self.buildURL(baseURL: baseURL, pathSegments: pathSegments, queryItems: queryItems)
+        return try await sendRequest(method: method, url: targetURL, body: body, timeout: timeout)
+    }
+
+    private func sendRequest(
+        method: String,
+        url targetURL: URL,
+        body: [String: Any]?,
+        timeout: TimeInterval?
+    ) async throws -> Data {
         var req = URLRequest(url: targetURL)
         req.httpMethod = method
-        req.timeoutInterval = 20
+        req.timeoutInterval = timeout ?? 20
         req.setValue("Bearer \(credentials.token)", forHTTPHeaderField: "Authorization")
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

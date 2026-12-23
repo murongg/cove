@@ -165,6 +165,7 @@ public struct InboxView: View {
             .contentMargins(.bottom, 108, for: .scrollContent)
             .refreshable {
                 await store.refreshSnapshot(forceDiffs: true)
+                await store.refreshBotsSnapshot(silent: true)
             }
         }
         .background(pal.stage)

@@ -251,8 +251,36 @@ public struct BotActivityEntry: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public enum BotApprovalClassifier {
+    /// Localized denial keywords across all 8 bundled Cove locales (en, zh-Hans, zh-Hant, ja, ko, es, fr, de).
+    public static let denialKeywords: [String] = [
+        "deny", "decline", "reject", "cancel",
+        "拒绝", "拒絕", "暂缓", "暫緩", "拒否", "거부",
+        "ablehnen", "refuser", "denegar", "rechazar",
+        "取消", "キャンセル", "취소", "abbrechen", "annuler", "cancelar"
+    ]
+
+    /// Classifies whether a Bot approval/decision choice is a denial.
+    /// Binary `[Allow, Deny]` cards treat `suggestions[1]` as the denial option; multi-option cards
+    /// (such as Worker PR `[Approve & Push, Draft PR, Deny]`) rely solely on localized denial keywords
+    /// so intermediate actions like "Draft PR" are never misclassified as denials.
+    public static func isDenial(decision: String, suggestions: [String] = []) -> Bool {
+        let trimmed = decision.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if suggestions.count == 2 {
+            let second = suggestions[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !second.isEmpty, trimmed.caseInsensitiveCompare(second) == .orderedSame {
+                return true
+            }
+        }
+        let lower = trimmed.lowercased()
+        return denialKeywords.contains { lower.contains($0) }
+    }
+}
+
 public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
-    public var id: String { "\(kind)-\(hookID)-\(target)" }
+    public var id: String { connectorID.isEmpty ? kind : connectorID }
+    public var connectorID: String
     public var kind: String
     public var enabled: Bool
     public var target: String
@@ -261,7 +289,19 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
     public var secretRef: String
     public var settings: [String: String]
 
+    private enum CodingKeys: String, CodingKey {
+        case connectorID = "id"
+        case kind
+        case enabled
+        case target
+        case workspace
+        case hookID = "hook_id"
+        case secretRef = "secret_ref"
+        case settings
+    }
+
     public init(
+        connectorID: String = "",
         kind: String,
         enabled: Bool,
         target: String = "",
@@ -270,6 +310,7 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
         secretRef: String = "",
         settings: [String: String] = [:]
     ) {
+        self.connectorID = connectorID
         self.kind = kind
         self.enabled = enabled
         self.target = target
@@ -277,6 +318,18 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
         self.hookID = hookID
         self.secretRef = secretRef
         self.settings = settings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.connectorID = try c.decodeIfPresent(String.self, forKey: .connectorID) ?? ""
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.target = try c.decodeIfPresent(String.self, forKey: .target) ?? ""
+        self.workspace = try c.decodeIfPresent(String.self, forKey: .workspace) ?? ""
+        self.hookID = try c.decodeIfPresent(String.self, forKey: .hookID) ?? ""
+        self.secretRef = try c.decodeIfPresent(String.self, forKey: .secretRef) ?? ""
+        self.settings = try c.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
     }
 
     public var displayName: String {
@@ -311,7 +364,8 @@ public struct BotConnector: Identifiable, Hashable, Codable, Sendable {
         case "zendesk": "Zendesk"
         case "composio": "Composio"
         case "webhook": "Webhook"
-        case "mcp": settings["name"] ?? "Custom MCP"
+        case "mcp":
+            settings["name"].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Custom MCP"
         default: kind.capitalized
         }
     }
@@ -391,7 +445,7 @@ public struct BotCreateOffer: Hashable, Codable, Sendable {
 
 public struct BotMessage: Identifiable, Hashable, Codable, Sendable {
     public var id: String
-    public var kind: String // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot"
+    public var kind: String // "user" | "assistant" | "origin" | "blocked" | "offer_connect" | "offer_create_bot" | "context_reset"
     public var triggerKind: String // "" | "automation" | "look_around"
     public var triggerLabel: String
     public var sender: String
@@ -842,6 +896,20 @@ public struct BotGroup: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct BotQueuedMessage: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var text: String
+    public var sender: String
+    public var createdAtText: String
+
+    public init(id: String, text: String, sender: String = "", createdAtText: String = "") {
+        self.id = id
+        self.text = text
+        self.sender = sender
+        self.createdAtText = createdAtText
+    }
+}
+
 public struct BotsSnapshot: Sendable {
     public var bots: [BotModel]
     public var groups: [BotGroup]
@@ -849,6 +917,7 @@ public struct BotsSnapshot: Sendable {
     public var modes: [String: [BotPermissionOption]]
     public var connectorStatus: [String: String]
     public var activeRuns: [String]
+    public var queues: [String: [BotQueuedMessage]]
     public var repos: [String]
 
     public init(
@@ -858,6 +927,7 @@ public struct BotsSnapshot: Sendable {
         modes: [String: [BotPermissionOption]] = [:],
         connectorStatus: [String: String] = [:],
         activeRuns: [String] = [],
+        queues: [String: [BotQueuedMessage]] = [:],
         repos: [String] = []
     ) {
         self.bots = bots
@@ -866,6 +936,7 @@ public struct BotsSnapshot: Sendable {
         self.modes = modes
         self.connectorStatus = connectorStatus
         self.activeRuns = activeRuns
+        self.queues = queues
         self.repos = repos
     }
 }
@@ -974,9 +1045,9 @@ public struct BotTemplatePreset: Identifiable, Hashable, Sendable {
     public let bgHex: String
 
     public static let all: [BotTemplatePreset] = [
-        BotTemplatePreset(id: "release", titleKey: "bots.tpl.release", purposeKey: "bots.tpl.releaseDesc", avatar: "whale", bgHex: "#CCFBF1"),
-        BotTemplatePreset(id: "review", titleKey: "bots.tpl.review", purposeKey: "bots.tpl.reviewDesc", avatar: "owl", bgHex: "#E0E7FF"),
-        BotTemplatePreset(id: "oncall", titleKey: "bots.tpl.oncall", purposeKey: "bots.tpl.oncallDesc", avatar: "crab", bgHex: "#FFEDD5"),
+        BotTemplatePreset(id: "release-ready", titleKey: "bots.tpl.release", purposeKey: "bots.tpl.releaseDesc", avatar: "whale", bgHex: "#CCFBF1"),
+        BotTemplatePreset(id: "pr-reviewer", titleKey: "bots.tpl.review", purposeKey: "bots.tpl.reviewDesc", avatar: "owl", bgHex: "#E0E7FF"),
+        BotTemplatePreset(id: "oncall-triage", titleKey: "bots.tpl.oncall", purposeKey: "bots.tpl.oncallDesc", avatar: "crab", bgHex: "#FFEDD5"),
         BotTemplatePreset(id: "custom", titleKey: "bots.tpl.custom", purposeKey: "bots.tpl.customDesc", avatar: "otter", bgHex: "#FEF3C7")
     ]
 }
@@ -984,6 +1055,13 @@ public struct BotTemplatePreset: Identifiable, Hashable, Sendable {
 // MARK: - Unified Diff Builder (converts Go git.FileChange old/new content to DiffFile)
 
 public enum BotDiffBuilder {
+    private struct RawDiffEntry {
+        let kind: DiffLine.Kind
+        let oldLine: Int
+        let newLine: Int
+        let text: String
+    }
+
     public static func buildDiffFile(
         name: String,
         path: String,
@@ -994,60 +1072,107 @@ public enum BotDiffBuilder {
         let oldLines = oldContent.isEmpty ? [] : oldContent.components(separatedBy: "\n")
         let newLines = newContent.isEmpty ? [] : newContent.components(separatedBy: "\n")
 
-        var lines: [DiffLine] = []
-        var added = 0
-        var deleted = 0
-
         let diff = newLines.difference(from: oldLines)
         var removedOffsets = Set<Int>()
-        var insertedByOffset: [Int: String] = [:]
+        var insertedOffsets = Set<Int>()
         for change in diff {
             switch change {
             case .remove(let offset, _, _):
                 removedOffsets.insert(offset)
-            case .insert(let offset, let element, _):
-                insertedByOffset[offset] = element
+            case .insert(let offset, _, _):
+                insertedOffsets.insert(offset)
             }
         }
 
-        // Emit readable unified hunk preserving context around changes.
+        // Count total insertions and deletions across the entire file before hunk filtering/capping.
+        let totalAdded = insertedOffsets.count
+        let totalDeleted = removedOffsets.count
+
+        // Build full flat edit stream so edits past line 400 are always discovered and emitted in hunks.
+        var entries: [RawDiffEntry] = []
+        entries.reserveCapacity(oldLines.count + totalAdded)
         var oi = 0
         var ni = 0
-        let maxLines = 400
-        while (oi < oldLines.count || ni < newLines.count) && lines.count < maxLines {
+        while oi < oldLines.count || ni < newLines.count {
             if oi < oldLines.count && removedOffsets.contains(oi) {
-                lines.append(DiffLine(kind: .deletion, lineNumber: oi + 1, text: oldLines[oi]))
-                deleted += 1
+                entries.append(RawDiffEntry(kind: .deletion, oldLine: oi + 1, newLine: ni + 1, text: oldLines[oi]))
                 oi += 1
-            } else if ni < newLines.count && insertedByOffset[ni] != nil {
-                lines.append(DiffLine(kind: .addition, lineNumber: ni + 1, text: newLines[ni]))
-                added += 1
+            } else if ni < newLines.count && insertedOffsets.contains(ni) {
+                entries.append(RawDiffEntry(kind: .addition, oldLine: oi + 1, newLine: ni + 1, text: newLines[ni]))
                 ni += 1
             } else if oi < oldLines.count && ni < newLines.count {
-                lines.append(DiffLine(kind: .context, lineNumber: ni + 1, text: newLines[ni]))
+                entries.append(RawDiffEntry(kind: .context, oldLine: oi + 1, newLine: ni + 1, text: newLines[ni]))
                 oi += 1
                 ni += 1
             } else if oi < oldLines.count {
-                lines.append(DiffLine(kind: .deletion, lineNumber: oi + 1, text: oldLines[oi]))
-                deleted += 1
+                entries.append(RawDiffEntry(kind: .deletion, oldLine: oi + 1, newLine: ni + 1, text: oldLines[oi]))
                 oi += 1
-            } else if ni < newLines.count {
-                lines.append(DiffLine(kind: .addition, lineNumber: ni + 1, text: newLines[ni]))
-                added += 1
+            } else {
+                entries.append(RawDiffEntry(kind: .addition, oldLine: oi + 1, newLine: ni + 1, text: newLines[ni]))
                 ni += 1
             }
         }
 
+        // Group changed indices into merged unified hunks with +/-3 lines of surrounding context.
+        let contextRadius = 3
+        var hunkRanges: [ClosedRange<Int>] = []
+        for idx in entries.indices where entries[idx].kind != .context {
+            let start = max(0, idx - contextRadius)
+            let end = min(entries.count - 1, idx + contextRadius)
+            if let last = hunkRanges.last, start <= last.upperBound + 1 {
+                hunkRanges[hunkRanges.count - 1] = last.lowerBound...max(last.upperBound, end)
+            } else {
+                hunkRanges.append(start...end)
+            }
+        }
+
+        let maxEmittedLines = 400
+        var lines: [DiffLine] = []
+        var firstHunkHeader = "@@ -0,0 +0,0 @@"
+
+        for (hunkIndex, range) in hunkRanges.enumerated() {
+            var oldCount = 0
+            var newCount = 0
+            for idx in range {
+                switch entries[idx].kind {
+                case .context:
+                    oldCount += 1
+                    newCount += 1
+                case .deletion:
+                    oldCount += 1
+                case .addition:
+                    newCount += 1
+                }
+            }
+            let firstEntry = entries[range.lowerBound]
+            let oldStart = oldCount > 0 ? firstEntry.oldLine : max(0, firstEntry.oldLine - 1)
+            let newStart = newCount > 0 ? firstEntry.newLine : max(0, firstEntry.newLine - 1)
+            let header = "@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@"
+            if hunkIndex == 0 {
+                firstHunkHeader = header
+            } else {
+                guard lines.count < maxEmittedLines else { break }
+                lines.append(DiffLine(kind: .context, lineNumber: 0, text: header))
+            }
+
+            for idx in range {
+                guard lines.count < maxEmittedLines else { break }
+                let entry = entries[idx]
+                let lineNum = entry.kind == .deletion ? entry.oldLine : entry.newLine
+                lines.append(DiffLine(kind: entry.kind, lineNumber: lineNum, text: entry.text))
+            }
+            if lines.count >= maxEmittedLines { break }
+        }
+
         let displayName = name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : name
-        let hunk = "@@ -1,\(oldLines.count) +1,\(newLines.count) @@"
         return DiffFile(
             id: path.isEmpty ? displayName : path,
             name: displayName,
             path: path.isEmpty ? displayName : path,
             changeKind: changeKind.isEmpty ? "M" : changeKind,
-            added: added,
-            deleted: deleted,
-            hunkHeader: hunk,
+            added: totalAdded,
+            deleted: totalDeleted,
+            hunkHeader: firstHunkHeader,
             lines: lines
         )
     }

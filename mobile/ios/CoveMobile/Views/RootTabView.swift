@@ -42,10 +42,13 @@ public struct RootTabView: View {
                     switch route {
                     case let .bot(id, initialTab, initialChatID):
                         BotDetailView(store: store, botID: id, initialTab: initialTab, initialChatID: initialChatID)
+                            .id(id)
                     case let .group(id):
                         BotGroupDetailView(store: store, groupID: id)
+                            .id(id)
                     case let .worker(botID, workerID, initialTab):
                         BotWorkerDetailView(store: store, botID: botID, workerID: workerID, initialTab: initialTab)
+                            .id("\(botID):\(workerID)")
                     }
                 }
             }

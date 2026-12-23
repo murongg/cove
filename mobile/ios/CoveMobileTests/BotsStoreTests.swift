@@ -30,6 +30,10 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     var sentChatMessages: [(String, String, String)] = []
     var goalChanges: [(String, BotGoalChange)] = []
     var groupMessages: [(String, String)] = []
+    var cancelledGroupIDs: [String] = []
+    var queueActions: [(String, String, String)] = []
+    var removedConnectors: [(String, String, String)] = []
+    var workerDiffFetchCount = 0
 
     init() {
         let item = BotItem(
@@ -170,7 +174,8 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
     }
 
     func fetchBotWorkerDiff(botID: String, workerID: String) async throws -> [DiffFile] {
-        workerDiffs
+        workerDiffFetchCount += 1
+        return workerDiffs
     }
 
     func resolveBotItem(botID: String, itemID: String, decision: String) async throws {
@@ -220,8 +225,35 @@ private final class SyntheticBotsBackend: CoveBackendClient, @unchecked Sendable
         return grp
     }
 
+    func removeBotConnector(botID: String, kind: String, connectorID: String) async throws {
+        removedConnectors.append((botID, kind, connectorID))
+    }
+
     func sendBotGroupMessage(groupID: String, text: String) async throws {
         groupMessages.append((groupID, text))
+    }
+
+    func cancelBotGroup(groupID: String) async throws {
+        cancelledGroupIDs.append(groupID)
+    }
+
+    func performBotQueueAction(key: String, action: String, messageID: String) async throws {
+        queueActions.append((key, action, messageID))
+    }
+}
+
+@MainActor
+private final class SpyBackgroundTaskManager: CoveBackgroundTaskManaging {
+    var beginCount = 0
+    var endCount = 0
+
+    func begin(name: String, expirationHandler: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier {
+        beginCount += 1
+        return UIBackgroundTaskIdentifier(rawValue: beginCount)
+    }
+
+    func end(_ identifier: UIBackgroundTaskIdentifier) {
+        endCount += 1
     }
 }
 
@@ -284,6 +316,101 @@ struct BotsStoreTests {
         #expect(diff.deleted == 1)
         #expect(diff.lines.contains(where: { $0.kind == .addition && $0.text == "b2" }))
         #expect(diff.lines.contains(where: { $0.kind == .deletion && $0.text == "b" }))
+    }
+
+    @Test func diffBuilderHandlesLargeFilesPastLine400WithUnifiedHunks() {
+        let baseLines = (1...550).map { "line \($0)" }
+        var editedLines = baseLines
+        editedLines[449] = "line 450 edited"
+
+        let singleHunk = BotDiffBuilder.buildDiffFile(
+            name: "big.swift",
+            path: "Sources/big.swift",
+            changeKind: "M",
+            oldContent: baseLines.joined(separator: "\n"),
+            newContent: editedLines.joined(separator: "\n")
+        )
+        #expect(singleHunk.added == 1)
+        #expect(singleHunk.deleted == 1)
+        #expect(singleHunk.hunkHeader == "@@ -447,7 +447,7 @@")
+        #expect(singleHunk.lines.contains(where: { $0.kind == .deletion && $0.lineNumber == 450 && $0.text == "line 450" }))
+        #expect(singleHunk.lines.contains(where: { $0.kind == .addition && $0.lineNumber == 450 && $0.text == "line 450 edited" }))
+        #expect(singleHunk.lines.count == 8)
+
+        // Two separated edits (line 10 and line 450) should emit two hunks separated by a hunk header line.
+        editedLines[9] = "line 10 edited"
+        let multiHunk = BotDiffBuilder.buildDiffFile(
+            name: "big.swift",
+            path: "Sources/big.swift",
+            changeKind: "M",
+            oldContent: baseLines.joined(separator: "\n"),
+            newContent: editedLines.joined(separator: "\n")
+        )
+        #expect(multiHunk.added == 2)
+        #expect(multiHunk.deleted == 2)
+        #expect(multiHunk.lines.contains(where: { $0.kind == .addition && $0.lineNumber == 10 && $0.text == "line 10 edited" }))
+        #expect(multiHunk.lines.contains(where: { $0.kind == .addition && $0.lineNumber == 450 && $0.text == "line 450 edited" }))
+        #expect(multiHunk.lines.contains(where: { $0.kind == .context && $0.lineNumber == 0 && $0.text.hasPrefix("@@ -447,") }))
+
+        // Brand-new 500-line file counts all 500 additions while capping emitted lines to 400.
+        let largeNew = BotDiffBuilder.buildDiffFile(
+            name: "new.swift",
+            path: "Sources/new.swift",
+            changeKind: "A",
+            oldContent: "",
+            newContent: (1...500).map { "new line \($0)" }.joined(separator: "\n")
+        )
+        #expect(largeNew.added == 500)
+        #expect(largeNew.deleted == 0)
+        #expect(largeNew.lines.count == 400)
+    }
+
+    @Test func builtInTemplatePresetIDsMatchGoBackend() {
+        #expect(BotTemplatePreset.all.map(\.id) == ["release-ready", "pr-reviewer", "oncall-triage", "custom"])
+    }
+
+    @Test func approvalDenialClassifierHandlesBinaryMultiOptionAndAllLocales() {
+        // Binary [Allow, Deny] cards classify index 1 as denial regardless of custom label.
+        #expect(BotApprovalClassifier.isDenial(decision: "Deny", suggestions: ["Approve", "Deny"]))
+        #expect(BotApprovalClassifier.isDenial(decision: "Skip", suggestions: ["Proceed", "Skip"]))
+        #expect(!BotApprovalClassifier.isDenial(decision: "Approve", suggestions: ["Approve", "Deny"]))
+
+        // 3-option Worker PR cards must NEVER classify "Draft PR" / "仅推送草稿 PR" as denial.
+        let enPR = ["Approve & Push", "Draft PR", "Deny"]
+        #expect(!BotApprovalClassifier.isDenial(decision: "Approve & Push", suggestions: enPR))
+        #expect(!BotApprovalClassifier.isDenial(decision: "Draft PR", suggestions: enPR))
+        #expect(BotApprovalClassifier.isDenial(decision: "Deny", suggestions: enPR))
+
+        let zhPR = ["批准并推送", "仅推送草稿 PR", "拒绝"]
+        #expect(!BotApprovalClassifier.isDenial(decision: "仅推送草稿 PR", suggestions: zhPR))
+        #expect(BotApprovalClassifier.isDenial(decision: "拒绝", suggestions: zhPR))
+
+        // Localized denial keywords across all 8 bundled locales.
+        let localizedDenials = [
+            "Deny", "Decline", "Reject", "Cancel",
+            "拒绝", "拒絕", "暂缓", "暫緩", "取消",
+            "拒否", "キャンセル",
+            "거부", "취소",
+            "Ablehnen", "Abbrechen",
+            "Refuser", "Annuler",
+            "Denegar", "Rechazar", "Cancelar"
+        ]
+        for word in localizedDenials {
+            #expect(BotApprovalClassifier.isDenial(decision: word), "Expected '\(word)' to be classified as denial")
+        }
+    }
+
+    @Test func urlBuilderEncodesSpecialPathSegmentsExactlyOnce() throws {
+        let base = try #require(URL(string: "http://127.0.0.1:8420"))
+        let url = LiveCoveServeClient.buildURL(
+            baseURL: base,
+            pathSegments: ["api", "v1", "bots", "bot%1/a b#c?d", "chats", "ch/2"],
+            queryItems: [URLQueryItem(name: "id", value: "mcp_2")]
+        )
+        #expect(url.absoluteString == "http://127.0.0.1:8420/api/v1/bots/bot%251%2Fa%20b%23c%3Fd/chats/ch%2F2?id=mcp_2")
+        #expect(!url.absoluteString.contains("%2525"))
+        #expect(!url.absoluteString.contains("%2520"))
+        #expect(!url.absoluteString.contains("%252F"))
     }
 
     @MainActor
@@ -525,6 +652,175 @@ struct BotsStoreTests {
         #expect(seenPaths.contains("PATCH /api/v1/bots/b1/memory/mem-1"))
         #expect(seenPaths.contains("POST /api/v1/bots/b1/automations"))
         #expect(seenPaths.contains("DELETE /api/v1/bots/b1/automations/a2"))
+    }
+
+    @Test func liveClientSupportsMultiInstanceMCPConnectorsQueuesGroupCancelAndTidyTimeout() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockBotsURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        let creds = PairedHostCredentials(baseURL: "http://127.0.0.1:8420", token: "tok", deviceID: "dev1", hostName: "Synth")
+        let client = try LiveCoveServeClient(credentials: creds, session: session)
+
+        var recordedRequests: [(method: String, url: String, timeout: TimeInterval, body: [String: Any]?)] = []
+        MockBotsURLProtocol.handler = { req in
+            let bodyData: Data?
+            if let direct = req.httpBody {
+                bodyData = direct
+            } else if let stream = req.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                var out = Data()
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                bodyData = out
+            } else {
+                bodyData = nil
+            }
+            let parsedBody = bodyData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            recordedRequests.append((
+                method: req.httpMethod ?? "GET",
+                url: req.url?.absoluteString ?? "",
+                timeout: req.timeoutInterval,
+                body: parsedBody
+            ))
+            if req.url?.path == "/api/v1/bots/snapshot" {
+                let json = """
+                {
+                  "bots": [{
+                    "id": "b1", "name": "Whale", "slug": "whale", "provider": "opencode",
+                    "permission_mode": "opencode:plan",
+                    "connectors": [
+                      {"id": "mcp_alpha", "kind": "mcp", "enabled": true, "settings": {"name": "Alpha MCP"}},
+                      {"id": "mcp_beta", "kind": "mcp", "enabled": false, "settings": {"name": "Beta MCP"}}
+                    ],
+                    "chats": [{"id": "c1", "title": "Home", "messages": []}]
+                  }],
+                  "groups": [{"id": "g1", "name": "Crew", "member_bot_ids": ["b1"], "reply_mode": "mention"}],
+                  "modes": {"b1::opencode": [{"ID": "opencode:plan", "Label": "Plan Mode", "Danger": false}]},
+                  "active_runs": ["chat:b1:c1", "grp:g1:b1"],
+                  "queues": {
+                    "chat:b1:c1": [{"id": "rbqm-1", "text": "Follow up later", "sender": "Owner", "created_at": "2026-12-23T00:00:00Z"}],
+                    "grp:g1": [{"id": "rbqm-2", "text": "@Whale check logs", "sender": "Owner"}]
+                  }
+                }
+                """
+                return (200, Data(json.utf8))
+            }
+            return (200, Data("{\"ok\":true}".utf8))
+        }
+
+        let snap = try await client.fetchBotsSnapshot()
+        let connectors = snap.bots[0].connectors
+        #expect(connectors.count == 2)
+        #expect(connectors[0].connectorID == "mcp_alpha")
+        #expect(connectors[0].id == "mcp_alpha")
+        #expect(connectors[0].displayName == "Alpha MCP")
+        #expect(connectors[1].connectorID == "mcp_beta")
+        #expect(connectors[1].id == "mcp_beta")
+        #expect(connectors[0].id != connectors[1].id)
+
+        #expect(snap.activeRuns == ["chat:b1:c1", "grp:g1:b1"])
+        #expect(snap.queues["chat:b1:c1"]?.first?.id == "rbqm-1")
+        #expect(snap.queues["chat:b1:c1"]?.first?.text == "Follow up later")
+        #expect(snap.queues["grp:g1"]?.first?.id == "rbqm-2")
+
+        try await client.configureBotConnector(botID: "b1", connector: connectors[1], secret: "")
+        try await client.removeBotConnector(botID: "b1", kind: "mcp", connectorID: "mcp_beta")
+        try await client.removeBotConnector(botID: "b1", kind: "telegram", connectorID: "")
+        try await client.cancelBotGroup(groupID: "g1")
+        try await client.performBotQueueAction(key: "chat:b1:c1", action: "steer", messageID: "rbqm-1")
+        try await client.tidyBotMemory(botID: "b1")
+        // Verify special path characters are encoded once end-to-end.
+        try await client.sendBotChatMessage(botID: "bot%1/x", chatID: "chat #1", text: "hi")
+
+        let cfgReq = try #require(recordedRequests.first { $0.method == "POST" && $0.url.hasSuffix("/api/v1/bots/b1/connectors") })
+        let cfgObj = try #require(cfgReq.body?["config"] as? [String: Any])
+        #expect(cfgObj["id"] as? String == "mcp_beta")
+
+        #expect(recordedRequests.contains { $0.method == "DELETE" && $0.url == "http://127.0.0.1:8420/api/v1/bots/b1/connectors/mcp?id=mcp_beta" })
+        #expect(recordedRequests.contains { $0.method == "DELETE" && $0.url == "http://127.0.0.1:8420/api/v1/bots/b1/connectors/telegram" })
+        #expect(recordedRequests.contains { $0.method == "POST" && $0.url == "http://127.0.0.1:8420/api/v1/bots/groups/g1/cancel" })
+        #expect(recordedRequests.contains { $0.method == "POST" && $0.url == "http://127.0.0.1:8420/api/v1/bots/queue" && ($0.body?["action"] as? String) == "steer" })
+
+        let tidyReq = try #require(recordedRequests.first { $0.url.hasSuffix("/api/v1/bots/b1/memory/tidy") })
+        #expect(tidyReq.timeout == 120)
+
+        #expect(recordedRequests.contains { $0.url == "http://127.0.0.1:8420/api/v1/bots/bot%251%2Fx/chats/chat%20%231/messages" })
+    }
+
+    @MainActor
+    @Test func storeHandlesStreamingQueueGroupCancelPermissionLabelDisconnectAndBackgroundKeepAlive() async {
+        let backend = SyntheticBotsBackend()
+        let auth = StubBotAuthenticator()
+        let bg = SpyBackgroundTaskManager()
+        let suite = UserDefaults(suiteName: "bots.p2.\(UUID().uuidString)")!
+
+        // Add native permission mode, multi-option PR approval, and group active run.
+        backend.snapshot.modes["bot-1::claude"] = [
+            BotPermissionOption(id: "opencode:plan", label: "Plan Mode")
+        ]
+        backend.snapshot.bots[0].permissionMode = "opencode:plan"
+        backend.snapshot.bots[0].items.append(
+            BotItem(
+                id: "item-pr",
+                num: 8,
+                botID: "bot-1",
+                status: "needs_you",
+                kind: "approval",
+                title: "Push worker PR",
+                suggestions: ["Approve & Push", "Draft PR", "Deny"]
+            )
+        )
+        backend.snapshot.activeRuns = ["chat:bot-1:ch-1", "grp:grp-1:bot-1"]
+        backend.snapshot.queues = ["chat:bot-1:ch-1": [BotQueuedMessage(id: "q-1", text: "Existing queued")]]
+        backend.snapshot.connectorStatus = ["bot-1:mcp_1": "connected"]
+
+        let store = CoveStore(client: backend, authenticator: auth, defaults: suite, backgroundTasks: bg)
+        store.requireFaceIDForApprovals = true
+        await store.refreshSnapshot(silent: true)
+        await store.refreshBotsSnapshot(silent: true)
+
+        // Native permission pill displays matched human label, not raw internal ID.
+        #expect(store.activePermissionDisplayLabel(for: store.bots[0]) == "Plan Mode")
+
+        // "Draft PR" on 3-option card requires Face ID; Japanese "拒否" bypasses Face ID.
+        auth.shouldApprove = false
+        await store.resolveBotItem(botID: "bot-1", itemID: "item-pr", decision: "Draft PR")
+        #expect(auth.promptCount == 1)
+        #expect(backend.resolvedDecisions.isEmpty)
+
+        await store.resolveBotItem(botID: "bot-1", itemID: "item-pr", decision: "拒否")
+        #expect(auth.promptCount == 1) // no additional biometric prompt for denial
+        #expect(backend.resolvedDecisions.count == 1)
+
+        // Sending while streaming enqueues instead of appending a fake user bubble to messages.
+        let initialMsgCount = store.bot(id: "bot-1")?.chats.first?.messages.count ?? 0
+        await store.sendBotChatMessage(botID: "bot-1", chatID: "ch-1", text: "Queued follow-up")
+        #expect(store.bot(id: "bot-1")?.chats.first?.messages.count == initialMsgCount)
+        #expect(store.queuedBotMessages(for: "chat:bot-1:ch-1").first?.id == "q-1")
+
+        // Group streaming & cancel.
+        #expect(store.isBotGroupStreaming(groupID: "grp-1"))
+        await store.cancelBotGroup(groupID: "grp-1")
+        #expect(backend.cancelledGroupIDs == ["grp-1"])
+
+        // Background keep-alive stays active when a Bot is running even with zero running threads.
+        store.threads = []
+        store.approvals = []
+        store.handleSceneDidEnterBackground()
+        #expect(bg.beginCount == 1)
+
+        // disconnectHost clears all transient Bot caches.
+        store.disconnectHost()
+        #expect(store.botModes.isEmpty)
+        #expect(store.botQueues.isEmpty)
+        #expect(store.botConnectorStatus.isEmpty)
+        #expect(store.knownPendingBotItemIDs.isEmpty)
+        #expect(!store.hasLoadedBotsSnapshotOnce)
     }
 
     @MainActor
