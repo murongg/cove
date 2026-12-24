@@ -3,11 +3,13 @@ package coveui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -67,23 +69,32 @@ func TestMessageQuote(t *testing.T) {
 			if err := tt.Click(a.t("chat.removeQuote")); err != nil {
 				t.Fatal(err)
 			}
-			selectQuoteText(t, tt, th.Messages[1].Text)
-			if err := tt.Click(a.t("chat.quote")); err != nil {
-				t.Fatal(err)
+			for _, text := range []string{src.Text, th.Messages[1].Text} {
+				selectQuoteText(t, tt, text)
+				if err := tt.Click(a.t("chat.quote")); err != nil {
+					t.Fatal(err)
+				}
 			}
+			shot("multiple-drafts")
 			tt.Key(0, ui.KeyEnter)
 			tt.Frame()
 			saved := buildSavedMessages(th)
 			if len(saved) < 4 || !strings.Contains(saved[3].Text, "> Anoth") || strings.Contains(saved[3].Text, "synthetic") || !strings.Contains(saved[3].Text, "draft reply") {
 				t.Fatalf("unexpected saved reply: %+v", saved)
 			}
-			if q, _ := splitQuote(saved[3].Text); q.source != providerDisplayName(ProviderCodex) {
-				t.Errorf("source before handoff: %q", q.source)
+			if first, second := strings.Index(saved[3].Text, "#cove-message-mock-user"), strings.Index(saved[3].Text, "#cove-message-mock-response"); first < 0 || second <= first {
+				t.Fatalf("expected both quote sources in selection order, got %q", saved[3].Text)
+			}
+			if quotes, _ := chatquote.Split(saved[3].Text); len(quotes) != 2 || quotes[1].Source != providerDisplayName(ProviderCodex) {
+				t.Errorf("unexpected sources before handoff: %+v", quotes)
 			}
 			if _, ok := tt.Find(a.t("chat.removeQuote")); ok {
 				t.Fatal("quote left on composer")
 			}
 			shot("sent")
+			if n := strings.Count(strings.Join(tt.Texts(), "\n"), a.t("chat.jumpQuote")); n < 2 {
+				t.Fatalf("expected both jump controls, got %d", n)
+			}
 			if err := tt.Click(a.t("chat.jumpQuote")); err != nil {
 				t.Fatal(err)
 			}
@@ -98,10 +109,23 @@ func TestBotMessageQuote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other, err := mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{Kind: "assistant", Text: "Another bot response", BotID: b.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.markBots()
 	tt.Frame()
 	selectQuoteText(t, tt, src.Text)
 	if err := tt.Click(a.t("chat.quote")); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{other.Text, src.Text} {
+		selectQuoteText(t, tt, text)
+		if err := tt.Click(a.t("chat.quote")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tt.Click(a.t("chat.removeQuote")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("explain")
@@ -110,6 +134,9 @@ func TestBotMessageQuote(t *testing.T) {
 	defer func() { close(turn.release); <-turn.done; tt.Frame() }()
 	if !strings.Contains(turn.prompt, "> Sampl") || !strings.Contains(turn.prompt, "explain") || !tt.HasText("explain") {
 		t.Fatalf("unexpected bot prompt %q", turn.prompt)
+	}
+	if strings.Count(turn.prompt, "#cove-message-") != 2 || strings.Index(turn.prompt, "#cove-message-"+other.ID) >= strings.Index(turn.prompt, "#cove-message-"+src.ID) {
+		t.Fatalf("expected two remaining quotes, got %q", turn.prompt)
 	}
 	if err := tt.Click(a.t("chat.jumpQuote")); err != nil {
 		t.Fatal(err)
@@ -177,16 +204,29 @@ func TestMessageQuoteCopyAndJump(t *testing.T) {
 }
 
 func TestMessageQuoteRoundTrip(t *testing.T) {
-	q := messageQuote{id: "mock/source (1)", source: "Mock Bot · 10:21", text: "一段中文🙂\n\n> another line\n@all"}
-	msg := QueuedMessage{Text: q.prompt("reply"), QuotedRefs: []string{"mock.go"}}
+	quotes := chatquote.List{
+		{ID: "mock/source (1)", Source: "Mock Bot · 10:21", Text: "一段中文🙂\n\n> another line\n@all"},
+		{ID: "mock/source (1)", Source: "Mock Bot · 10:21", Text: "Second selection from the same message"},
+		{ID: "mock.go:2", Source: "mock.go:2", Text: "Sample line", File: true},
+	}
+	msg := QueuedMessage{Text: quotes.Prompt("reply"), QuotedRefs: []string{"mock.go"}}
 	queued := restoreQueue(saveQueue([]QueuedMessage{msg}))[0]
-	got, reply := splitQuote(formatPromptDisplay(queued.Text, queued.QuotedRefs))
-	if got != q || reply != "@mock.go reply" {
+	got, reply := chatquote.Split(formatPromptDisplay(queued.Text, queued.QuotedRefs))
+	if reply != "@mock.go reply" || !slices.EqualFunc(got, quotes, func(a, b *chatquote.Quote) bool { return *a == *b }) {
 		t.Fatalf("got %+v, %q", got, reply)
 	}
 	for _, text := range []string{"> normal\n\nreply", "> [x](#cove-message-x)\n> snippet\nunquoted\n\nreply"} {
-		if got, body := splitQuote(text); got.id != "" || body != text {
+		if got, body := chatquote.Split(text); len(got) != 0 || body != text {
 			t.Fatalf("changed ordinary text %q", text)
 		}
+	}
+
+	a, _ := newHeadlessApp(false, "en")
+	defer a.Close()
+	th, tab := a.activeThread(), a.activeTab()
+	th.Queue = []QueuedMessage{queued}
+	a.editQueuedMessage(tab, th, 0)
+	if tab.ComposerInput != "reply" || tab.quote.take(tab.ComposerInput) != msg.Text {
+		t.Fatal("queue edit did not restore all quote drafts")
 	}
 }

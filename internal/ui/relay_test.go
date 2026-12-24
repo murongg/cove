@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cove/internal/agent"
+	"cove/internal/chatquote"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -36,7 +37,7 @@ func TestRelayMessages(t *testing.T) {
 			localMode := local.Mode
 			localTab := a.activeTab()
 			localTab.ComposerInput = "Local unsent"
-			quote := messageQuote{id: "mock-reply", source: "Mock", text: "API ready"}
+			quote := chatquote.List{{ID: "mock-reply", Source: "Mock", Text: "API ready"}}
 			localTab.quote.signal().Set(quote)
 			var attempts atomic.Int32
 			mux := http.NewServeMux()
@@ -113,7 +114,7 @@ func TestRelayMessages(t *testing.T) {
 			tester.Advance(time.Second)
 			click(a.t("hosts.local") + " · Frontend")
 			click(a.t("relay.send"))
-			if len(local.Messages) < 2 || local.Messages[1].Text != "Mock API received" || !local.Messages[1].IsUser || local.Mode != localMode || localTab.ComposerInput != "Local unsent" || localTab.quote.signal().Peek() != quote {
+			if len(local.Messages) < 2 || local.Messages[1].Text != "Mock API received" || !local.Messages[1].IsUser || local.Mode != localMode || localTab.ComposerInput != "Local unsent" || localTab.quote.signal().Peek().Prompt("") != quote.Prompt("") {
 				t.Fatal("remote reply was not forwarded to local thread with original draft and permissions intact")
 			}
 		})

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 )
 
 type botMessageEdit struct {
@@ -51,8 +52,8 @@ func (a *App) beginBotEdit(msgID string) bool {
 func (a *App) startBotEdit(edit *botMessageEdit, text string, attachments []Attachment) {
 	st := a.bots
 	edit.previous = st.saveDraft()
-	q, body := splitQuote(text)
-	st.loadDraft(&botDraft{text: body, quoted: q, composerAttachments: attachments, edit: edit})
+	quotes, body := chatquote.Split(text)
+	st.loadDraft(&botDraft{text: body, quoted: quotes, composerAttachments: attachments, edit: edit})
 	a.markBots()
 	area := st.quote.area
 	a.uiCtx.Post(func() {

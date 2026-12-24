@@ -22,6 +22,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 	"cove/internal/components"
 	"cove/internal/config"
 	"cove/internal/extsync"
@@ -2926,8 +2927,8 @@ func formatPromptDisplay(text string, refs []string) string {
 		return displayText
 	}
 	if displayText != "" {
-		q, body := splitQuote(displayText)
-		return q.prompt(strings.Join(tags, " ") + " " + body)
+		quotes, body := chatquote.Split(displayText)
+		return quotes.Prompt(strings.Join(tags, " ") + " " + body)
 	}
 	return strings.Join(tags, " ")
 }
@@ -2941,7 +2942,7 @@ func (a *App) sendMessageInTab(pane *ChatPane, tab *ChatTab) {
 			a.checkHistoryDir(th, func() {
 				current, _, mounted := a.findPaneAndTab(pane.ID, tab.ID)
 				if current != pane || mounted != tab || tab.ThreadID != th.ID || pane.currentTab() != tab ||
-					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change || tab.quote.signal().Peek() != quote ||
+					tab.ComposerInput != text || tab.edit != edit || tab.pendingSwitch != change || !slices.Equal(tab.quote.signal().Peek(), quote) ||
 					!slices.Equal(refs, tab.QuotedRefs) || !slices.EqualFunc(atts, tab.Attachments, func(x, y Attachment) bool { return x.ID == y.ID && x.Path == y.Path }) {
 					return
 				}
@@ -2984,7 +2985,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	goalCommand := agent.IsGoalCommand(agent.Provider(t.Provider), text)
 	if goalCommand {
-		if len(atts) > 0 || len(refs) > 0 || tab.quote.signal().Peek().id != "" {
+		if len(atts) > 0 || len(refs) > 0 || len(tab.quote.signal().Peek()) > 0 {
 			a.toast(a.t("goal.textOnly"))
 			return
 		}
@@ -2996,7 +2997,7 @@ func (a *App) sendCheckedMessage(pane *ChatPane, tab *ChatTab) {
 	}
 	a.setThreadUnread(t, false)
 	if tab.edit != nil {
-		a.sendMessageEdit(tab, t, QueuedMessage{Text: tab.quote.signal().Peek().prompt(text), QuotedRefs: refs, Attachments: atts})
+		a.sendMessageEdit(tab, t, QueuedMessage{Text: tab.quote.signal().Peek().Prompt(text), QuotedRefs: refs, Attachments: atts})
 		return
 	}
 	text = tab.quote.take(text)
@@ -3142,8 +3143,8 @@ func (a *App) editQueuedMessage(tab *ChatTab, t *Thread, idx int) {
 	qm := t.Queue[idx]
 	t.Queue = slices.Delete(t.Queue, idx, idx+1)
 	a.publishQueue(t)
-	q, body := splitQuote(qm.Text)
-	tab.quote.signal().Set(q)
+	quotes, body := chatquote.Split(qm.Text)
+	tab.quote.signal().Set(quotes)
 	tab.ComposerInput = body
 	tab.QuotedRefs = append([]string(nil), qm.QuotedRefs...)
 	tab.Attachments = cloneAttachments(qm.Attachments)

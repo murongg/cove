@@ -11,6 +11,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 )
 
 // BotQueuedMessage is a pending prompt waiting for an active remote Bot chat,
@@ -397,6 +398,10 @@ func (h *botsHub) drainWorkerQueue(botID, workerID string) {
 }
 
 func stripLeadingBotQuote(text string) string {
+	// The Bot manager handles Cove quotes. This fallback is for legacy Markdown.
+	if quotes, _ := chatquote.Split(text); len(quotes) > 0 {
+		return text
+	}
 	lines := strings.Split(text, "\n")
 	i := 0
 	for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {

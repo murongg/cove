@@ -3,12 +3,13 @@ package coveui
 import (
 	"fmt"
 	"math"
-	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 	"cove/internal/components"
 
 	s "github.com/egoist/mygo/style"
@@ -16,77 +17,35 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-type messageQuote struct {
-	id, source, text string
-	file             bool
-}
-
-// Keep the reference readable through the existing plain-text queue, history and agent APIs.
-const (
-	quoteLink     = "](#cove-message-"
-	fileQuoteLink = "](#cove-file-"
-)
-
-func (q messageQuote) prompt(reply string) string {
-	if q.id == "" {
-		return reply
-	}
-	link := quoteLink
-	if q.file {
-		link = fileQuoteLink
-	}
-	return "> [" + q.source + link + url.QueryEscape(q.id) + ")\n> " + strings.ReplaceAll(q.text, "\n", "\n> ") + "\n\n" + reply
-}
-
-func splitQuote(text string) (messageQuote, string) {
-	if !strings.HasPrefix(text, "> [") {
-		return messageQuote{}, text
-	}
-	header, rest, ok := strings.Cut(text[3:], ")\n> ")
-	msgIdx := strings.LastIndex(header, quoteLink)
-	fileIdx := strings.LastIndex(header, fileQuoteLink)
-	link, isFile, linkLen := msgIdx, false, len(quoteLink)
-	if fileIdx > msgIdx {
-		link, isFile, linkLen = fileIdx, true, len(fileQuoteLink)
-	}
-	if !ok || link <= 0 || strings.Contains(header, "\n") {
-		return messageQuote{}, text
-	}
-	id, err := url.QueryUnescape(header[link+linkLen:])
-	block, reply, _ := strings.Cut(rest, "\n\n")
-	if err != nil || id == "" || strings.TrimSpace(block) == "" {
-		return messageQuote{}, text
-	}
-	lines := strings.Split(block, "\n")
-	for i := 1; i < len(lines); i++ {
-		line, quoted := strings.CutPrefix(lines[i], "> ")
-		if !quoted {
-			return messageQuote{}, text
-		}
-		lines[i] = line
-	}
-	return messageQuote{id: id, source: header[:link], text: strings.Join(lines, "\n"), file: isFile}, reply
-}
-
 type quoteComposer struct {
-	draft  *ui.Signal[messageQuote]
+	draft  *ui.Signal[chatquote.List]
 	area   *ui.TextAreaElement
-	jump   func(messageQuote) bool
+	jump   func(*chatquote.Quote) bool
 	scroll *ui.ScrollState
 	key    string
 }
 
-func (qc *quoteComposer) signal() *ui.Signal[messageQuote] {
+func (qc *quoteComposer) signal() *ui.Signal[chatquote.List] {
 	if qc.draft == nil {
-		qc.draft = ui.NewSignal(messageQuote{})
+		qc.draft = ui.NewSignalFunc(chatquote.List(nil), slices.Equal)
 	}
 	return qc.draft
 }
 
 func (qc *quoteComposer) take(text string) string {
-	q := qc.signal().Peek()
-	qc.draft.Set(messageQuote{})
-	return q.prompt(text)
+	quotes := qc.signal().Peek()
+	qc.draft.Set(nil)
+	return quotes.Prompt(text)
+}
+
+func (qc *quoteComposer) add(q chatquote.Quote) {
+	draft := qc.signal()
+	// Bot drafts and pending sends retain snapshots of this slice.
+	draft.Set(append(slices.Clone(draft.Peek()), &q))
+	if qc.area != nil && qc.area.Valid() {
+		qc.area.Focus()
+		qc.area.SetTextSelection(math.MaxInt, math.MaxInt)
+	}
 }
 
 func (a *App) botQuoteSelection(pal components.Palette, doc ui.Element, m bots.BotMessage, sender string) {
@@ -152,11 +111,7 @@ func (a *App) quoteSelection(pal components.Palette, doc ui.Element, qc *quoteCo
 					if !created.IsZero() {
 						label += " · " + created.Local().Format("15:04")
 					}
-					qc.signal().Set(messageQuote{id: id, source: label, text: text})
-					if qc.area != nil && qc.area.Valid() {
-						qc.area.Focus()
-						qc.area.SetTextSelection(math.MaxInt, math.MaxInt)
-					}
+					qc.add(chatquote.Quote{ID: id, Source: label, Text: text})
 				})
 				components.GhostButton(pal, a.t("chat.copyResponse"), icons.copyIcon, pal.TextSecondary, false).Key("copy-selection-" + key).KeepFocus().OnClick(func() {
 					c.WriteClipboard(text)
@@ -176,17 +131,25 @@ func selectableMessage(text string, color s.Color) ui.Element {
 func (a *App) renderQuoteDraft(pal components.Palette, key string, qc *quoteComposer) {
 	qc.key = key
 	ui.Dynamic(func() {
-		q := qc.signal().Get()
-		if q.id != "" {
-			a.renderQuote(pal, key, qc, q, true)
+		quotes := qc.signal().Get()
+		if len(quotes) == 0 {
+			return
 		}
+		ui.ScrollView().Key("reply-list-"+key).Style(s.Width(s.Fill), s.MaxHeight(144), s.Gap(4)).Children(func() {
+			for _, q := range quotes {
+				a.renderQuote(pal, fmt.Sprintf("%s-%p", key, q), qc, q, func() {
+					current := slices.Clone(qc.draft.Peek())
+					qc.draft.Set(slices.DeleteFunc(current, func(item *chatquote.Quote) bool { return item == q }))
+				})
+			}
+		})
 	})
 }
 
-func (a *App) renderQuote(pal components.Palette, key string, qc *quoteComposer, q messageQuote, draft bool) {
+func (a *App) renderQuote(pal components.Palette, key string, qc *quoteComposer, q *chatquote.Quote, remove func()) {
 	jumpLabel := a.t("chat.jumpQuote")
 	missingMsg := a.t("chat.quoteMissing")
-	if q.file {
+	if q.File {
 		jumpLabel = a.t("chat.jumpQuoteFile")
 		missingMsg = a.t("chat.quoteFileMissing")
 	}
@@ -199,22 +162,22 @@ func (a *App) renderQuote(pal components.Palette, key string, qc *quoteComposer,
 		})
 		btn.Children(func() {
 			ui.Column().Style(s.MinWidth(0), s.Gap(3)).Children(func() {
-				if q.file {
+				if q.File {
 					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0)).Children(func() {
 						ui.Icon(icons.fileCode).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
-						ui.Text(q.source).Style(s.SingleLine(true), s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.MinWidth(0))
+						ui.Text(q.Source).Style(s.SingleLine(true), s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.MinWidth(0))
 					})
 				} else {
-					ui.Text(q.source).Style(s.SingleLine(true), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary))
+					ui.Text(q.Source).Style(s.SingleLine(true), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary))
 				}
-				text := ui.Text(q.text).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-				if draft {
+				text := ui.Text(q.Text).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				if remove != nil {
 					text.Style(s.MaxLines(2))
 				}
 			})
 		})
-		if draft {
-			components.IconButton(pal, a.t("chat.removeQuote"), icons.closeX, false).Key("remove-reply-" + key).OnClick(func() { qc.draft.Set(messageQuote{}) })
+		if remove != nil {
+			components.IconButton(pal, a.t("chat.removeQuote"), icons.closeX, false).Key("remove-reply-" + key).KeepFocus().OnClick(remove)
 		}
 	})
 }
@@ -230,7 +193,7 @@ func (a *App) quoteFileSelection(t *Thread, path, text string, startLine, endLin
 	if target == "" || source == "" {
 		return
 	}
-	q := messageQuote{id: target, source: source, text: text, file: true}
+	q := chatquote.Quote{ID: target, Source: source, Text: text, File: true}
 	tab := a.activeTab()
 	if tab != nil && t != nil && tab.ThreadID != t.ID {
 		if match := a.findTabForThread(t.ID); match != nil {
@@ -238,15 +201,11 @@ func (a *App) quoteFileSelection(t *Thread, path, text string, startLine, endLin
 		}
 	}
 	if tab == nil || tab.ViewMode != 0 {
-		a.writeClipboardText(strings.TrimRight(q.prompt(""), "\n"))
+		a.writeClipboardText(strings.TrimRight(chatquote.List{&q}.Prompt(""), "\n"))
 		a.showToast(a.t("chat.quoteCopied"))
 		return
 	}
-	tab.quote.signal().Set(q)
-	if tab.quote.area != nil && tab.quote.area.Valid() {
-		tab.quote.area.Focus()
-		tab.quote.area.SetTextSelection(math.MaxInt, math.MaxInt)
-	}
+	tab.quote.add(q)
 }
 
 func (a *App) findTabForThread(threadID string) *ChatTab {

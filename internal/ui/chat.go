@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"cove/internal/agent"
+	"cove/internal/chatquote"
 	"cove/internal/components"
 	"cove/internal/i18n"
 	"cove/internal/remote"
@@ -166,11 +167,11 @@ func (a *App) renderChatPane(pal components.Palette, pane *ChatPane, topLeft, to
 							list.FollowEnd().Key("scroll-" + tab.ID).TrackScroll(st)
 							pane.chatList = list
 							tab.quote.scroll = st
-							tab.quote.jump = func(q messageQuote) bool {
-								if q.file {
-									return a.jumpToFileQuote(t, q.id)
+							tab.quote.jump = func(q *chatquote.Quote) bool {
+								if q.File {
+									return a.jumpToFileQuote(t, q.ID)
 								}
-								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == q.id })
+								i := slices.IndexFunc(t.Messages, func(m *Message) bool { return m.ID == q.ID })
 								if i < 0 {
 									return false
 								}
@@ -2088,9 +2089,9 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 							return collectThreadImages(t)
 						})
 					}
-					q, text := splitQuote(m.Text)
-					if q.id != "" {
-						a.renderQuote(pal, pane.ID+"-"+tab.ID+"-"+m.ID, &tab.quote, q, false)
+					quotes, text := chatquote.Split(m.Text)
+					for i, q := range quotes {
+						a.renderQuote(pal, fmt.Sprintf("%s-%s-%s-%d", pane.ID, tab.ID, m.ID, i), &tab.quote, q, nil)
 					}
 					if strings.TrimSpace(text) != "" {
 						wt := ""
@@ -4485,7 +4486,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 									return true
 								}
 							}
-							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && tab.quote.signal().Peek().id == "" {
+							if k.Key == ui.KeyUp && k.Mods == 0 && composerSig.Peek() == "" && len(tab.Attachments) == 0 && len(tab.QuotedRefs) == 0 && len(tab.quote.signal().Peek()) == 0 {
 								return a.beginMessageEdit(pane, tab, t, a.editableMessage(tab, t))
 							}
 							if k.Key != ui.KeyEnter {

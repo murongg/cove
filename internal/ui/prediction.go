@@ -19,7 +19,7 @@ func (th *Thread) stopPrediction() {
 func (a *App) predictionSource(tab *ChatTab, th *Thread) *Message {
 	if !a.InputPredictions || tab == nil || tab.ThreadID != th.ID || tab.HostURL != "" ||
 		tab.edit != nil || tab.pendingSwitch != nil || tab.ComposerInput != "" || len(tab.Attachments) > 0 ||
-		len(tab.QuotedRefs) > 0 || tab.quote.signal().Peek().id != "" || th.Status != StatusReady ||
+		len(tab.QuotedRefs) > 0 || len(tab.quote.signal().Peek()) > 0 || th.Status != StatusReady ||
 		th.RunHandle != nil || len(th.Queue) > 0 || len(th.Messages) == 0 {
 		return nil
 	}

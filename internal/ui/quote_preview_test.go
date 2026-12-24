@@ -8,9 +8,20 @@ import (
 	"testing"
 	"time"
 
+	"cove/internal/chatquote"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
+
+func requireDraftQuote(t *testing.T, tab *ChatTab, count int) *chatquote.Quote {
+	t.Helper()
+	quotes := tab.quote.signal().Peek()
+	if len(quotes) != count {
+		t.Fatalf("got %d draft quotes, want %d", len(quotes), count)
+	}
+	return quotes[count-1]
+}
 
 func TestLocateMarkdownSelection(t *testing.T) {
 	rawMD := strings.Join([]string{
@@ -118,15 +129,15 @@ func TestFileQuoteRoundTrip(t *testing.T) {
 		if src != tc.wantSrc {
 			t.Fatalf("source = %q, want %q", src, tc.wantSrc)
 		}
-		q := messageQuote{id: target, source: src, text: "First line\n\nSecond line", file: true}
-		prompt := q.prompt("Please revise this")
-		if !strings.Contains(prompt, fileQuoteLink) {
+		q := chatquote.Quote{ID: target, Source: src, Text: "First line\n\nSecond line", File: true}
+		prompt := chatquote.List{&q}.Prompt("Please revise this")
+		if !strings.Contains(prompt, "#cove-file-") {
 			t.Fatalf("expected file quote link in prompt %q", prompt)
 		}
 		msg := QueuedMessage{Text: prompt, QuotedRefs: []string{"mock.go"}}
 		restored := restoreQueue(saveQueue([]QueuedMessage{msg}))[0]
-		got, reply := splitQuote(formatPromptDisplay(restored.Text, restored.QuotedRefs))
-		if got != q || reply != "@mock.go Please revise this" {
+		got, reply := chatquote.Split(formatPromptDisplay(restored.Text, restored.QuotedRefs))
+		if len(got) != 1 || *got[0] != q || reply != "@mock.go Please revise this" {
 			t.Fatalf("round-trip got %+v, %q; want %+v", got, reply, q)
 		}
 	}
@@ -188,8 +199,8 @@ func TestMarkdownPreviewSelectionQuoteAndAnnotate(t *testing.T) {
 			if tab.ComposerInput != "draft note" {
 				t.Fatalf("composer not focused or draft lost: %q", tab.ComposerInput)
 			}
-			q := tab.quote.signal().Peek()
-			if !q.file || q.source != "docs/plan.md:3" || !strings.Contains(q.text, "Use") {
+			q := requireDraftQuote(t, tab, 1)
+			if !q.File || q.Source != "docs/plan.md:3" || !strings.Contains(q.Text, "Use") {
 				t.Fatalf("unexpected file quote draft: %+v", q)
 			}
 			shot("draft")
@@ -270,8 +281,8 @@ func TestMarkdownPreviewSelectionQuoteAndAnnotate(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.Frame()
-			q2 := tab.quote.signal().Peek()
-			if !q2.file || q2.source != "docs/plan.md:5" || !strings.Contains(q2.text, "Confir") {
+			q2 := requireDraftQuote(t, tab, 1)
+			if !q2.File || q2.Source != "docs/plan.md:5" || !strings.Contains(q2.Text, "Confir") {
 				t.Fatalf("context-menu quote = %+v", q2)
 			}
 
@@ -335,8 +346,8 @@ func TestDiffViewLineSelectionQuote(t *testing.T) {
 			t.Fatalf("dark=%v: click Quote in diff toolbar: %v", dark, err)
 		}
 		tt.Frame()
-		q := tab.quote.signal().Peek()
-		if !q.file || q.source != "pkg/sample.go:1–2" || q.text != "new line one\nnew line two" {
+		q := requireDraftQuote(t, tab, 1)
+		if !q.File || q.Source != "pkg/sample.go:1–2" || q.Text != "new line one\nnew line two" {
 			t.Fatalf("dark=%v: unexpected new-side diff quote: %+v", dark, q)
 		}
 
@@ -347,8 +358,8 @@ func TestDiffViewLineSelectionQuote(t *testing.T) {
 			t.Fatalf("dark=%v: click Quote for old side: %v", dark, err)
 		}
 		tt.Frame()
-		qOld := tab.quote.signal().Peek()
-		if !qOld.file || qOld.source != "pkg/sample.go:1 (old)" || qOld.text != "old line one" {
+		qOld := requireDraftQuote(t, tab, 2)
+		if !qOld.File || qOld.Source != "pkg/sample.go:1 (old)" || qOld.Text != "old line one" {
 			t.Fatalf("dark=%v: unexpected old-side diff quote: %+v", dark, qOld)
 		}
 
@@ -395,8 +406,8 @@ func TestMarkdownPreviewAmbiguousSelectionQuotesWithoutLineNumber(t *testing.T) 
 		t.Fatal(err)
 	}
 	tt.Frame()
-	q := tab.quote.signal().Peek()
-	if !q.file || q.source != "docs/notes.md" || !strings.Contains(q.text, "Repea") {
+	q := requireDraftQuote(t, tab, 1)
+	if !q.File || q.Source != "docs/notes.md" || !strings.Contains(q.Text, "Repea") {
 		t.Fatalf("unexpected ambiguous quote: %+v", q)
 	}
 }
@@ -441,8 +452,8 @@ func TestMarkdownPreviewRichConstructsAndSelectAllMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	q := tab.quote.signal().Peek()
-	if !q.file || q.source != "docs/plan.md:3" {
+	q := requireDraftQuote(t, tab, 1)
+	if !q.File || q.Source != "docs/plan.md:3" {
 		t.Fatalf("expected docs/plan.md:3 for abbreviated-link paragraph, got %+v", q)
 	}
 
@@ -452,8 +463,8 @@ func TestMarkdownPreviewRichConstructsAndSelectAllMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	q = tab.quote.signal().Peek()
-	if !q.file || q.source != "docs/plan.md:6" {
+	q = requireDraftQuote(t, tab, 2)
+	if !q.File || q.Source != "docs/plan.md:6" {
 		t.Fatalf("expected docs/plan.md:6 for blockquote, got %+v", q)
 	}
 
@@ -463,8 +474,8 @@ func TestMarkdownPreviewRichConstructsAndSelectAllMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	q = tab.quote.signal().Peek()
-	if !q.file || q.source != "docs/plan.md:10" {
+	q = requireDraftQuote(t, tab, 3)
+	if !q.File || q.Source != "docs/plan.md:10" {
 		t.Fatalf("expected docs/plan.md:10 for table cell, got %+v", q)
 	}
 
@@ -487,8 +498,8 @@ func TestMarkdownPreviewRichConstructsAndSelectAllMenu(t *testing.T) {
 		t.Fatalf("choose Quote after Select All: %v", err)
 	}
 	tt.Frame()
-	qAll := tab.quote.signal().Peek()
-	if !qAll.file || !strings.HasPrefix(qAll.source, "docs/plan.md") || !strings.Contains(qAll.text, "架构评审计划") {
+	qAll := requireDraftQuote(t, tab, 4)
+	if !qAll.File || !strings.HasPrefix(qAll.Source, "docs/plan.md") || !strings.Contains(qAll.Text, "架构评审计划") {
 		t.Fatalf("unexpected Select All quote: %+v", qAll)
 	}
 }
@@ -576,9 +587,9 @@ func TestDiffViewGutterClickFloatingBarAndDismiss(t *testing.T) {
 	// Click it via its label position inside the floating bar row (same Y as Copy).
 	tt.ClickAt(ui.Point{X: copyRect.X - 140, Y: copyRect.Center().Y})
 	tt.Frame()
-	q := tab.quote.signal().Peek()
+	q := requireDraftQuote(t, tab, 1)
 	wantSrc := formatFileQuoteSource("pkg/sample.go", wantStart, wantStart, false)
-	if !q.file || q.source != wantSrc || q.text != wantText {
+	if !q.File || q.Source != wantSrc || q.Text != wantText {
 		t.Fatalf("expected floating bar Quote to insert %s (%q), got %+v", wantSrc, wantText, q)
 	}
 	if _, stillOpen := tt.Find(a.t("chat.copyResponse")); stillOpen {

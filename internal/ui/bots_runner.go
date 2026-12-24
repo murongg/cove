@@ -1094,9 +1094,7 @@ func (a *App) startBotGroupTurnWithAttachments(groupID, userText string, atts []
 		Attachments: attPaths,
 	})
 	a.markOutgoingBubble(user.ID)
-	// Only mentions in the reply should address group members.
-	_, reply := splitQuote(userText)
-	responders := mgr.ResolveGroupResponders(groupID, reply)
+	responders := mgr.ResolveGroupResponders(groupID, userText)
 	for _, b := range responders {
 		a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, "", atts)
 	}

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"cove/internal/chatquote"
 )
 
 // CreateBotInput captures parameters for creating a new persistent Bot.
@@ -3426,7 +3428,9 @@ func (m *Manager) ResolveGroupResponders(groupID, text string) []*Bot {
 			members = append(members, b)
 		}
 	}
-	responders, _ := ExtractMentionedBots(members, text)
+	// Only mentions in the reply should address group members.
+	_, reply := chatquote.Split(text)
+	responders, _ := ExtractMentionedBots(members, reply)
 	if len(responders) == 0 && len(g.MemberBotIDs) > 0 {
 		targetID := g.MemberBotIDs[0]
 		if g.ReplyMode != "" && g.ReplyMode != "mention" {
@@ -3719,7 +3723,8 @@ func (m *Manager) RouteGroupMessageWithAttachments(groupID, senderName, text str
 			members = append(members, b)
 		}
 	}
-	responders, _ := ExtractMentionedBots(members, text)
+	_, reply := chatquote.Split(text)
+	responders, _ := ExtractMentionedBots(members, reply)
 	if len(responders) == 0 && len(g.MemberBotIDs) > 0 {
 		targetID := g.MemberBotIDs[0]
 		if g.ReplyMode != "" && g.ReplyMode != "mention" {

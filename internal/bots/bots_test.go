@@ -438,6 +438,13 @@ func TestCronSchedulerItemsReassignWorkersAndGroups(t *testing.T) {
 	if err != nil || len(responders) != 2 {
 		t.Fatalf("expected 2 responders on dual @mention, got %v err=%v", responders, err)
 	}
+	quoted := "> [Mock](#cove-message-first)\n> @all\n\n> [Mock](#cove-message-second)\n> @Scout\n\n@Reviewer check this"
+	if live := mgr.ResolveGroupResponders(grp.ID, quoted); len(live) != 1 || live[0].ID != reviewer.ID {
+		t.Fatalf("live routing should ignore both quotes, got %v", live)
+	}
+	if saved, err := mgr.RouteGroupMessage(grp.ID, "Owner", quoted); err != nil || len(saved) != 1 || saved[0] != reviewer.ID {
+		t.Fatalf("persisted routing should ignore both quotes, got %v err=%v", saved, err)
+	}
 	allResp := mgr.ResolveGroupResponders(grp.ID, "@全体成员 同步一下进展")
 	if len(allResp) != 2 {
 		t.Fatalf("expected 2 responders on @全体成员, got %d", len(allResp))

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -141,12 +142,18 @@ func TestBotDraftSwitchDuringEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := messageQuote{id: "source", source: "Mock", text: "Previous question"}
-	if _, err := mgr.AppendChatMessage(b.ID, id, bots.BotMessage{Kind: "user", Sender: "Owner · Cove", Text: q.prompt("Question")}); err != nil {
+	quotes := chatquote.List{
+		{ID: "source", Source: "Mock", Text: "Previous question"},
+		{ID: "another", Source: "Mock", Text: "Another question"},
+	}
+	if _, err := mgr.AppendChatMessage(b.ID, id, bots.BotMessage{Kind: "user", Sender: "Owner · Cove", Text: quotes.Prompt("Question")}); err != nil {
 		t.Fatal(err)
 	}
 	st := a.bots
-	original := messageQuote{id: "draft", source: "Mock", text: "Draft quote"}
+	original := chatquote.List{
+		{ID: "draft", Source: "Mock", Text: "Draft quote"},
+		{ID: "draft", Source: "Mock", Text: "Another draft quote"},
+	}
 	st.quote.signal().Set(original)
 	st.composerDraft.Set("Unsent")
 	a.markBots()
@@ -155,14 +162,14 @@ func TestBotDraftSwitchDuringEdit(t *testing.T) {
 		t.Helper()
 		a.openBotChat(b.ID, other.ID)
 		tt.Frame()
-		if st.quote.signal().Peek().id != "" || st.edit != nil || st.composerDraft.Peek() != "" {
+		if len(st.quote.signal().Peek()) > 0 || st.edit != nil || st.composerDraft.Peek() != "" {
 			t.Fatal("draft leaked into other chat")
 		}
 		a.openBotChat(b.ID, id)
 		tt.Frame()
 	}
 	switchBack()
-	if st.quote.signal().Peek() != original || !tt.HasText(original.text) {
+	if st.quote.signal().Peek().Prompt("") != original.Prompt("") || !tt.HasText(original[1].Text) {
 		t.Error("lost draft quote")
 	}
 	if err := tt.Click(a.t("chat.editLast")); err != nil {
@@ -174,11 +181,11 @@ func TestBotDraftSwitchDuringEdit(t *testing.T) {
 	tt.Frame()
 	a.setActivePage("bots")
 	tt.Frame()
-	if st.edit == nil || !tt.HasText(a.t("chat.editing")) || st.composerDraft.Peek() != "Question revised" || st.quote.signal().Peek() != q {
+	if st.edit == nil || !tt.HasText(a.t("chat.editing")) || st.composerDraft.Peek() != "Question revised" || st.quote.signal().Peek().Prompt("") != quotes.Prompt("") {
 		t.Fatal("lost edit on switch")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if st.composerDraft.Peek() != "Unsent" || st.quote.signal().Peek() != original {
+	if st.composerDraft.Peek() != "Unsent" || st.quote.signal().Peek().Prompt("") != original.Prompt("") {
 		t.Fatal("cancel lost previous draft")
 	}
 }
@@ -238,13 +245,13 @@ func TestBotQueueEditPreservesDraft(t *testing.T) {
 	st := a.bots
 	st.composerDraft.Set("Unsent")
 	st.composerAttachments = []Attachment{{ID: "mock", Path: "/mock/test.txt", Name: "test.txt"}}
-	q := messageQuote{id: "source", source: "Mock", text: "Unsent quote"}
-	st.quote.signal().Set(q)
+	quotes := chatquote.List{{ID: "source", Source: "Mock", Text: "Unsent quote"}}
+	st.quote.signal().Set(quotes)
 	a.enqueueBotMessage(key, QueuedMessage{Text: "Pending"})
 	tt.Frame()
 	check := func() {
 		t.Helper()
-		if st.composerDraft.Peek() != "Unsent" || len(st.composerAttachments) != 1 || st.quote.signal().Peek() != q {
+		if st.composerDraft.Peek() != "Unsent" || len(st.composerAttachments) != 1 || st.quote.signal().Peek().Prompt("") != quotes.Prompt("") {
 			t.Fatal("previous draft was overwritten")
 		}
 	}

@@ -14,6 +14,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/chatquote"
 	"cove/internal/components"
 	"cove/internal/core"
 	"cove/internal/git"
@@ -477,7 +478,7 @@ func (st *botsUIState) captureComposerDraftKey() {
 // only modify the draft that initiated them, even after a switch or send.
 type botDraft struct {
 	text                string
-	quoted              messageQuote
+	quoted              chatquote.List
 	composerAttachments []Attachment
 	edit                *botMessageEdit
 }
@@ -1641,11 +1642,11 @@ func (a *App) renderBotTranscriptList(pal components.Palette, scrollKey string, 
 		hold := list.HoldPlace
 		st.transcriptHold = hold
 		st.quote.scroll = scrollSt
-		st.quote.jump = func(q messageQuote) bool {
-			if q.file {
+		st.quote.jump = func(q *chatquote.Quote) bool {
+			if q.File {
 				return false
 			}
-			i := slices.Index(idsMemo.Peek(), q.id)
+			i := slices.Index(idsMemo.Peek(), q.ID)
 			if i < 0 {
 				return false
 			}
@@ -1998,7 +1999,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							return a.handleBotComposerPaste(c, text)
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyUp && k.Mods == 0 && st.composerDraft.Peek() == "" && len(st.composerAttachments) == 0 && st.quote.signal().Peek().id == "" {
+							if k.Key == ui.KeyUp && k.Mods == 0 && st.composerDraft.Peek() == "" && len(st.composerAttachments) == 0 && len(st.quote.signal().Peek()) == 0 {
 								return a.beginBotEdit("")
 							}
 							if k.Key != ui.KeyEnter {
@@ -2467,9 +2468,9 @@ func (a *App) renderBotMessage(pal components.Palette, b *bots.Bot, m bots.BotMe
 					motion, s.Gap(8), s.MaxWidth(s.Percent(82)), s.Padding(10, 14), s.Radius(18),
 					s.Background(pal.SurfaceMuted), s.BorderWidth(1), s.BorderColor(pal.BorderSubtle),
 				).Children(func() {
-					q, text := splitQuote(m.Text)
-					if q.id != "" {
-						a.renderQuote(pal, "bot-"+m.ID, &a.bots.quote, q, false)
+					quotes, text := chatquote.Split(m.Text)
+					for i, q := range quotes {
+						a.renderQuote(pal, fmt.Sprintf("bot-%s-%s-%d", a.bots.quote.key, m.ID, i), &a.bots.quote, q, nil)
 					}
 					sender := a.botSenderLabel(m.Sender)
 					if sender == "" {
@@ -3880,7 +3881,7 @@ func (a *App) sendBotChatPrompt(botID, chatID string) {
 		return
 	}
 	if st.edit != nil && st.edit.queueKey == "" {
-		a.sendBotEdit(botID, chatID, st.edit, st.quote.signal().Peek().prompt(txt), atts)
+		a.sendBotEdit(botID, chatID, st.edit, st.quote.signal().Peek().Prompt(txt), atts)
 		return
 	}
 	txt = st.quote.take(txt)
