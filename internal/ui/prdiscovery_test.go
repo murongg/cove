@@ -2,6 +2,9 @@ package coveui
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -69,6 +72,64 @@ func TestPRDiscoveryDetachedHead(t *testing.T) {
 	runSyntheticGit(t, dir, "switch", "--detach")
 	a.pollPRs()
 	frameUntil(t, tester, "detached HEAD", func() bool { return a.currentPR(a.Threads[0]) == nil })
+}
+
+func TestPRDiscoveryJJBookmark(t *testing.T) {
+	if _, err := exec.LookPath("jj"); err != nil {
+		t.Skip("requires jj 0.48+")
+	}
+	a, tester, root := setupSharedPR(t)
+	t.Setenv("JJ_USER", "Sample")
+	t.Setenv("JJ_EMAIL", "sample@example.test")
+	t.Setenv("JJ_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	cmd := exec.CommandContext(t.Context(), "jj", "git", "init", "--colocate")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("jj init: %s: %v", out, err)
+	}
+	ctx := t.Context()
+	branch, dir, _, err := git.CreateWorktree(ctx, root, filepath.Join(t.TempDir(), "checkout"), "feat/widgets", "fix/widgets", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, th := range a.Threads {
+		th.WorktreePath, th.Branch = dir, ""
+	}
+	a.prs.read = func(context.Context, string) (git.PullRequest, error) {
+		pr := mockPullRequest()
+		pr.HeadRefName = branch
+		return pr, nil
+	}
+	a.prs.find = func(_ context.Context, _ string, name string) (string, error) {
+		if name != branch {
+			t.Errorf("looked up %q, want %q", name, branch)
+			return "", nil
+		}
+		return mockPRURL, nil
+	}
+	a.pollPRs()
+	th := a.Threads[0]
+	key := threadWorktreeKey(th)
+	frameUntil(t, tester, "finished PR lookup", func() bool {
+		link := a.prs.worktrees[key]
+		return link != nil && link.cancel == nil
+	})
+	if th.Branch != branch || a.Threads[1].Branch != branch || a.currentPR(th) == nil {
+		t.Fatalf("expected bookmark %q and its PR, got %q and %v", branch, th.Branch, a.currentPR(th))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample"), []byte("sample\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := git.CommitWithPushStatus(ctx, dir, th.Branch, "sample change", false); err != nil {
+		t.Fatal(err)
+	}
+	want := git.HeadSHA(ctx, dir)
+	reply := th.latestReply()
+	a.watchCI(th, reply, nil, branch, want)
+	frameUntil(t, tester, "CI tracking for bookmark", func() bool { return len(reply.CI) == 1 })
+	if watch := reply.CI[0]; watch.Branch != branch || watch.Head != want {
+		t.Fatalf("watch = %+v, want bookmark %q at %q", watch, branch, want)
+	}
 }
 
 func TestPRDiscoveryRejectsStaleDetails(t *testing.T) {

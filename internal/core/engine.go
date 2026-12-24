@@ -2025,6 +2025,13 @@ func cloneThread(t *Thread, includeFull bool) Thread {
 // CreatePRViaGH creates a GitHub pull request using the local `gh` CLI.
 func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error) {
 	args := []string{"pr", "create", "--base", baseBranch, "--title", title}
+	head, repo, err := git.PRTarget(ctx, worktreePath)
+	if err != nil {
+		return PRResult{}, err
+	}
+	if head != "" {
+		args = append(args, "--head", head, "--repo", repo)
+	}
 	if strings.TrimSpace(body) != "" {
 		args = append(args, "--body", body)
 	} else {

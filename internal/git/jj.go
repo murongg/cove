@@ -14,6 +14,8 @@ import (
 const (
 	jjWorkspaceLabelTemplate  = `local_bookmarks.map(|b| b.name()).join("\n") ++ "\x1f" ++ description.first_line()`
 	jjWorkingBookmarkTemplate = `local_bookmarks.map(|b| b.name()).join("\n")`
+	// Keep an ambiguous bookmark distinct from an absent one so it cannot fall back to the parent.
+	jjBookmarkTemplate = `if(local_bookmarks.len() > 1 || local_bookmarks.any(|b| b.conflict()), "\n\n", ` + jjWorkingBookmarkTemplate + `)`
 )
 
 // runJJ executes the local Jujutsu CLI and returns stdout. Overridden in tests.
@@ -100,6 +102,21 @@ func parseJJWorkspaceLabel(out string) string {
 		}
 	}
 	return ""
+}
+
+func jjCheckoutHead(ctx context.Context, dir, gitHead string) (branch, oid string, err error) {
+	// After a commit, @ is a new working copy and its parent carries the pushed bookmark.
+	out, err := runJJ(ctx, dir, "--no-pager", "--color=never", "--ignore-working-copy", "log", "--no-graph",
+		"-r", "coalesce(@ & bookmarks(), @-)", "-T",
+		`commit_id ++ "\x1f" ++ `+jjBookmarkTemplate+` ++ "\n"`)
+	if err != nil {
+		return "", "", err
+	}
+	oid, branch, ok := strings.Cut(strings.TrimSuffix(out, "\n"), "\x1f")
+	if !ok || branch == "" || strings.ContainsRune(branch, '\n') {
+		return "", gitHead, nil
+	}
+	return branch, oid, nil
 }
 
 // jjWorkingBookmark returns the nearest local bookmark ancestor of @ in a
@@ -234,11 +251,8 @@ func addJJWorkspace(ctx context.Context, root, dir, branch, base string) error {
 }
 
 func commitJJ(ctx context.Context, dir, branch, message string, push bool) (string, bool, error) {
-	if _, err := runGit(ctx, dir, "check-ref-format", "--branch", branch); err != nil {
-		return "", false, err
-	}
 	// Labels can be change descriptions. Never create or push a bookmark from a display fallback.
-	current, err := writeJJ(ctx, dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ "\x1f" ++ conflict ++ "\x1f" ++ local_bookmarks.map(|b| b.name()).join("\n")`)
+	current, err := writeJJ(ctx, dir, "log", "--no-graph", "-r", "@", "-T", `empty ++ "\x1f" ++ conflict ++ "\x1f" ++ `+jjBookmarkTemplate)
 	if err != nil {
 		return "", false, err
 	}
@@ -258,13 +272,23 @@ func commitJJ(ctx context.Context, dir, branch, message string, push bool) (stri
 	}
 	bookmarks := fields[2]
 	if bookmarks == "" {
-		bookmarks, err = runJJ(ctx, dir, "--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", jjWorkingBookmarkTemplate+` ++ "\n"`)
+		bookmarks, err = runJJ(ctx, dir, "--ignore-working-copy", "log", "--no-graph", "-r", "@-", "-T", jjBookmarkTemplate+` ++ "\n"`)
 		if err != nil {
 			return "", false, err
 		}
 	}
-	if strings.TrimSuffix(bookmarks, "\n") != branch || branch == "" {
+	bookmark := strings.TrimSuffix(bookmarks, "\n")
+	if bookmark == "" || strings.ContainsRune(bookmark, '\n') {
+		return "", false, fmt.Errorf("expected a single jj bookmark on @ or its parent")
+	}
+	if branch == "" {
+		branch = bookmark
+	}
+	if bookmark != branch {
 		return "", false, fmt.Errorf("expected a single jj bookmark %q on @ or its parent", branch)
+	}
+	if _, err := runGit(ctx, dir, "check-ref-format", "--branch", branch); err != nil {
+		return "", false, err
 	}
 	result := "Working tree clean"
 	if fields[0] == "false" {

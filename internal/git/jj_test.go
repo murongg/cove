@@ -160,7 +160,12 @@ func TestJJLifecycle(t *testing.T) {
 		if _, _, err := CommitWithPushStatus(ctx, path, "main", "wrong target", true); err == nil {
 			t.Fatal("accepted unrelated bookmark")
 		}
-		if _, pushed, err := CommitWithPushStatus(ctx, path, branch, "sample change", true); err != nil || !pushed {
+		commitBranch := branch
+		if body == "two" {
+			// Older PR polling could persist an empty branch on an existing session.
+			commitBranch = ""
+		}
+		if _, pushed, err := CommitWithPushStatus(ctx, path, commitBranch, "sample change", true); err != nil || !pushed {
 			t.Fatal("push", err)
 		}
 		if got := git(remote, "show", "refs/heads/"+branch+":sample"); got != body {
@@ -172,6 +177,18 @@ func TestJJLifecycle(t *testing.T) {
 	}
 	if _, changed, err := CommitWithPushStatus(ctx, path, branch, "nothing", true); err != nil || changed {
 		t.Fatal("repeat push", err)
+	}
+	if _, err := runJJ(ctx, path, "bookmark", "create", "-r", "@-", "feat/alias"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := CheckoutHead(ctx, path); err != nil || got != "" {
+		t.Fatalf("ambiguous checkout: branch=%q err=%v", got, err)
+	}
+	if _, _, err := CommitWithPushStatus(ctx, path, "", "ambiguous target", false); err == nil {
+		t.Fatal("guessed between two bookmarks")
+	}
+	if _, err := runJJ(ctx, path, "bookmark", "delete", "feat/alias"); err != nil {
+		t.Fatal(err)
 	}
 	large := filepath.Join(path, "oversized")
 	if err := os.WriteFile(large, make([]byte, 2<<20), 0600); err != nil {

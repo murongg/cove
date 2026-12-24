@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -55,9 +56,11 @@ func ParseGitHubPR(raw string) (slug, number string, ok bool) {
 	return m[1] + "/" + m[2], m[3], true
 }
 
-// CheckoutHead returns an empty branch for a detached HEAD.
+// CheckoutHead returns the checked-out Git branch or unambiguous jj bookmark and its commit.
+// A detached Git checkout has an empty branch.
 func CheckoutHead(ctx context.Context, dir string) (branch, oid string, err error) {
-	out, err := runGit(ctx, expandHome(dir), "rev-parse", "HEAD", "--symbolic-full-name", "HEAD")
+	dir = expandHome(dir)
+	out, err := runGit(ctx, dir, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD")
 	if err != nil {
 		return "", "", err
 	}
@@ -65,11 +68,43 @@ func CheckoutHead(ctx context.Context, dir string) (branch, oid string, err erro
 	if !ok {
 		return "", "", errors.New("missing git ref")
 	}
+	if hasJJMetadata(dir) {
+		return jjCheckoutHead(ctx, dir, oid)
+	}
 	branch, ok = strings.CutPrefix(strings.TrimSpace(ref), "refs/heads/")
 	if !ok {
 		branch = ""
 	}
 	return branch, strings.TrimSpace(oid), nil
+}
+
+// PRTarget returns the published jj bookmark and its repository. Git checkouts let gh infer both.
+func PRTarget(ctx context.Context, dir string) (branch, repo string, err error) {
+	dir = expandHome(dir)
+	if !hasJJMetadata(dir) {
+		return "", "", nil
+	}
+	branch, oid, err := CheckoutHead(ctx, dir)
+	if err != nil {
+		return "", "", err
+	}
+	if branch == "" {
+		return "", "", errors.New("expected a single jj bookmark on @ or its parent")
+	}
+	remote, err := runGit(ctx, dir, "rev-parse", "--verify", "refs/remotes/origin/"+branch)
+	if err != nil || strings.TrimSpace(remote) != oid {
+		return "", "", fmt.Errorf("push jj bookmark %q to origin before creating a pull request", branch)
+	}
+	remoteURL, err := runGit(ctx, dir, "remote", "get-url", "--push", "origin")
+	if err != nil {
+		return "", "", err
+	}
+	host, slug := ParseGitRemote(remoteURL)
+	if host == "" || !githubSlug.MatchString(slug) {
+		return "", "", errors.New("expected a GitHub repository URL for origin")
+	}
+	// An unqualified gh --head selects a branch in the PR's target repository.
+	return branch, host + "/" + slug, nil
 }
 
 const branchPRQuery = `query($owner:String!, $repo:String!, $ref:String!) {

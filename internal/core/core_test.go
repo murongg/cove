@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -658,6 +659,62 @@ func TestDeleteThreadRetainsWorktreeOnRefusal(t *testing.T) {
 	}
 	if _, err := os.Stat(thread.WorktreePath); !os.IsNotExist(err) {
 		t.Fatalf("worktree was not removed: %v", err)
+	}
+}
+
+func TestCreatePRViaGHJJBookmark(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("synthetic POSIX CLI")
+	}
+	if _, err := exec.LookPath("jj"); err != nil {
+		t.Skip("requires jj 0.48+")
+	}
+	tmp := t.TempDir()
+	root, remote := filepath.Join(tmp, "repo"), filepath.Join(tmp, "origin")
+	initTempGitRepo(t, root)
+	t.Setenv("JJ_USER", "Sample")
+	t.Setenv("JJ_EMAIL", "sample@example.test")
+	t.Setenv("JJ_CONFIG", filepath.Join(tmp, "config.toml"))
+	ctx := t.Context()
+	run := func(program string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, program, args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s %v: %s (%v)", program, args, out, err)
+		}
+	}
+	run("git", "init", "--bare", remote)
+	run("git", "remote", "add", "origin", remote)
+	run("jj", "git", "init", "--colocate")
+	bookmark, dir, _, err := git.CreateWorktree(ctx, root, filepath.Join(tmp, "checkout"), "feat/widgets", "main", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "gh"), []byte(`#!/bin/sh
+case "$*" in
+"pr create --base main --title Update widgets --head feat/widgets --repo github.com/example-owner/mock-project --fill")
+  echo https://github.com/example-owner/mock-project/pull/42 ;;
+*) echo "unexpected gh arguments: $*" >&2; exit 3 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := CreatePRViaGH(ctx, dir, "main", "Update widgets", ""); err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Errorf("expected an error for an unpublished bookmark, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample"), []byte("sample\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git.CommitAndPush(ctx, dir, bookmark, "sample change"); err != nil {
+		t.Fatal(err)
+	}
+	run("git", "remote", "set-url", "origin", "https://github.com/example-owner/mock-project.git")
+	run("git", "remote", "add", "upstream", "https://github.com/another-owner/mock-project.git")
+	pr, err := CreatePRViaGH(ctx, dir, "main", "Update widgets", "")
+	if err != nil || pr.Number != "#42" {
+		t.Fatalf("expected a PR for the pushed bookmark, got %+v: %v", pr, err)
 	}
 }
 

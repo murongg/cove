@@ -232,6 +232,8 @@ Use `--no-tailscale` to restrict pairing advertisements to LAN only, or configur
 
 In colocated Git + jj repositories, Cove uses jj 0.48+ to create colocated workspaces, commit changes, push a single bookmark to origin, and remove workspaces. A new workspace and its bookmark share the selected branch name. Commit requires an unambiguous matching bookmark on the current change or its parent. Cleanup keeps bookmarks and checks for dirty, ignored or unprotected changes. Pure Git repositories retain the Git workflow.
 
+For GitHub pull requests, push the bookmark first. Cove then uses it as the source branch and opens the pull request in `origin`.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
