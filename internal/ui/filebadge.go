@@ -318,7 +318,7 @@ func parseFileStartLine(lineAnchor string) int {
 
 func isExternalDocumentExt(p string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(p))) {
-	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+	case ".html", ".htm", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
 		".mp4", ".mov", ".webm", ".mkv", ".mp3", ".wav", ".m4a", ".flac", ".ogg":
 		return true
 	default:

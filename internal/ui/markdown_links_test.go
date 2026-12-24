@@ -1033,6 +1033,8 @@ func TestMarkdownFileLinksPreviewTextAndOpenBinaryExternally(t *testing.T) {
 	for _, tc := range []struct{ name, content string }{
 		{"opaque.bin", "\xff\xfe"},
 		{"manual.pdf", "%PDF-1.4\n"},
+		{"report.html", "<h1>Sample report</h1>"},
+		{"report.HTM", "<h1>Sample report</h1>"},
 	} {
 		binaryPath := filepath.Join(dir, tc.name)
 		if err := os.WriteFile(binaryPath, []byte(tc.content), 0o644); err != nil {
