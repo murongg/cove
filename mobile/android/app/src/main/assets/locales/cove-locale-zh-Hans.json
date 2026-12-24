@@ -250,6 +250,7 @@
   "detail.reasoning": "推理",
   "detail.removeAttachment": "移除 {name}",
   "detail.reviewDiff": "审查 Diff ›",
+  "detail.loadEarlier": "加载更早的消息",
   "detail.scrollBottom": "回到底部",
   "detail.send": "发送",
   "detail.stop": "停止",

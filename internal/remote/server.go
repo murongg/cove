@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,7 +244,35 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request, _ Paired
 	if r.URL.Query().Get("refresh") == "1" {
 		s.engine.RefreshAllThreadDiffs(r.Context())
 	}
-	writeJSON(w, http.StatusOK, s.engine.Snapshot())
+	snapshot := s.engine.Snapshot()
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r.Header.Values("Accept-Encoding")) {
+		writeJSON(w, http.StatusOK, snapshot)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.WriteHeader(http.StatusOK)
+	z := gzip.NewWriter(w)
+	defer z.Close()
+	_ = json.NewEncoder(z).Encode(snapshot)
+}
+
+func acceptsGzip(values []string) bool {
+	for _, value := range values {
+		for encoding := range strings.SplitSeq(value, ",") {
+			name, params, err := mime.ParseMediaType(encoding)
+			if err != nil || name != "gzip" {
+				continue
+			}
+			if quality, ok := params["q"]; ok {
+				q, err := strconv.ParseFloat(quality, 64)
+				return err == nil && q > 0 && q <= 1
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleListDir(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -291,10 +320,40 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request, _ Pa
 
 func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
 	id := r.PathValue("id")
+	query := r.URL.Query()
+	var limit int
+	if query.Has("message_limit") || query.Has("messages_before") {
+		var err error
+		limit, err = strconv.Atoi(query.Get("message_limit"))
+		if err != nil || limit < 1 || limit > 100 {
+			writeJSONError(w, http.StatusBadRequest, "message_limit must be between 1 and 100")
+			return
+		}
+	}
 	th, err := s.engine.ThreadByID(id)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
+	}
+	var olderBefore string
+	if limit > 0 {
+		end := len(th.Messages)
+		if before := query.Get("messages_before"); before != "" {
+			end = slices.IndexFunc(th.Messages, func(m core.Message) bool { return m.ID == before })
+			if end < 0 {
+				writeJSONError(w, http.StatusBadRequest, "unknown message cursor")
+				return
+			}
+		}
+		start := max(0, end-limit)
+		if start > 0 {
+			olderBefore = th.Messages[start].ID
+		}
+		th.Messages = th.Messages[start:end]
+		th.Diffs = slices.Clone(th.Diffs)
+		for i := range th.Diffs {
+			th.Diffs[i].Lines = nil
+		}
 	}
 	th.Messages = slices.Clone(th.Messages)
 	for i := range th.Messages {
@@ -309,7 +368,10 @@ func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request, _ Paire
 			message.Files = append(message.Files, file.MessageFile)
 		}
 	}
-	writeJSON(w, http.StatusOK, th)
+	writeJSON(w, http.StatusOK, struct {
+		core.Thread
+		OlderMessagesBefore string `json:"older_messages_before,omitempty"`
+	}{th, olderBefore})
 }
 
 func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
@@ -331,6 +393,10 @@ func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request, _ Pa
 		}
 		writeJSONError(w, status, err.Error())
 		return
+	}
+	if r.URL.Query().Get("metadata_only") == "1" {
+		th.Messages = nil
+		th.Diffs = nil
 	}
 	writeJSON(w, http.StatusOK, th)
 }

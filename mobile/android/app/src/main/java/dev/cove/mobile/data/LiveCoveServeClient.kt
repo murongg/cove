@@ -188,8 +188,12 @@ class LiveCoveServeClient(
         dto.toDomain(baseUrl.toString().trimEnd('/'), latencyMs)
     }
 
-    override suspend fun fetchThread(id: String): AgentThread = withContext(Dispatchers.IO) {
-        val body = send("GET", "api/v1/threads/$id", emptyMap(), null)
+    override suspend fun fetchThread(id: String, before: String?): AgentThread = withContext(Dispatchers.IO) {
+        val query = buildMap {
+            put("message_limit", "30")
+            if (before != null) put("messages_before", before)
+        }
+        val body = send("GET", "api/v1/threads/$id", query, null)
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
@@ -479,7 +483,7 @@ class LiveCoveServeClient(
     suspend fun setThreadUnread(threadId: String, unread: Boolean) {
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject { put("unread", unread) }
-            send("PUT", "api/v1/threads/$threadId/unread", emptyMap(), payload)
+            send("PUT", "api/v1/threads/$threadId/unread", mapOf("metadata_only" to "1"), payload)
         }
     }
 
@@ -494,7 +498,7 @@ class LiveCoveServeClient(
             put("model_label", modelLabel)
             put("effort", effort)
         }
-        val body = send("PATCH", "api/v1/threads/$threadID", emptyMap(), payload)
+        val body = send("PATCH", "api/v1/threads/$threadID", mapOf("metadata_only" to "1"), payload)
         json.decodeFromString(ThreadDTO.serializer(), body).toDomain()
     }
 
@@ -983,7 +987,8 @@ private data class ThreadDTO(
     @SerialName("queued_messages") val queuedMessages: List<MessageDTO>? = null,
     @SerialName("can_manage_queue") val canManageQueue: Boolean = false,
     val diffs: List<DiffFileDTO>? = null,
-    val unread: Boolean = false
+    val unread: Boolean = false,
+    @SerialName("older_messages_before") val olderMessagesBefore: String? = null
 ) {
     fun toDomain(): AgentThread {
         val prov = AgentProvider.fromApiId(provider)
@@ -1011,7 +1016,8 @@ private data class ThreadDTO(
             diffs = diffs.orEmpty().map { it.toDomain() },
             queuedMessages = queuedMessages?.map { it.toDomain() },
             canManageQueue = canManageQueue,
-            unread = unread
+            unread = unread,
+            olderMessagesBefore = olderMessagesBefore
         )
     }
 }

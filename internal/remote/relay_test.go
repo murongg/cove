@@ -3,6 +3,7 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -248,6 +249,7 @@ func TestRelayEndToEndPairingSnapshotSSEAndMultiplexing(t *testing.T) {
 	// 7. While SSE stays open on stream #1, phone executes concurrent REST snapshot on stream #2.
 	snapReq, _ := http.NewRequest(http.MethodGet, hostBase+"/api/v1/snapshot", nil)
 	snapReq.Header.Set("Authorization", "Bearer "+pairRes.Token)
+	snapReq.Header.Set("Accept-Encoding", "gzip")
 	snapResp, err := http.DefaultClient.Do(snapReq)
 	if err != nil {
 		t.Fatalf("snapshot through relay while SSE open: %v", err)
@@ -255,6 +257,21 @@ func TestRelayEndToEndPairingSnapshotSSEAndMultiplexing(t *testing.T) {
 	defer snapResp.Body.Close()
 	if snapResp.StatusCode != http.StatusOK {
 		t.Fatalf("snapshot status = %d, want 200", snapResp.StatusCode)
+	}
+	if got := snapResp.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("snapshot encoding = %q, want gzip", got)
+	}
+	if got := snapResp.Header.Get("Vary"); got != "Accept-Encoding" {
+		t.Fatalf("snapshot Vary = %q, want Accept-Encoding", got)
+	}
+	snapshotBody, err := gzip.NewReader(snapResp.Body)
+	if err != nil {
+		t.Fatalf("open compressed snapshot: %v", err)
+	}
+	defer snapshotBody.Close()
+	var snapshot core.Snapshot
+	if err := json.NewDecoder(snapshotBody).Decode(&snapshot); err != nil || snapshot.Host.Name != "LocalDevMac" {
+		t.Fatalf("decode compressed snapshot: host = %q, error = %v", snapshot.Host.Name, err)
 	}
 
 	// 8. Host publishes a real-time event and phone receives it immediately via SSE.

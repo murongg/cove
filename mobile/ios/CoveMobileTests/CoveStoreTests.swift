@@ -482,6 +482,56 @@ struct CoveStoreTests {
         #expect(snapshot.repos.map(\.baseBranch) == ["main", "main", "develop"])
     }
 
+    @Test func threadMessagesAppearBeforeDiffs() async throws {
+        let store = await makeLoadedStore()
+        store.threads[0].messages = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ThreadDetailFixtureProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            ThreadDetailFixtureProtocol.onDiff = nil
+            session.invalidateAndCancel()
+        }
+        store.liveClient = try LiveCoveServeClient(
+            credentials: PairedHostCredentials(baseURL: "https://mock-host.invalid", token: "mock-token", deviceID: "mock-device", hostName: "Mock host"),
+            session: session
+        )
+        ThreadDetailFixtureProtocol.onDiff = {
+            #expect(store.thread(id: "t1")?.messages.map(\.id) == ["mock-message"])
+            store.threads[0].messages.append(ChatTurn(id: "later", role: .assistant, text: "Later reply"))
+        }
+
+        await store.loadThreadDetailIfLive(id: "t1")
+
+        #expect(store.thread(id: "t1")?.messages.map(\.id) == ["mock-message", "later"])
+        #expect(store.thread(id: "t1")?.diffs.map(\.id) == ["mock-diff"])
+        #expect(store.thread(id: "t1")?.added == 2)
+    }
+
+    @Test func threadRequestsOnlyRecentMessages() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ThreadDetailFixtureProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let client = try LiveCoveServeClient(
+            credentials: PairedHostCredentials(baseURL: "https://paged-host.invalid", token: "mock-token", deviceID: "mock-device", hostName: "Mock host"),
+            session: session
+        )
+        let store = await makeLoadedStore()
+        store.liveClient = client
+        await store.loadThreadDetailIfLive(id: "t1")
+        #expect(store.thread(id: "t1")?.messages.map(\.id) == ["mock-message"])
+        #expect(store.thread(id: "t1")?.olderMessagesBefore == "mock-message")
+
+        await store.loadOlderMessages(id: "t1")
+        #expect(store.thread(id: "t1")?.messages.map(\.id) == ["older-message", "mock-message"])
+        #expect(store.thread(id: "t1")?.olderMessagesBefore == nil)
+
+        await store.loadThreadDetailIfLive(id: "t1")
+        #expect(store.thread(id: "t1")?.messages.map(\.id) == ["older-message", "mock-message"])
+        #expect(store.thread(id: "t1")?.olderMessagesBefore == nil)
+    }
+
     @Test func sseByteParserEmitsFramesAcrossBlankLineDelimiters() {
         let stream =
             ": ping\n\n" +
@@ -785,6 +835,51 @@ private final class SnapshotFixtureProtocol: URLProtocol, @unchecked Sendable {
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: Data(body.utf8))
         client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class ThreadDetailFixtureProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var onDiff: (() -> Void)?
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "mock-host.invalid" || request.url?.host == "paged-host.invalid"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let body: String
+        switch url.path {
+        case "/api/v1/threads/t1":
+            let olderPage = url.query == "message_limit=30&messages_before=mock-message"
+            if url.host == "paged-host.invalid", url.query != "message_limit=30", !olderPage {
+                client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+                return
+            }
+            let id = olderPage ? "older-message" : "mock-message"
+            let cursor = url.host == "paged-host.invalid" && !olderPage ? #", "older_messages_before":"mock-message""# : ""
+            body = """
+            {"id":"t1","repo_name":"mock-repo","title":"Mock thread","snippet":"","branch":"main","base_branch":"main","provider":"codex","model":"","status":"ready","added":0,"deleted":0,"messages":[{"id":"\(id)","role":"assistant","text":"Mock reply"}]\(cursor)}
+            """
+        case "/api/v1/threads/t1/diff":
+            if url.host == "mock-host.invalid" {
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { Self.onDiff?() }
+                } else {
+                    DispatchQueue.main.sync { Self.onDiff?() }
+                }
+            }
+            body = #"{"files":[{"id":"mock-diff","name":"mock.txt","path":"mock.txt","change_kind":"M","hunk_header":"","added":2,"deleted":1}]}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}

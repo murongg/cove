@@ -221,8 +221,10 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         return dto.toDomain()
     }
 
-    public func fetchThread(id: String) async throws -> AgentThread {
-        let data = try await send(method: "GET", path: "api/v1/threads/\(id)", body: nil)
+    public func fetchThread(id: String, before: String? = nil) async throws -> AgentThread {
+        var query = [URLQueryItem(name: "message_limit", value: "30")]
+        if let before { query.append(URLQueryItem(name: "messages_before", value: before)) }
+        let data = try await send(method: "GET", path: "api/v1/threads/\(id)", queryItems: query, body: nil)
         let dto = try Self.makeDecoder().decode(ThreadDTO.self, from: data)
         return dto.toDomain()
     }
@@ -492,6 +494,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         _ = try await send(
             method: "PUT",
             path: "api/v1/threads/\(threadID)/unread",
+            queryItems: [URLQueryItem(name: "metadata_only", value: "1")],
             body: ["unread": unread]
         )
     }
@@ -500,6 +503,7 @@ public final class LiveCoveServeClient: CoveBackendClient, Sendable {
         let data = try await send(
             method: "PATCH",
             path: "api/v1/threads/\(threadID)",
+            queryItems: [URLQueryItem(name: "metadata_only", value: "1")],
             body: [
                 "model_id": modelID,
                 "model_label": modelLabel,
@@ -1072,6 +1076,7 @@ private struct ThreadDTO: Decodable {
     let queued_messages: [MessageDTO]?
     let can_manage_queue: Bool?
     let unread: Bool?
+    let older_messages_before: String?
     let diffs: [DiffFileDTO]?
 
     func toDomain() -> AgentThread {
@@ -1105,7 +1110,8 @@ private struct ThreadDTO: Decodable {
             diffs: (diffs ?? []).map { $0.toDomain() },
             queuedMessages: queued_messages?.map { $0.toDomain() },
             canManageQueue: can_manage_queue,
-            unread: unread
+            unread: unread,
+            olderMessagesBefore: older_messages_before
         )
     }
 }

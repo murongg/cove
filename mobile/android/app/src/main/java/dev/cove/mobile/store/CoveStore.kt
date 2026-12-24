@@ -382,6 +382,7 @@ class CoveStore(
                     if (prev != null) {
                         incoming.copy(
                             messages = if (incoming.messages.isEmpty()) prev.messages else incoming.messages,
+                            olderMessagesBefore = if (incoming.messages.isEmpty()) prev.olderMessagesBefore else incoming.olderMessagesBefore,
                             queuedMessages = incoming.queuedMessages ?: prev.queuedMessages,
                             diffs = if (incoming.diffs.all { it.lines.isEmpty() } && prev.diffs.isNotEmpty()) prev.diffs else incoming.diffs
                         )
@@ -559,38 +560,65 @@ class CoveStore(
         obj["thread_id"]?.jsonPrimitive?.content ?: obj["id"]?.jsonPrimitive?.content
     }.getOrNull()
 
-    private suspend fun loadThreadMessagesOnlyIfLive(id: String, opened: Boolean = false) {
-        val activeClient = client ?: return
-        val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return
-        val previousStatus = _state.value.thread(id)?.status
+    private suspend fun loadThreadMessagesOnlyIfLive(id: String, opened: Boolean = false): Boolean {
+        val activeClient = client ?: return false
+        val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return false
+        if (client !== activeClient) return false
+        val previousStatus = _state.value.thread(id)?.status ?: return false
         _state.update { cur ->
             val updated = cur.threads.map { existing ->
-                if (existing.id != id) existing
-                else full.copy(
+                if (existing.id != id) return@map existing
+                // Keep loaded history only when the latest page overlaps it, so missing turns cannot become a hidden gap.
+                val boundary = if (full.olderMessagesBefore != null) {
+                    existing.messages.indexOfFirst { it.id == full.messages.firstOrNull()?.id }
+                } else -1
+                full.copy(
+                    messages = if (boundary > 0) existing.messages.take(boundary) + full.messages else full.messages,
+                    olderMessagesBefore = if (boundary > 0) existing.olderMessagesBefore else full.olderMessagesBefore,
                     diffs = if (full.diffs.all { it.lines.isEmpty() } && existing.diffs.isNotEmpty()) existing.diffs else full.diffs
                 )
             }
             cur.copy(threads = updated)
         }
         acknowledgeUnread(full, previousStatus, opened)
+        return true
+    }
+
+    suspend fun loadOlderMessages(id: String) {
+        val activeClient = client ?: return
+        val before = _state.value.thread(id)?.olderMessagesBefore ?: return
+        val page = try {
+            activeClient.fetchThread(id, before)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (client === activeClient) showToast(l10n.t("detail.loadEarlier"), e.message.orEmpty())
+            return
+        }
+        if (client !== activeClient) return
+        _state.update { cur ->
+            cur.copy(threads = cur.threads.map { thread ->
+                if (thread.id != id || thread.olderMessagesBefore != before) return@map thread
+                val existingIds = thread.messages.mapTo(mutableSetOf()) { it.id }
+                val older = page.messages.takeWhile { it.id != before }.filterNot { it.id in existingIds }
+                thread.copy(messages = older + thread.messages, olderMessagesBefore = page.olderMessagesBefore)
+            })
+        }
     }
 
     suspend fun loadThreadDetailIfLive(id: String, opened: Boolean = false) {
         val activeClient = client ?: return
-        val full = runCatching { activeClient.fetchThread(id) }.getOrNull() ?: return
-        val diffs = runCatching { activeClient.fetchThreadDiffs(id) }.getOrNull()
-        val merged = if (diffs != null) {
-            full.copy(
-                diffs = diffs,
-                added = diffs.sumOf { it.added },
-                deleted = diffs.sumOf { it.deleted }
-            )
-        } else full
-        val previousStatus = _state.value.thread(id)?.status
+        if (!loadThreadMessagesOnlyIfLive(id, opened) || client !== activeClient) return
+        val diffs = runCatching { activeClient.fetchThreadDiffs(id) }.getOrNull() ?: return
+        if (client !== activeClient) return
+        val added = diffs.sumOf { it.added }
+        val deleted = diffs.sumOf { it.deleted }
         _state.update { cur ->
-            cur.copy(threads = cur.threads.map { if (it.id == id) merged else it })
+            // A live message update may have arrived while the Git diff was loading.
+            cur.copy(threads = cur.threads.map {
+                if (it.id == id) it.copy(diffs = diffs, added = added, deleted = deleted) else it
+            })
         }
-        acknowledgeUnread(merged, previousStatus, opened)
     }
 
     private suspend fun acknowledgeUnread(thread: AgentThread, previousStatus: ThreadStatus?, opened: Boolean = false) {
@@ -1049,6 +1077,7 @@ class CoveStore(
                     if (th.id != threadId) th
                     else updated.copy(
                         messages = if (updated.messages.isEmpty()) th.messages else updated.messages,
+                        olderMessagesBefore = if (updated.messages.isEmpty()) th.olderMessagesBefore else updated.olderMessagesBefore,
                         queuedMessages = updated.queuedMessages ?: th.queuedMessages,
                         diffs = if (updated.diffs.all { it.lines.isEmpty() } && th.diffs.isNotEmpty()) th.diffs else updated.diffs
                     )

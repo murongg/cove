@@ -156,7 +156,7 @@ class ChatFileDownloadTest {
                 assertArrayEquals(pdfBytes, first.readBytes())
 
                 val req1 = server.takeRequest()
-                assertEquals("/api/v1/threads/th-1", req1.path)
+                assertEquals("/api/v1/threads/th-1?message_limit=30", req1.path)
                 val req2 = server.takeRequest()
                 assertEquals("/api/v1/threads/th-1/messages/m-1/files/file-abc123?download=1", req2.path)
                 assertEquals("Bearer test-token", req2.getHeader("Authorization"))

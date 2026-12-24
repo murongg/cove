@@ -118,7 +118,7 @@ private class SyntheticBackend(
         approvals = approvals
     )
 
-    override suspend fun fetchThread(id: String) = threads.first { it.id == id }
+    override suspend fun fetchThread(id: String, before: String?) = threads.first { it.id == id }
     override suspend fun fetchThreadDiffs(id: String) = listOf(diff)
     override suspend fun listDirectory(path: String) = HostDirListing(
         currentPath = path.ifEmpty { "/synthetic" },
@@ -450,6 +450,76 @@ class CoveMobileUnitTests {
         store.sendComposerMessage("t1")
         assertEquals("Keep this draft", store.state.value.composerText)
         assertEquals(listOf(question), store.state.value.thread("t1")?.messages?.lastOrNull()?.questions)
+    }
+
+    @Test
+    fun threadRequestsOnlyRecentMessages() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"id":"t1","messages":[{"id":"mock-message","role":"assistant","text":"Mock reply"}]}"""))
+            val client = LiveCoveServeClient(PairedHostCredentials(server.url("/").toString(), "mock-token", "mock-device", "Mock host"))
+            assertEquals(listOf("mock-message"), client.fetchThread("t1").messages.map { it.id })
+            assertEquals("/api/v1/threads/t1?message_limit=30", server.takeRequest().path)
+            server.enqueue(MockResponse().setBody("""{"id":"t1","messages":[{"id":"older-message","role":"assistant","text":"Older reply"}]}"""))
+            assertEquals(listOf("older-message"), client.fetchThread("t1", "mock-message").messages.map { it.id })
+            assertEquals("/api/v1/threads/t1?message_limit=30&messages_before=mock-message", server.takeRequest().path)
+        }
+    }
+
+    @Test
+    fun threadKeepsLoadedHistoryWhenLatestMessagesRefresh() = runTest {
+        val backend = SyntheticBackend()
+        val latest = ChatTurn(id = "mock-latest", role = ChatTurn.Role.ASSISTANT, text = "Recent reply")
+        val older = ChatTurn(id = "mock-older", role = ChatTurn.Role.USER, text = "Older prompt")
+        val client = object : CoveBackendClient by backend {
+            override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                val snapshot = backend.fetchSnapshot(refreshDiffs)
+                return snapshot.copy(threads = snapshot.threads.map { it.copy(messages = emptyList()) })
+            }
+
+            override suspend fun fetchThread(id: String, before: String?): AgentThread {
+                val thread = backend.fetchThread(id)
+                if (before == null) return thread.copy(messages = listOf(latest), olderMessagesBefore = latest.id)
+                assertEquals(latest.id, before)
+                return thread.copy(messages = listOf(older))
+            }
+        }
+        val store = makeStore(client = client)
+        store.refreshSnapshot(silent = true)
+        store.loadThreadDetailIfLive("t1")
+        assertEquals(listOf(latest), store.state.value.thread("t1")?.messages)
+        store.loadOlderMessages("t1")
+        store.refreshSnapshot(silent = true)
+        store.loadThreadDetailIfLive("t1")
+        assertEquals(listOf(older, latest), store.state.value.thread("t1")?.messages)
+        assertNull(store.state.value.thread("t1")?.olderMessagesBefore)
+    }
+
+    @Test
+    fun threadMessagesAppearBeforeDiffs() = runTest {
+        val backend = SyntheticBackend()
+        var messagesDuringDiff: List<ChatTurn>? = null
+        lateinit var store: CoveStore
+        val client = object : CoveBackendClient by backend {
+            override suspend fun fetchSnapshot(refreshDiffs: Boolean): WorkspaceSnapshot {
+                val snapshot = backend.fetchSnapshot(refreshDiffs)
+                return snapshot.copy(threads = snapshot.threads.map { it.copy(messages = emptyList()) })
+            }
+
+            override suspend fun fetchThreadDiffs(id: String): List<DiffFile> {
+                messagesDuringDiff = store.state.value.thread(id)?.messages
+                return backend.fetchThreadDiffs(id).map { it.copy(id = "mock-diff", added = 2) }
+            }
+        }
+        store = makeStore(client = client)
+        store.refreshSnapshot(silent = true)
+
+        store.loadThreadDetailIfLive("t1")
+
+        assertEquals(backend.fetchThread("t1").messages, messagesDuringDiff)
+        val thread = checkNotNull(store.state.value.thread("t1"))
+        assertEquals(backend.fetchThread("t1").messages, thread.messages)
+        assertEquals("mock-diff", thread.diffs.single().id)
+        assertEquals(2, thread.added)
     }
 
     @Test

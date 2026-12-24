@@ -3,6 +3,7 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,11 +13,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +50,131 @@ func (r stubRunner) Start(ctx context.Context, req agent.RunRequest, onEvent fun
 type worktreeDeleteBackend struct {
 	WorkspaceBackend
 	discardIgnored bool
+}
+
+type threadPageBackend struct {
+	WorkspaceBackend
+	messages []core.Message
+}
+
+type snapshotEncodingBackend struct{ WorkspaceBackend }
+
+func (snapshotEncodingBackend) Snapshot() core.Snapshot {
+	return core.Snapshot{Host: core.HostInfo{Name: "Synthetic host"}, Threads: []core.Thread{
+		{ID: "mock-thread", Snippet: strings.Repeat("Synthetic workspace metadata. ", 400)},
+	}}
+}
+
+func TestSnapshotEncodingNegotiation(t *testing.T) {
+	server := &Server{engine: snapshotEncodingBackend{}}
+	for _, tc := range []struct {
+		accept, encoding string
+	}{{"", ""}, {"br, gzip", "gzip"}, {"GZip;q=0.5", "gzip"}, {"gzip;q=0, *;q=1", ""}, {"gzip;q=invalid", ""}} {
+		t.Run(tc.accept, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshot", nil)
+			req.Header.Set("Accept-Encoding", tc.accept)
+			res := httptest.NewRecorder()
+			server.handleSnapshot(res, req, PairedDevice{})
+			if got := res.Header().Get("Content-Encoding"); got != tc.encoding {
+				t.Fatalf("Content-Encoding = %q, want %q", got, tc.encoding)
+			}
+			if res.Header().Get("Vary") != "Accept-Encoding" || res.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("unexpected snapshot headers: %v", res.Header())
+			}
+			var body io.Reader = res.Body
+			if tc.encoding == "gzip" {
+				zr, err := gzip.NewReader(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer zr.Close()
+				body = zr
+				if res.Body.Len() >= len(server.engine.Snapshot().Threads[0].Snippet) {
+					t.Fatal("compressible fixture did not shrink")
+				}
+			}
+			data, err := io.ReadAll(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var snapshot core.Snapshot
+			if err := json.Unmarshal(data, &snapshot); err != nil || !reflect.DeepEqual(snapshot, server.engine.Snapshot()) {
+				t.Fatalf("snapshot changed during transfer: %v", err)
+			}
+		})
+	}
+}
+
+func (b *threadPageBackend) ThreadByID(id string) (core.Thread, error) {
+	return core.Thread{ID: id, Messages: b.messages}, nil
+}
+
+func (b *threadPageBackend) UpdateThread(_ context.Context, id string, _ core.UpdateThreadInput) (core.Thread, error) {
+	return b.ThreadByID(id)
+}
+
+func TestThreadMetadataUpdateOmitsMessages(t *testing.T) {
+	server := &Server{engine: &threadPageBackend{messages: []core.Message{{ID: "m1"}}}}
+	for _, tc := range []struct {
+		query string
+		count int
+	}{{"", 1}, {"?metadata_only=1", 0}} {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/threads/mock-thread/unread"+tc.query, strings.NewReader(`{"unread":false}`))
+		req.SetPathValue("id", "mock-thread")
+		res := httptest.NewRecorder()
+		server.handleUpdateThread(res, req, PairedDevice{})
+		var thread core.Thread
+		if err := json.Unmarshal(res.Body.Bytes(), &thread); err != nil || res.Code != http.StatusOK || len(thread.Messages) != tc.count {
+			t.Fatalf("query %q: status %d, messages %d, error %v", tc.query, res.Code, len(thread.Messages), err)
+		}
+	}
+}
+
+func TestThreadMessagePages(t *testing.T) {
+	backend := &threadPageBackend{messages: []core.Message{{ID: "m1"}, {ID: "m2"}, {ID: "m3"}, {ID: "m4"}, {ID: "m5"}}}
+	server := &Server{engine: backend}
+	for _, tc := range []struct {
+		query  string
+		status int
+		ids    []string
+		before string
+	}{
+		{"", 200, []string{"m1", "m2", "m3", "m4", "m5"}, ""},
+		{"?message_limit=2", 200, []string{"m4", "m5"}, "m4"},
+		{"?message_limit=2&messages_before=m4", 200, []string{"m2", "m3"}, "m2"},
+		{"?message_limit=2&messages_before=m2", 200, []string{"m1"}, ""},
+		{"?message_limit=2&messages_before=m1", 200, nil, ""},
+		{"?message_limit=1&messages_before=missing", 400, nil, ""},
+		{"?message_limit=0", 400, nil, ""},
+		{"?message_limit=101", 400, nil, ""},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/threads/mock-thread"+tc.query, nil)
+			request.SetPathValue("id", "mock-thread")
+			response := httptest.NewRecorder()
+			server.handleGetThread(response, request, PairedDevice{})
+			if response.Code != tc.status {
+				t.Fatalf("status = %d, want %d", response.Code, tc.status)
+			}
+			if response.Code != 200 {
+				return
+			}
+			var page struct {
+				core.Thread
+				Before string `json:"older_messages_before"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, message := range page.Messages {
+				ids = append(ids, message.ID)
+			}
+			if !slices.Equal(ids, tc.ids) || page.Before != tc.before {
+				t.Fatalf("messages = %v, before = %q, want %v, %q", ids, page.Before, tc.ids, tc.before)
+			}
+		})
+	}
 }
 
 func (b *worktreeDeleteBackend) DeleteThread(_ context.Context, _ string, _, discardIgnored bool) error {

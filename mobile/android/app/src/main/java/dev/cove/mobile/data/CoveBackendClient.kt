@@ -12,7 +12,7 @@ data class WorkspaceSnapshot(
 
 interface CoveBackendClient {
     suspend fun fetchSnapshot(refreshDiffs: Boolean = false): WorkspaceSnapshot
-    suspend fun fetchThread(id: String): AgentThread
+    suspend fun fetchThread(id: String, before: String? = null): AgentThread
     suspend fun fetchThreadDiffs(id: String): List<DiffFile>
     suspend fun listDirectory(path: String = ""): HostDirListing
     suspend fun registerRepo(path: String): HostRepo

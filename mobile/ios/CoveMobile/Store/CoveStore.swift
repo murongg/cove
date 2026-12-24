@@ -299,7 +299,10 @@ public final class CoveStore {
             threads = snap.threads.map { incoming in
                 var merged = incoming
                 if let prev = existingByID[incoming.id] {
-                    if merged.messages.isEmpty { merged.messages = prev.messages }
+                    if merged.messages.isEmpty {
+                        merged.messages = prev.messages
+                        merged.olderMessagesBefore = prev.olderMessagesBefore
+                    }
                     if merged.queuedMessages == nil { merged.queuedMessages = prev.queuedMessages }
                     if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !prev.diffs.isEmpty {
                         merged.diffs = prev.diffs
@@ -514,31 +517,55 @@ public final class CoveStore {
         return (obj["thread_id"] as? String) ?? (obj["id"] as? String)
     }
 
-    private func loadThreadMessagesOnlyIfLive(id: String, opened: Bool = false) async {
-        guard let live = liveClient else { return }
-        if let full = try? await live.fetchThread(id: id),
-           let idx = threads.firstIndex(where: { $0.id == id }) {
-            var updated = full
-            if updated.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
-                updated.diffs = threads[idx].diffs
-            }
-            await applyThreadDetail(updated, at: idx, opened: opened)
+    @discardableResult
+    private func loadThreadMessagesOnlyIfLive(id: String, opened: Bool = false) async -> Bool {
+        guard let live = liveClient,
+              var updated = try? await live.fetchThread(id: id), liveClient === live,
+              let idx = threads.firstIndex(where: { $0.id == id }) else { return false }
+        let existing = threads[idx]
+        // Keep loaded history only when the latest page overlaps it, so missing turns cannot become a hidden gap.
+        if updated.olderMessagesBefore != nil, let first = updated.messages.first,
+           let boundary = existing.messages.firstIndex(where: { $0.id == first.id }), boundary > 0 {
+            updated.messages = Array(existing.messages[..<boundary]) + updated.messages
+            updated.olderMessagesBefore = existing.olderMessagesBefore
+        }
+        if updated.diffs.allSatisfy({ $0.lines.isEmpty }) && !existing.diffs.isEmpty {
+            updated.diffs = existing.diffs
+        }
+        await applyThreadDetail(updated, at: idx, opened: opened)
+        return true
+    }
+
+    func loadOlderMessages(id: String) async {
+        guard let live = liveClient, let before = thread(id: id)?.olderMessagesBefore else { return }
+        do {
+            let page = try await live.fetchThread(id: id, before: before)
+            guard liveClient === live, !Task.isCancelled,
+                  let idx = threads.firstIndex(where: { $0.id == id }),
+                  threads[idx].olderMessagesBefore == before else { return }
+            var current = threads[idx]
+            let existingIDs = Set(current.messages.map(\.id))
+            current.messages = Array(page.messages.prefix { $0.id != before }.filter { !existingIDs.contains($0.id) }) + current.messages
+            current.olderMessagesBefore = page.olderMessagesBefore
+            threads[idx] = current
+        } catch {
+            guard liveClient === live, !Task.isCancelled else { return }
+            showToast(title: l10n.t("detail.loadEarlier"), subtitle: error.localizedDescription)
         }
     }
 
     public func loadThreadDetailIfLive(id: String, opened: Bool = false) async {
-        guard let live = liveClient else { return }
-        if let full = try? await live.fetchThread(id: id) {
-            var updated = full
-            if let diffs = try? await live.fetchThreadDiffs(id: id) {
-                updated.diffs = diffs
-                updated.added = diffs.reduce(0) { $0 + $1.added }
-                updated.deleted = diffs.reduce(0) { $0 + $1.deleted }
-            }
-            if let currentIndex = threads.firstIndex(where: { $0.id == id }) {
-                await applyThreadDetail(updated, at: currentIndex, opened: opened)
-            }
-        }
+        guard let live = liveClient,
+              await loadThreadMessagesOnlyIfLive(id: id, opened: opened), liveClient === live,
+              let diffs = try? await live.fetchThreadDiffs(id: id), liveClient === live,
+              let idx = threads.firstIndex(where: { $0.id == id }) else { return }
+
+        // A live message update may have arrived while the Git diff was loading.
+        var updated = threads[idx]
+        updated.diffs = diffs
+        updated.added = diffs.reduce(0) { $0 + $1.added }
+        updated.deleted = diffs.reduce(0) { $0 + $1.deleted }
+        threads[idx] = updated
     }
 
     internal func applyThreadDetail(_ updated: AgentThread, at index: Int, opened: Bool = false) async {
@@ -1017,7 +1044,10 @@ public final class CoveStore {
             )
             if let idx = threads.firstIndex(where: { $0.id == threadID }) {
                 var merged = updated
-                if merged.messages.isEmpty { merged.messages = threads[idx].messages }
+                if merged.messages.isEmpty {
+                    merged.messages = threads[idx].messages
+                    merged.olderMessagesBefore = threads[idx].olderMessagesBefore
+                }
                 if merged.queuedMessages == nil { merged.queuedMessages = threads[idx].queuedMessages }
                 if merged.diffs.allSatisfy({ $0.lines.isEmpty }) && !threads[idx].diffs.isEmpty {
                     merged.diffs = threads[idx].diffs

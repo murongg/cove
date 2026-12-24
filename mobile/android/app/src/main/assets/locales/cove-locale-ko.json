@@ -250,6 +250,7 @@
   "detail.reasoning": "추론",
   "detail.removeAttachment": "{name} 제거",
   "detail.reviewDiff": "Review Diff ›",
+  "detail.loadEarlier": "이전 메시지 불러오기",
   "detail.scrollBottom": "맨 아래로",
   "detail.send": "Send",
   "detail.stop": "중지",

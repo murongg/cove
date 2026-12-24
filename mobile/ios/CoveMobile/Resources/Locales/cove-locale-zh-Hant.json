@@ -250,6 +250,7 @@
   "detail.reasoning": "推理",
   "detail.removeAttachment": "移除 {name}",
   "detail.reviewDiff": "檢視 Diff ›",
+  "detail.loadEarlier": "載入更早的訊息",
   "detail.scrollBottom": "捲動至底部",
   "detail.send": "傳送",
   "detail.stop": "停止",

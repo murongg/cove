@@ -98,7 +98,7 @@ private class SyntheticBotsBackend : CoveBackendClient {
         approvals = listOf(ApprovalGate("ap-1", "th-1", "demo-repo", "main", ".", AgentProvider.CLAUDE, "Bash", "echo hi", "now"))
     )
 
-    override suspend fun fetchThread(id: String) = fetchSnapshot().threads.first { it.id == id }
+    override suspend fun fetchThread(id: String, before: String?) = fetchSnapshot().threads.first { it.id == id }
     override suspend fun fetchThreadDiffs(id: String) = emptyList<DiffFile>()
     override suspend fun listDirectory(path: String) = HostDirListing("/", "/", false, emptyList())
     override suspend fun registerRepo(path: String) = HostRepo("r", "r", path)

@@ -250,6 +250,7 @@
   "detail.reasoning": "Raisonnement",
   "detail.removeAttachment": "Retirer {name}",
   "detail.reviewDiff": "Review Diff ›",
+  "detail.loadEarlier": "Charger les messages précédents",
   "detail.scrollBottom": "Bas de page",
   "detail.send": "Send",
   "detail.stop": "Arrêter",

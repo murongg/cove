@@ -219,6 +219,8 @@ private fun ChatBody(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
+    var loadingOlderMessages by remember(thread.id) { mutableStateOf(false) }
+    var historyAnchor by remember(thread.id) { mutableStateOf<String?>(null) }
 
     val expandedReasoning = remember { mutableStateMapOf<String, Boolean>() }
     val expandedPlan = remember { mutableStateMapOf<String, Boolean>() }
@@ -302,9 +304,11 @@ private fun ChatBody(
     val anchoredQuestionId = lastTurn?.pendingTimelineQuestionId
     val questionRequester = remember(anchoredQuestionId) { BringIntoViewRequester() }
     LaunchedEffect(questionIds, anchoredQuestionId) {
+        if (historyAnchor != null) return@LaunchedEffect
         if (anchoredQuestionId != null) {
             // Mount the lazy turn before asking its question card to scroll into view.
-            listState.scrollToItem(thread.messages.lastIndex)
+            val historyRows = if (thread.olderMessagesBefore != null) 1 else 0
+            listState.scrollToItem(historyRows + thread.messages.lastIndex)
             withFrameNanos { }
             questionRequester.bringIntoView()
         } else if (questionIds.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
@@ -312,11 +316,21 @@ private fun ChatBody(
         }
     }
 
-    LaunchedEffect(thread.messages.size, approvals.size) {
+    LaunchedEffect(lastTurn?.id, approvals.size) {
         val total = listState.layoutInfo.totalItemsCount
-        if (anchoredQuestionId == null && total > 0) {
+        if (historyAnchor == null && anchoredQuestionId == null && total > 0) {
             listState.animateScrollToItem(total - 1)
         }
+    }
+
+    LaunchedEffect(thread.messages.firstOrNull()?.id) {
+        val anchor = historyAnchor ?: return@LaunchedEffect
+        val index = thread.messages.indexOfFirst { it.id == anchor }
+        if (index > 0) {
+            val historyRows = if (thread.olderMessagesBefore != null) 1 else 0
+            listState.scrollToItem(historyRows + index)
+        }
+        historyAnchor = null
     }
 
     LaunchedEffect(lastTurn?.text?.length, lastTurn?.timeline) {
@@ -341,6 +355,32 @@ private fun ChatBody(
                 contentPadding = PaddingValues(horizontal = 15.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (thread.olderMessagesBefore != null) {
+                    item(key = "load-earlier-messages") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(enabled = !loadingOlderMessages, onClick = {
+                                historyAnchor = thread.messages.firstOrNull()?.id
+                                loadingOlderMessages = true
+                                scope.launch {
+                                    try {
+                                        store.loadOlderMessages(thread.id)
+                                    } finally {
+                                        loadingOlderMessages = false
+                                        if (store.state.value.thread(thread.id)?.messages?.firstOrNull()?.id == historyAnchor) {
+                                            historyAnchor = null
+                                        }
+                                    }
+                                }
+                            }) {
+                                if (loadingOlderMessages) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(l10n.t("detail.loadEarlier"))
+                            }
+                        }
+                    }
+                }
                 items(thread.messages, key = { it.id }) { turn ->
                     if (turn.role == ChatTurn.Role.USER) {
                         UserBubble(

@@ -685,6 +685,7 @@ public struct AgentThread: Identifiable, Hashable, Codable, Sendable {
     public var queuedMessages: [ChatTurn]? = nil
     public var canManageQueue: Bool? = nil
     public var unread: Bool? = nil
+    public var olderMessagesBefore: String? = nil
 
     var hasPendingQuestion: Bool {
         messages.last.map { $0.isStreaming && $0.questions?.contains { $0.async != true } == true } ?? false

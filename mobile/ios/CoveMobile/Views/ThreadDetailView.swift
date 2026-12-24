@@ -31,6 +31,8 @@ public struct ThreadDetailView: View {
     @State private var expandedHookIDs: Set<ToolID> = []
     @State private var activityDisclosure = ActivityDisclosure()
     @State private var showScrollToBottomPill = false
+    @State private var loadingOlderMessages = false
+    @State private var historyAnchor: String?
     @State private var showPhotoPicker = false
     @State private var showFilePicker = false
     @State private var selectedPhoto: PhotosPickerItem?
@@ -197,6 +199,27 @@ public struct ThreadDetailView: View {
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    if thread.olderMessagesBefore != nil {
+                        Button {
+                            historyAnchor = thread.messages.first?.id
+                            loadingOlderMessages = true
+                            Task {
+                                await store.loadOlderMessages(id: thread.id)
+                                loadingOlderMessages = false
+                                if store.thread(id: thread.id)?.messages.first?.id == historyAnchor {
+                                    historyAnchor = nil
+                                }
+                            }
+                        } label: {
+                            if loadingOlderMessages {
+                                ProgressView().accessibilityLabel(l10n.t("detail.loadEarlier"))
+                            } else {
+                                Text(l10n.t("detail.loadEarlier"))
+                            }
+                        }
+                        .disabled(loadingOlderMessages)
+                        .frame(maxWidth: .infinity)
+                    }
                     ForEach(thread.messages) { turn in
                         if turn.role == .user {
                             userBubble(turn, threadID: thread.id)
@@ -290,18 +313,20 @@ public struct ThreadDetailView: View {
                 scrollToBottom(proxy: proxy, animated: false, settle: true)
             }
             .onChange(of: questions.map(\.id)) { _, ids in
-                guard let id = ids.last else { return }
+                guard historyAnchor == nil, let id = ids.last else { return }
                 if unplacedQuestions.contains(where: { $0.id == id }) {
                     proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                 } else {
                     proxy.scrollTo(QuestionAnchor(id: id), anchor: .bottom)
                 }
             }
-            .onChange(of: thread.messages.count) { _, _ in
-                scrollToBottom(proxy: proxy, animated: true, settle: true)
+            .onChange(of: thread.messages.first?.id) { _, first in
+                guard let anchor = historyAnchor, first != anchor else { return }
+                historyAnchor = nil
+                proxy.scrollTo(anchor, anchor: .top)
             }
             .onChange(of: lastMessage?.id) { _, _ in
-                scrollToBottom(proxy: proxy, animated: false, settle: true)
+                if historyAnchor == nil { scrollToBottom(proxy: proxy, animated: false, settle: true) }
             }
             .onChange(of: lastMessage) { previous, current in
                 if previous?.id == current?.id, previous?.questions == current?.questions, !showScrollToBottomPill {

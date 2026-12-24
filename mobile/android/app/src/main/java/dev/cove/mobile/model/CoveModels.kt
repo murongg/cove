@@ -496,7 +496,8 @@ data class AgentThread(
     val diffs: List<DiffFile> = emptyList(),
     val queuedMessages: List<ChatTurn>? = null,
     val canManageQueue: Boolean = false,
-    val unread: Boolean = false
+    val unread: Boolean = false,
+    val olderMessagesBefore: String? = null
 ) {
     val hasPendingQuestion: Boolean
         get() = messages.lastOrNull()?.let { it.isStreaming && it.questions.any { question -> !question.isAsync } } == true

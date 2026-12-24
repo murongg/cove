@@ -250,6 +250,7 @@
   "detail.reasoning": "推論",
   "detail.removeAttachment": "{name} を削除",
   "detail.reviewDiff": "Diff を確認 ›",
+  "detail.loadEarlier": "以前のメッセージを読み込む",
   "detail.scrollBottom": "最新へ移動",
   "detail.send": "送信",
   "detail.stop": "停止",
