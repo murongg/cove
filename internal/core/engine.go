@@ -20,6 +20,7 @@ import (
 	"cove/internal/config"
 	"cove/internal/git"
 	"cove/internal/i18n"
+	"cove/internal/process"
 )
 
 var (
@@ -2038,6 +2039,7 @@ func CreatePRViaGH(ctx context.Context, worktreePath, baseBranch, title, body st
 		args = append(args, "--fill")
 	}
 	cmd := exec.CommandContext(ctx, "gh", args...)
+	process.HideConsoleWindow(cmd)
 	cmd.Dir = worktreePath
 	out, err := cmd.CombinedOutput()
 	if err != nil {

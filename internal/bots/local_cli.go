@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"cove/internal/process"
 )
 
 // ConnectorCLISpec describes a local CLI that a Bot can invoke directly via shell
@@ -102,7 +104,9 @@ func ProbeConnectorCLIs(
 	}
 	if runCmd == nil {
 		runCmd = func(c context.Context, bin string, args ...string) ([]byte, error) {
-			return exec.CommandContext(c, bin, args...).CombinedOutput()
+			cmd := exec.CommandContext(c, bin, args...)
+			process.HideConsoleWindow(cmd)
+			return cmd.CombinedOutput()
 		}
 	}
 

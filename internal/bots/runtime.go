@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"cove/internal/chatquote"
+	"cove/internal/process"
 )
 
 // CreateBotInput captures parameters for creating a new persistent Bot.
@@ -2575,6 +2576,7 @@ func runPrecheckCommand(ctx context.Context, cmdStr, workDir string) error {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd", "/C", cmdStr)
+		process.HideConsoleWindow(cmd)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", cmdStr)
 	}

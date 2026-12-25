@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"cove/internal/process"
 )
 
 // MCPOAuthMetadata holds discovered RFC 9728 + RFC 8414 endpoints for a remote MCP server.
@@ -648,7 +650,9 @@ func OpenSystemBrowser(rawURL string) error {
 	case "darwin":
 		return exec.Command("open", rawURL).Start()
 	case "windows":
-		return exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+		process.HideConsoleWindow(cmd)
+		return cmd.Start()
 	default:
 		return exec.Command("xdg-open", rawURL).Start()
 	}
@@ -666,7 +670,9 @@ func ReadLocalCLIToken(ctx context.Context, kind ConnectorKind) (string, error) 
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(runCtx, ghPath, "auth", "token").Output()
+		cmd := exec.CommandContext(runCtx, ghPath, "auth", "token")
+		process.HideConsoleWindow(cmd)
+		out, err := cmd.Output()
 		if err != nil {
 			return "", errors.New("gh CLI is not signed in; run `gh auth login` in terminal or paste a Personal Access Token")
 		}
