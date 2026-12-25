@@ -90,6 +90,7 @@ func (t *Thread) resetAgentSession() {
 	t.sessionTimers = nil
 	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
+	t.claudeCommandsProbeKey = ""
 	t.goal, t.goalUnsupported, t.resumeOnQuota = nil, false, false
 	t.pendingGoal = ""
 	t.goalFallback = ""

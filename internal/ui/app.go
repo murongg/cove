@@ -309,6 +309,7 @@ type App struct {
 	pickHistoryDir         func(string) string
 	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
 	fetchBotCommands       func(ctx context.Context, provider agent.Provider, cli agent.CLIStatus, dir string) ([]agent.SlashCommand, error)
+	fetchClaudeCommands    func(ctx context.Context, cli agent.CLIStatus, dir string) ([]agent.SlashCommand, error)
 	onDiffRefreshDone      func()
 }
 
@@ -406,6 +407,7 @@ func NewApp() *App {
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
 	a.fetchBotCommands = defaultFetchBotCommands
+	a.fetchClaudeCommands = agent.FetchClaudeCommands
 	return a
 }
 
@@ -1564,6 +1566,7 @@ func (a *App) DisableLiveTerminal() {
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
 	a.fetchBotCommands = nil
+	a.fetchClaudeCommands = nil
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
 		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {

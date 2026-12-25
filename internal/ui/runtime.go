@@ -1625,7 +1625,25 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 
 	case agent.EventCommands:
 		// A reported empty list differs from a session that has not reported yet.
-		th.AvailableCommands = append([]agent.SlashCommand{}, ev.Commands...)
+		// Preserve descriptions/hints already learned from pre-run discovery when
+		// a live system/init update reports command names only.
+		prevMeta := make(map[string]agent.SlashCommand, len(th.AvailableCommands))
+		for _, prev := range th.AvailableCommands {
+			prevMeta[strings.ToLower(prev.Name)] = prev
+		}
+		merged := make([]agent.SlashCommand, len(ev.Commands))
+		for i, cmd := range ev.Commands {
+			if prev, ok := prevMeta[strings.ToLower(cmd.Name)]; ok {
+				if cmd.Description == "" {
+					cmd.Description = prev.Description
+				}
+				if cmd.InputHint == "" {
+					cmd.InputHint = prev.InputHint
+				}
+			}
+			merged[i] = cmd
+		}
+		th.AvailableCommands = merged
 		if th.supportsGoal() {
 			th.goalFallback = ""
 		} else {
@@ -2458,6 +2476,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		// Pi and ZCode discover worktree commands before the new session ID.
 		if th.SessionID != "" && th.Provider != ProviderPi && th.Provider != ProviderZCode {
 			th.AvailableCommands = nil
+			th.claudeCommandsProbeKey = ""
 		}
 		if th.SessionID != "" {
 			a.discardGoalControls(th, true)

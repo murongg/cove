@@ -4338,6 +4338,7 @@ func (a *App) renderQueueStrip(pal components.Palette, pane *ChatPane, tab *Chat
 func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread) {
 	c := ui.Current()
 	composerSig := tab.ensureComposerSig()
+	a.ensureClaudeCommandsLoaded(t)
 	a.watchPredictions(tab, t)
 	ui.Watch(composerSig.Get, func(v, _ string) {
 		tab.ComposerInput = v

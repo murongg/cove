@@ -1,8 +1,11 @@
 package coveui
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -306,10 +309,51 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 	return false
 }
 
+// ensureClaudeCommandsLoaded probes Claude Code's initialize control handshake
+// off the UI thread so a newly created Claude thread has CLI commands and skills
+// available in the slash menu before its first turn runs.
+func (a *App) ensureClaudeCommandsLoaded(t *Thread) {
+	if t == nil || t.IsDemo || t.Provider != ProviderClaude || t.AvailableCommands != nil || t.WorktreeCreating {
+		return
+	}
+	fetch := a.fetchClaudeCommands
+	if fetch == nil {
+		return
+	}
+	cli := a.CLIStatus[agent.ProviderClaude]
+	if !cli.Installed || strings.TrimSpace(cli.Path) == "" {
+		return
+	}
+	workDir := a.effectiveWorkDir(t)
+	probeKey := cli.Path + "\x00" + workDir
+	if t.claudeCommandsProbeKey == probeKey {
+		return
+	}
+	t.claudeCommandsProbeKey = probeKey
+	go func() {
+		ctx, cancel := context.WithTimeout(a.lifecycleContext(), 15*time.Second)
+		defer cancel()
+		cmds, err := fetch(ctx, cli, workDir)
+		if err != nil || len(cmds) == 0 {
+			return
+		}
+		a.postOnUI(func() {
+			// Never overwrite live EventCommands delivered by a running session.
+			if t.Provider != ProviderClaude || t.AvailableCommands != nil {
+				return
+			}
+			t.AvailableCommands = slices.Clone(cmds)
+			bumpSig(t.sessionRev)
+			a.markChat()
+		})
+	}()
+}
+
 func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab *ChatTab, t *Thread, composerSig *ui.Signal[string]) {
 	if tab == nil || composerSig == nil {
 		return
 	}
+	a.ensureClaudeCommandsLoaded(t)
 	cur := composerSig.Get()
 	_ = tab.ensureSlashRev().Get()
 	if !strings.Contains(cur, "/") {

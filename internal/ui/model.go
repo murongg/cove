@@ -480,95 +480,96 @@ type Thread struct {
 	ImportedDir *string
 	checkingDir bool
 
-	HandoffSource     string
-	HandoffGoal       string
-	cacheGeneration   string
-	Unread            bool
-	TaskDone          bool
-	manualUnread      bool // Runtime-only: true when explicitly marked unread by the user.
-	ID                string
-	RepoID            string
-	Title             string
-	CustomTitle       string
-	Branch            string
-	BaseBranch        string
-	WorktreePath      string
-	Workspace         WorkspaceMode
-	Provider          Provider
-	ModelID           string
-	Effort            string
-	ServiceTier       string
-	ServiceTiers      []agent.ServiceTier
-	CurrentTier       string
-	ModelLabel        string
-	SessionID         string
-	ForkPending       bool // Next turn forks SessionID into a new child session
-	Mode              agent.PermissionMode
-	SessionMode       agent.PermissionMode
-	ContextWindowID   string
-	ContextOptions    *agent.ContextWindowConfig
-	AvailableCommands []agent.SlashCommand
-	goal              *agent.Goal
-	goalAt            time.Time
-	pendingGoal       string
-	goalRev           *ui.Signal[int]
-	resumeOnQuota     bool
-	goalUnsupported   bool
-	goalFallback      string
-	ContextUsed       int
-	ContextWindow     int
-	Status            ThreadStatus
-	Elapsed           string
-	StartedAt         time.Time
-	lastActivity      time.Time // Runtime-only: updated on turn start, approval/question prompts, and turn completion; not persisted.
-	Pinned            bool
-	IsDemo            bool
-	WorktreeCreating  bool // True while git worktree add is still running on disk
-	worktreeMissing   bool
-	Files             []*DiffFile
-	diffScroll        *ui.ScrollState
-	ReviewNotes       []config.SavedReviewNote
-	Messages          []*Message
-	Queue             []QueuedMessage
-	TerminalLogs      []string
-	Term              *terminal.Terminal
-	TermErr           string
-	termOpening       bool
-	AgentTerm         *terminal.Terminal
-	cancelTUIStart    context.CancelFunc
-	tuiUsed           bool
-	tuiStartedAt      time.Time
-	tuiSyncSeq        uint64
-	cancelTUISync     context.CancelFunc
-	sessionRelease    <-chan struct{} // A stopped chat or closing PTY may still be writing the session.
-	agentTermToken    string
-	AgentTermCmd      string
-	AgentTermErr      string
-	RunHandle         *agent.RunHandle
-	cancelPrediction  context.CancelFunc
-	runningMessage    *Message
-	finishAnalytics   func(agent.TurnOutcome)
-	analyticsDay      string
-	tasks             []agent.BackgroundTask
-	liveTimers        []agent.Schedule
-	sessionTimers     agent.TimerSource
-	scheduleRev       *ui.Signal[int]
-	statusSig         *ui.Signal[ThreadStatus]
-	turnRev           *ui.Signal[int]
-	filesRev          *ui.Signal[int]
-	sessionRev        *ui.Signal[int]
-	outputRev         *ui.Signal[int]
-	terminalRev       *ui.Signal[int]
-	background        *backgroundRun
-	earlierUsage      []config.UsageTotal
-	savedMsgFP        string // Last persisted message fingerprint to skip unchanged per-thread disk writes
-	savedMsgQuickSig  uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
-	savedMsgTurnRev   int
-	updatedAt         time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
-	ExternalSource    string
-	ExternalID        string
-	ExternalUpdatedAt string
-	ExternalMsgCount  int
+	HandoffSource          string
+	HandoffGoal            string
+	cacheGeneration        string
+	Unread                 bool
+	TaskDone               bool
+	manualUnread           bool // Runtime-only: true when explicitly marked unread by the user.
+	ID                     string
+	RepoID                 string
+	Title                  string
+	CustomTitle            string
+	Branch                 string
+	BaseBranch             string
+	WorktreePath           string
+	Workspace              WorkspaceMode
+	Provider               Provider
+	ModelID                string
+	Effort                 string
+	ServiceTier            string
+	ServiceTiers           []agent.ServiceTier
+	CurrentTier            string
+	ModelLabel             string
+	SessionID              string
+	ForkPending            bool // Next turn forks SessionID into a new child session
+	Mode                   agent.PermissionMode
+	SessionMode            agent.PermissionMode
+	ContextWindowID        string
+	ContextOptions         *agent.ContextWindowConfig
+	AvailableCommands      []agent.SlashCommand
+	claudeCommandsProbeKey string
+	goal                   *agent.Goal
+	goalAt                 time.Time
+	pendingGoal            string
+	goalRev                *ui.Signal[int]
+	resumeOnQuota          bool
+	goalUnsupported        bool
+	goalFallback           string
+	ContextUsed            int
+	ContextWindow          int
+	Status                 ThreadStatus
+	Elapsed                string
+	StartedAt              time.Time
+	lastActivity           time.Time // Runtime-only: updated on turn start, approval/question prompts, and turn completion; not persisted.
+	Pinned                 bool
+	IsDemo                 bool
+	WorktreeCreating       bool // True while git worktree add is still running on disk
+	worktreeMissing        bool
+	Files                  []*DiffFile
+	diffScroll             *ui.ScrollState
+	ReviewNotes            []config.SavedReviewNote
+	Messages               []*Message
+	Queue                  []QueuedMessage
+	TerminalLogs           []string
+	Term                   *terminal.Terminal
+	TermErr                string
+	termOpening            bool
+	AgentTerm              *terminal.Terminal
+	cancelTUIStart         context.CancelFunc
+	tuiUsed                bool
+	tuiStartedAt           time.Time
+	tuiSyncSeq             uint64
+	cancelTUISync          context.CancelFunc
+	sessionRelease         <-chan struct{} // A stopped chat or closing PTY may still be writing the session.
+	agentTermToken         string
+	AgentTermCmd           string
+	AgentTermErr           string
+	RunHandle              *agent.RunHandle
+	cancelPrediction       context.CancelFunc
+	runningMessage         *Message
+	finishAnalytics        func(agent.TurnOutcome)
+	analyticsDay           string
+	tasks                  []agent.BackgroundTask
+	liveTimers             []agent.Schedule
+	sessionTimers          agent.TimerSource
+	scheduleRev            *ui.Signal[int]
+	statusSig              *ui.Signal[ThreadStatus]
+	turnRev                *ui.Signal[int]
+	filesRev               *ui.Signal[int]
+	sessionRev             *ui.Signal[int]
+	outputRev              *ui.Signal[int]
+	terminalRev            *ui.Signal[int]
+	background             *backgroundRun
+	earlierUsage           []config.UsageTotal
+	savedMsgFP             string // Last persisted message fingerprint to skip unchanged per-thread disk writes
+	savedMsgQuickSig       uint64 // O(1) structural summary paired with savedMsgFP to skip full SHA-256 on idle threads
+	savedMsgTurnRev        int
+	updatedAt              time.Time // Cached last-modified timestamp for mobile snapshots (avoids UI-thread os.Stat)
+	ExternalSource         string
+	ExternalID             string
+	ExternalUpdatedAt      string
+	ExternalMsgCount       int
 }
 
 const maxTerminalLogLines = 300
