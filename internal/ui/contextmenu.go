@@ -51,7 +51,7 @@ func (a *App) renderSessionMenu(pal components.Palette) {
 		}
 		const (
 			width  float32 = 220
-			height float32 = 84
+			height float32 = 120
 		)
 		x, y := components.ClampPosition(menu.anchor.X+12, menu.anchor.Y+menu.anchor.H+4, width, height, 12, a.currentWinBounds())
 		components.MenuBackdrop("session-menu-backdrop", 90, a.closeSessionMenu)
@@ -67,6 +67,10 @@ func (a *App) renderSessionMenu(pal components.Palette) {
 					a.setThreadUnread(th, !unread)
 					a.closeSessionMenu()
 				})
+			})
+			components.MenuItem(pal, "session-menu-move-"+th.ID, icons.folder, a.t("menu.moveSession"), "", nil).OnClick(func() {
+				a.closeSessionMenu()
+				a.openMoveSessionModal(th)
 			})
 			components.MenuItem(pal, "session-menu-fork-"+th.ID, icons.fork, a.t("menu.fork"), "", nil).OnClick(func() {
 				a.closeSessionMenu()
@@ -93,6 +97,7 @@ func (a *App) renderTabContextMenu(pal components.Palette) {
 	a.renderRelayDialog(pal)
 	a.renderCommitModal(pal)
 	a.renderNewWorktreeModal(pal)
+	a.renderMoveSessionModal(pal)
 	a.renderFolderImportModal(pal)
 	a.renderMobileQRModal(pal)
 }
@@ -110,9 +115,9 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 			locale := a.lang()
 			menuEstH := tabMenuEstH
 			if tab.ThreadID != "" {
-				menuEstH = 408
+				menuEstH = 444
 				if th := a.threadByID(tab.ThreadID); th != nil && th.canFork() {
-					menuEstH = 444
+					menuEstH = 480
 				}
 			}
 			menuX, menuY := components.ClampPosition(a.TabMenu.X, a.TabMenu.Y, tabMenuWidth, menuEstH, 12, winBounds)
@@ -191,6 +196,10 @@ func (a *App) renderTabMenuOverlay(pal components.Palette) {
 								a.closeTabContextMenu()
 								a.markOverlays()
 							})
+						})
+						components.MenuItem(pal, "menu-move-session", icons.folder, a.t("menu.moveSession"), "", hideSub).OnClick(func() {
+							a.closeTabContextMenu()
+							a.openMoveSessionModal(th)
 						})
 						if th.canFork() {
 							components.MenuItem(pal, "menu-fork", icons.fork, a.t("menu.fork"), "", hideSub).OnClick(func() {

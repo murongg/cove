@@ -63,20 +63,24 @@ type App struct {
 	chatLayout  *paneLayout
 
 	// Floating right-click context menus, command palette, modals, and composer dropdown pickers.
-	CommandPalette    CommandPaletteState
-	TabMenu           TabContextMenuState
-	repoMenu          repoMenuState
-	sessionMenu       sessionMenuState
-	RenameTab         RenameTabState
-	ConfirmDelete     ConfirmDeleteState
-	removingWorktrees map[string]bool
-	CommitModal       CommitModalState
-	NewWorktree       NewWorktreeModalState
-	FolderImport      FolderImportModalState
-	ModelPicker       ModelPickerState
-	SimplePicker      SimplePickerState
-	LangPicker        LangPickerState
-	FontPicker        FontPickerState
+	CommandPalette       CommandPaletteState
+	TabMenu              TabContextMenuState
+	repoMenu             repoMenuState
+	sessionMenu          sessionMenuState
+	RenameTab            RenameTabState
+	ConfirmDelete        ConfirmDeleteState
+	removingWorktrees    map[string]bool
+	CommitModal          CommitModalState
+	NewWorktree          NewWorktreeModalState
+	MoveSession          MoveSessionModalState
+	moveWorktreeDoneHook func(*Thread, error)
+	dragExpandCancel     func()
+	dragExpandKey        string
+	FolderImport         FolderImportModalState
+	ModelPicker          ModelPickerState
+	SimplePicker         SimplePickerState
+	LangPicker           LangPickerState
+	FontPicker           FontPickerState
 
 	analytics analyticsState
 
@@ -768,32 +772,33 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 			}
 			seenThreadIDs[thID] = true
 			th := &Thread{
-				ID:           thID,
-				RepoID:       st.RepoID,
-				Title:        st.Title,
-				CustomTitle:  st.CustomTitle,
-				Branch:       st.Branch,
-				BaseBranch:   st.BaseBranch,
-				WorktreePath: st.WorktreePath,
-				Workspace:    wsMode,
-				Provider:     prov,
-				ModelID:      st.ModelID,
-				Effort:       st.Effort,
-				ServiceTier:  st.ServiceTier,
-				ModelLabel:   lbl,
-				ImportedDir:  st.ImportedDir,
-				SessionID:    st.SessionID,
-				analyticsDay: st.AnalyticsDay,
-				goal:         (*agent.Goal)(st.Goal),
-				Unread:       st.Unread,
-				TaskDone:     st.TaskDone,
-				Mode:         mode,
-				Status:       StatusReady,
-				ReviewNotes:  st.ReviewNotes,
-				Pinned:       st.Pinned,
-				IsDemo:       false,
-				Messages:     restoredMsgs,
-				Queue:        restoreQueue(st.Queue),
+				ID:               thID,
+				RepoID:           st.RepoID,
+				Title:            st.Title,
+				CustomTitle:      st.CustomTitle,
+				Branch:           st.Branch,
+				BaseBranch:       st.BaseBranch,
+				WorktreePath:     st.WorktreePath,
+				Workspace:        wsMode,
+				Provider:         prov,
+				ModelID:          st.ModelID,
+				Effort:           st.Effort,
+				ServiceTier:      st.ServiceTier,
+				ModelLabel:       lbl,
+				ImportedDir:      st.ImportedDir,
+				SessionID:        st.SessionID,
+				ContextCarryover: st.ContextCarryover,
+				analyticsDay:     st.AnalyticsDay,
+				goal:             (*agent.Goal)(st.Goal),
+				Unread:           st.Unread,
+				TaskDone:         st.TaskDone,
+				Mode:             mode,
+				Status:           StatusReady,
+				ReviewNotes:      st.ReviewNotes,
+				Pinned:           st.Pinned,
+				IsDemo:           false,
+				Messages:         restoredMsgs,
+				Queue:            restoreQueue(st.Queue),
 
 				HandoffSource:     st.HandoffSource,
 				HandoffGoal:       st.HandoffGoal,
@@ -1373,30 +1378,31 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			tuiStartedAt = th.tuiStartedAt.UTC().Format(time.RFC3339Nano)
 		}
 		savedThreads = append(savedThreads, config.SavedThread{
-			ID:           th.ID,
-			RepoID:       th.RepoID,
-			Title:        th.Title,
-			CustomTitle:  th.CustomTitle,
-			Branch:       th.Branch,
-			BaseBranch:   th.BaseBranch,
-			WorktreePath: th.WorktreePath,
-			Workspace:    string(th.workspaceMode()),
-			Provider:     string(th.Provider),
-			ModelID:      th.ModelID,
-			Effort:       th.Effort,
-			ServiceTier:  th.ServiceTier,
-			ModelLabel:   th.ModelLabel,
-			ImportedDir:  th.ImportedDir,
-			SessionID:    th.SessionID,
-			AnalyticsDay: th.analyticsDay,
-			TUIStartedAt: tuiStartedAt,
-			Goal:         (*config.SavedGoal)(th.goal),
-			Queue:        saveQueue(th.Queue),
-			Unread:       th.Unread,
-			TaskDone:     th.TaskDone,
-			ModeKey:      string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
-			Pinned:       th.Pinned,
-			ReviewNotes:  slices.Clone(th.ReviewNotes),
+			ID:               th.ID,
+			RepoID:           th.RepoID,
+			Title:            th.Title,
+			CustomTitle:      th.CustomTitle,
+			Branch:           th.Branch,
+			BaseBranch:       th.BaseBranch,
+			WorktreePath:     th.WorktreePath,
+			Workspace:        string(th.workspaceMode()),
+			Provider:         string(th.Provider),
+			ModelID:          th.ModelID,
+			Effort:           th.Effort,
+			ServiceTier:      th.ServiceTier,
+			ModelLabel:       th.ModelLabel,
+			ImportedDir:      th.ImportedDir,
+			SessionID:        th.SessionID,
+			ContextCarryover: th.ContextCarryover,
+			AnalyticsDay:     th.analyticsDay,
+			TUIStartedAt:     tuiStartedAt,
+			Goal:             (*config.SavedGoal)(th.goal),
+			Queue:            saveQueue(th.Queue),
+			Unread:           th.Unread,
+			TaskDone:         th.TaskDone,
+			ModeKey:          string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
+			Pinned:           th.Pinned,
+			ReviewNotes:      slices.Clone(th.ReviewNotes),
 
 			HandoffSource:     th.HandoffSource,
 			HandoffGoal:       th.HandoffGoal,
@@ -1838,6 +1844,7 @@ func (a *App) hasBlockingOverlayOpen() bool {
 		a.ConfirmDelete.Open ||
 		a.CommitModal.Open ||
 		a.NewWorktree.Open ||
+		a.MoveSession.Open ||
 		a.FolderImport.Open ||
 		a.Update.ModalOpen ||
 		a.AgentLogModalProvider != "" ||
@@ -3320,6 +3327,18 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			t.Title = promptTitle(titleSrc)
 		}
 	}
+
+	if t.ContextCarryover {
+		t.ContextCarryover = false
+		if msg.handoff == nil && t.SessionID == "" && len(t.Messages) > 0 {
+			if command, _ := agent.SplitSlashCommand(text); command == "" {
+				msg.handoff = a.moveContextHandoff(t)
+			}
+		}
+	}
+	// Once a new turn begins, prior-directory session IDs no longer reflect the latest transcript.
+	t.movedSessions = nil
+	t.movedSessionMsgCount = 0
 
 	user := a.outgoingMessage(msg.ID, displayText, atts)
 	if h := msg.handoff; h != nil {

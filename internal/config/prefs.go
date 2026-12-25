@@ -156,32 +156,33 @@ type SavedGoal struct {
 // SavedThread persists a conversation and its CLI session ID (isolated Git
 // worktree, main repository directory, or lightweight no-repo quick chat).
 type SavedThread struct {
-	Queue        []SavedPrompt     `json:"queue,omitempty"`
-	Goal         *SavedGoal        `json:"goal,omitempty"`
-	TaskDone     bool              `json:"task_done,omitempty"`
-	Unread       bool              `json:"unread,omitempty"`
-	ID           string            `json:"id"`
-	RepoID       string            `json:"repo_id,omitempty"`
-	Title        string            `json:"title"`
-	CustomTitle  string            `json:"custom_title,omitempty"`
-	Branch       string            `json:"branch,omitempty"`
-	BaseBranch   string            `json:"base_branch,omitempty"`
-	WorktreePath string            `json:"worktree_path,omitempty"`
-	Workspace    string            `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
-	Provider     string            `json:"provider"`
-	ModelID      string            `json:"model_id,omitempty"`
-	ServiceTier  string            `json:"service_tier,omitempty"`
-	Effort       string            `json:"effort,omitempty"`
-	ModelLabel   string            `json:"model_label"`
-	ImportedDir  *string           `json:"imported_dir,omitempty"`
-	SessionID    string            `json:"session_id,omitempty"`
-	AnalyticsDay string            `json:"analytics_day,omitempty"`
-	TUIStartedAt string            `json:"tui_started_at,omitempty"`
-	Mode         int               `json:"mode,omitempty"`
-	ModeKey      string            `json:"mode_key,omitempty"`
-	Pinned       bool              `json:"pinned,omitempty"`
-	ReviewNotes  []SavedReviewNote `json:"review_notes,omitempty"`
-	Messages     []SavedMessage    `json:"messages,omitempty"`
+	Queue            []SavedPrompt     `json:"queue,omitempty"`
+	Goal             *SavedGoal        `json:"goal,omitempty"`
+	TaskDone         bool              `json:"task_done,omitempty"`
+	Unread           bool              `json:"unread,omitempty"`
+	ID               string            `json:"id"`
+	RepoID           string            `json:"repo_id,omitempty"`
+	Title            string            `json:"title"`
+	CustomTitle      string            `json:"custom_title,omitempty"`
+	Branch           string            `json:"branch,omitempty"`
+	BaseBranch       string            `json:"base_branch,omitempty"`
+	WorktreePath     string            `json:"worktree_path,omitempty"`
+	Workspace        string            `json:"workspace,omitempty"` // "", "worktree", "main", "quick"
+	Provider         string            `json:"provider"`
+	ModelID          string            `json:"model_id,omitempty"`
+	ServiceTier      string            `json:"service_tier,omitempty"`
+	Effort           string            `json:"effort,omitempty"`
+	ModelLabel       string            `json:"model_label"`
+	ImportedDir      *string           `json:"imported_dir,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
+	ContextCarryover bool              `json:"context_carryover,omitempty"`
+	AnalyticsDay     string            `json:"analytics_day,omitempty"`
+	TUIStartedAt     string            `json:"tui_started_at,omitempty"`
+	Mode             int               `json:"mode,omitempty"`
+	ModeKey          string            `json:"mode_key,omitempty"`
+	Pinned           bool              `json:"pinned,omitempty"`
+	ReviewNotes      []SavedReviewNote `json:"review_notes,omitempty"`
+	Messages         []SavedMessage    `json:"messages,omitempty"`
 
 	HandoffGoal       string `json:"handoff_goal,omitempty"`
 	HandoffSource     string `json:"handoff_source,omitempty"`

@@ -157,6 +157,20 @@ func (a *App) buildCommandPaletteItems() []paletteItem {
 			},
 		},
 		{
+			id:       "act-move-session",
+			labelKey: "cmdPalette.moveSession",
+			icon:     icons.folder,
+			run: func() {
+				if a.ShowSettings {
+					a.closeSettings()
+				}
+				a.activePage = ""
+				if th := a.activeThread(); th != nil {
+					a.openMoveSessionModal(th)
+				}
+			},
+		},
+		{
 			id:       "act-toggle-sidebar",
 			labelKey: "cmdPalette.toggleSidebar",
 			shortcut: "⌘B",

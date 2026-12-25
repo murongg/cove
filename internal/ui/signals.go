@@ -100,6 +100,11 @@ type appSignals struct {
 	newWorktreeBranch       *ui.Signal[string]
 	newWorktreeBranchSearch *ui.Signal[string]
 	newWorktreeModelSearch  *ui.Signal[string]
+	moveSessionOpen         *ui.Signal[bool]
+	moveSessionDestSearch   *ui.Signal[string]
+	moveSessionBranch       *ui.Signal[string]
+	moveSessionBranchSearch *ui.Signal[string]
+	dragHoverHint           *ui.Signal[string]
 	folderImportOpen        *ui.Signal[bool]
 	historyOpen             *ui.Signal[bool]
 	updateModalOpen         *ui.Signal[bool]
@@ -198,6 +203,11 @@ func (a *App) ensureSignals() {
 	a.sig.newWorktreeBranch = ui.NewSignal(a.NewWorktree.BranchName)
 	a.sig.newWorktreeBranchSearch = ui.NewSignal(a.NewWorktree.BranchSearch)
 	a.sig.newWorktreeModelSearch = ui.NewSignal(a.NewWorktree.ModelSearch)
+	a.sig.moveSessionOpen = ui.NewSignal(a.MoveSession.Open)
+	a.sig.moveSessionDestSearch = ui.NewSignal(a.MoveSession.DestSearch)
+	a.sig.moveSessionBranch = ui.NewSignal(a.MoveSession.BranchName)
+	a.sig.moveSessionBranchSearch = ui.NewSignal(a.MoveSession.BranchSearch)
+	a.sig.dragHoverHint = ui.NewSignal("")
 	a.sig.folderImportOpen = ui.NewSignal(a.FolderImport.Open)
 	a.sig.historyOpen = ui.NewSignal(false)
 	a.sig.updateModalOpen = ui.NewSignal(a.Update.ModalOpen)
@@ -612,6 +622,10 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.newWorktreeBranch, a.NewWorktree.BranchName)
 	setIfDiff(a.sig.newWorktreeBranchSearch, a.NewWorktree.BranchSearch)
 	setIfDiff(a.sig.newWorktreeModelSearch, a.NewWorktree.ModelSearch)
+	setIfDiff(a.sig.moveSessionOpen, a.MoveSession.Open)
+	setIfDiff(a.sig.moveSessionDestSearch, a.MoveSession.DestSearch)
+	setIfDiff(a.sig.moveSessionBranch, a.MoveSession.BranchName)
+	setIfDiff(a.sig.moveSessionBranchSearch, a.MoveSession.BranchSearch)
 	setIfDiff(a.sig.folderImportOpen, a.FolderImport.Open)
 	setIfDiff(a.sig.updateModalOpen, a.Update.ModalOpen)
 	setIfDiff(a.sig.agentLogModalOpen, a.AgentLogModalProvider != "")
@@ -866,6 +880,17 @@ func (a *App) bindFieldEffects(c *ui.Context) {
 	ui.Effect(func() { a.NewWorktree.BranchName = a.sig.newWorktreeBranch.Get() })
 	ui.Effect(func() { a.NewWorktree.BranchSearch = a.sig.newWorktreeBranchSearch.Get() })
 	ui.Effect(func() { a.NewWorktree.ModelSearch = a.sig.newWorktreeModelSearch.Get() })
+	ui.Effect(func() {
+		open := a.sig.moveSessionOpen.Get()
+		a.MoveSession.Open = open
+		if !open {
+			a.MoveSession.BranchDropOpen = false
+			a.MoveSession.DestSearch = ""
+		}
+	})
+	ui.Effect(func() { a.MoveSession.DestSearch = a.sig.moveSessionDestSearch.Get() })
+	ui.Effect(func() { a.MoveSession.BranchName = a.sig.moveSessionBranch.Get() })
+	ui.Effect(func() { a.MoveSession.BranchSearch = a.sig.moveSessionBranchSearch.Get() })
 	ui.Effect(func() { a.FolderImport.Open = a.sig.folderImportOpen.Get() })
 	ui.Effect(func() {
 		if !a.sig.historyOpen.Get() && a.history.provider != "" && !a.history.busy {

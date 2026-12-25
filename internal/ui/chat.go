@@ -858,20 +858,39 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 		Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				if t.isQuickChat() {
-					ui.Row().Key("quick-pill-"+t.ID).
-						Style(
-							style.Padding(3, 8),
-							style.Gap(5),
-							style.Radius(components.RadiusPill),
-							style.Background(pal.SurfaceMuted),
-							style.Align(style.Center),
-							style.Shrink(1),
-							style.MinWidth(0),
-						).
-						Children(func() {
-							ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
-							ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+					movable := a.canMoveThread(t)
+					pillAttrs := []style.Attr{
+						style.Padding(3, 8),
+						style.Gap(5),
+						style.Radius(components.RadiusPill),
+						style.Background(pal.SurfaceMuted),
+						style.Align(style.Center),
+						style.Shrink(1),
+						style.MinWidth(0),
+						components.HoverTransition,
+					}
+					if movable {
+						pillAttrs = append(pillAttrs,
+							style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(pal.SurfaceHover)),
+							components.PressScale(0.97),
+						)
+					}
+					quickBtn := ui.ButtonBase().Key("quick-pill-" + t.ID).
+						Label(a.t("chat.quickChatPill") + " · " + a.t("menu.moveSession")).
+						Tooltip(a.t("menu.moveSession")).
+						Disabled(!movable).
+						Style(pillAttrs...).
+						OnClick(func() {
+							a.openMoveSessionModal(t)
 						})
+					quickBtn.Children(func() {
+						ui.Icon(icons.chatIcon).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
+						ui.Text(a.t("chat.quickChatPill")).Style(style.FontSize(11), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+						if movable {
+							ui.Icon(icons.chevronD).Style(style.FontSize(10), style.TextColor(pal.TextMuted))
+						}
+					})
 				} else {
 					repo := a.repoByID(t.RepoID)
 					isPlainFolder := repo != nil && !repo.supportsWorktrees()

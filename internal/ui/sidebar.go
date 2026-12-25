@@ -195,6 +195,28 @@ func (a *App) renderSidebarContent(pal components.Palette) {
 			a.renderSidebarAgentUpdatePill(pal)
 		})
 
+		ui.DynamicOn(a.sig.dragHoverHint.Get, func(hint string) {
+			if hint == "" {
+				return
+			}
+			ui.Row().Key("sidebar-drop-hint").Style(
+				s.Width(s.Fill),
+				s.Padding(6, 10),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Background(pal.SurfaceMuted),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(pal.Border),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Icon(icons.folder).Style(s.FontSize(11), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+				ui.Text(hint).Style(
+					s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text),
+					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+				)
+			})
+		})
+
 		ui.Row().Style(
 			s.Padding(6, 12),
 			s.BorderColor(pal.BorderSubtle),
@@ -302,6 +324,7 @@ type sidebarRow struct {
 	unread         bool
 	creating       bool
 	removing       bool
+	movable        bool
 	missing        bool
 	nonGit         bool
 	isMainRepo     bool
@@ -473,6 +496,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 				unread:      th.Unread,
 				creating:    th.WorktreeCreating,
 				removing:    a.isRemovingWorktree(th),
+				movable:     a.canMoveThread(th),
 				rmArmed:     showQuickRm && a.isConfirmArmed(prefix+"rm-"+th.ID),
 				locale:      locale,
 			})
@@ -579,6 +603,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 						unread:      th.Unread,
 						creating:    th.WorktreeCreating,
 						removing:    a.isRemovingWorktree(th),
+						movable:     a.canMoveThread(th),
 						hasPR:       a.prs.worktrees[threadWorktreeKey(th)] != nil,
 						rmArmed:     showQuickRm && a.isConfirmArmed("sess-rm-"+th.ID),
 						locale:      locale,
@@ -645,24 +670,73 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 				})
 			}
 		}
-		header := func() {
-			a.renderSidebarSectionHeader(pal, strings.ToLower(id), a.t("sidebar.section"+id), a.t("sidebar.toggle"+id+"Section"), row.count, folded, hasUnread, row.addLabel, onAdd, func() {
-				if collapsedPtr != nil {
-					*collapsedPtr = !*collapsedPtr
-				}
-				a.markSidebar()
-			}, beforeAdd)
-			if !folded && row.count == 0 {
-				emptyKey := row.emptyKey
-				if id != "Projects" && (row.searching || row.statusFilter != 0) {
-					emptyKey = "sidebar.noMatches"
-				}
-				ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
-			}
-		}
 		gap := float32(5)
 		if id == "Projects" {
 			gap = 6
+		}
+		header := func() {
+			var chatsDropOver *ui.Signal[bool]
+			if id == "Chats" {
+				chatsDropOver = ui.NewSignal(false)
+			}
+			drawHeaderBody := func() {
+				a.renderSidebarSectionHeader(pal, strings.ToLower(id), a.t("sidebar.section"+id), a.t("sidebar.toggle"+id+"Section"), row.count, folded, hasUnread, row.addLabel, onAdd, func() {
+					if collapsedPtr != nil {
+						*collapsedPtr = !*collapsedPtr
+					}
+					a.markSidebar()
+				}, beforeAdd)
+				if !folded && row.count == 0 {
+					emptyKey := row.emptyKey
+					if id != "Projects" && (row.searching || row.statusFilter != 0) {
+						emptyKey = "sidebar.noMatches"
+					}
+					ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
+				}
+			}
+			if chatsDropOver != nil {
+				c := ui.Current()
+				target := MoveSessionTarget{Kind: MoveTargetQuickChat}
+				hintText := a.t("moveSession.dropQuickChat")
+				ui.Column().Key("drop-chats-sec").Style(
+					s.Width(s.Fill),
+					s.Gap(gap),
+					s.Radius(8),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+					s.Dynamic(func() s.Attr {
+						if chatsDropOver.Get() {
+							return s.Of(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+						}
+						return s.Attr{}
+					}),
+				).OnDragOver(func(payload sessionDragPayload, over bool) {
+					accept := over && a.canDropSessionOnTarget(payload, target)
+					chatsDropOver.Set(accept)
+					if accept {
+						a.setDragHoverHint(hintText)
+					} else {
+						a.clearDragHoverHint(hintText)
+					}
+					if over && folded && a.canMoveThread(a.threadByID(payload.ThreadID)) {
+						a.scheduleDragAutoExpand(c, "sec-chats", func() {
+							a.ChatsSectionCollapsed = false
+							a.markSidebar()
+						})
+					} else if !over {
+						a.cancelDragAutoExpand("sec-chats")
+					}
+				}).OnDrop(func(payload sessionDragPayload, _ ui.Point) {
+					chatsDropOver.Set(false)
+					a.cancelDragAutoExpand("")
+					a.clearDragHoverHint("")
+					if th := a.threadByID(payload.ThreadID); th != nil {
+						a.moveThread(th, target)
+					}
+				}).Children(drawHeaderBody)
+			} else {
+				drawHeaderBody()
+			}
 		}
 		if id == "Pinned" {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(header)
@@ -676,8 +750,14 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 		if row.thread == nil {
 			return
 		}
+		var dropTarget *MoveSessionTarget
+		var dropHint string
+		if row.prefix == "chat-" {
+			dropTarget = &MoveSessionTarget{Kind: MoveTargetQuickChat}
+			dropHint = a.t("moveSession.dropQuickChat")
+		}
 		ui.Box().Style(s.Width(s.Fill), s.Padding(row.topPad, 0, 0, 4)).Children(func() {
-			a.renderSessionRow(pal, row.prefix, row.thread, nil, row.branch, row.active, row.showQuickRm)
+			a.renderSessionRow(pal, row.prefix, row.thread, nil, row.branch, row.active, row.showQuickRm, row.movable, dropTarget, dropHint)
 		})
 
 	case sidebarRowRepo:
@@ -697,6 +777,9 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 						emptyKey = "sidebar.emptyWorktrees"
 					}
 				}
+				emptyDropOver := ui.NewSignal(false)
+				repoTarget := MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: repo.ID}
+				repoHint := a.tf("moveSession.dropMainRepo", map[string]any{"repo": repo.Name})
 				ui.Box().Key("repo-empty-wrap-"+repo.ID).Style(
 					s.Width(s.Fill),
 					s.Padding(1, 0, 2, 11),
@@ -705,9 +788,31 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 					ui.Box().Key("repo-empty-"+repo.ID).Style(
 						s.Width(s.Fill),
 						s.Padding(3, 6, 3, 10),
+						s.Radius(6),
 						s.BorderColor(pal.BorderSubtle),
 						s.BorderWidth(0, 0, 0, 1),
-					).Children(func() {
+						s.Dynamic(func() s.Attr {
+							if emptyDropOver.Get() {
+								return s.Of(s.Background(pal.SurfaceActive), s.BorderWidth(1), s.BorderColor(pal.BorderStrong))
+							}
+							return s.Attr{}
+						}),
+					).OnDragOver(func(payload sessionDragPayload, over bool) {
+						accept := over && a.canDropSessionOnTarget(payload, repoTarget)
+						emptyDropOver.Set(accept)
+						if accept {
+							a.setDragHoverHint(repoHint)
+						} else {
+							a.clearDragHoverHint(repoHint)
+						}
+					}).OnDrop(func(payload sessionDragPayload, _ ui.Point) {
+						emptyDropOver.Set(false)
+						a.cancelDragAutoExpand("")
+						a.clearDragHoverHint("")
+						if th := a.threadByID(payload.ThreadID); th != nil {
+							a.moveThread(th, repoTarget)
+						}
+					}).Children(func() {
 						ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85))
 					})
 				})
@@ -728,9 +833,26 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 			return
 		}
 		th := row.thread
+		var dropTarget *MoveSessionTarget
+		var dropHint string
+		if th.isMainRepo() {
+			dropTarget = &MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: th.RepoID}
+			if repo, ok := snap.reposByID[th.RepoID]; ok {
+				dropHint = a.tf("moveSession.dropMainRepo", map[string]any{"repo": repo.Name})
+			}
+		} else if !th.worktreeMissing {
+			dropTarget = &MoveSessionTarget{
+				Kind:         MoveTargetExistingWorktree,
+				RepoID:       th.RepoID,
+				Branch:       th.Branch,
+				BaseBranch:   th.BaseBranch,
+				WorktreePath: th.WorktreePath,
+			}
+			dropHint = a.tf("moveSession.dropWorktree", map[string]any{"branch": row.branch})
+		}
 		sidebarRail(pal, 15, 0, false, row.groupLast, row.repoActive, func() {
 			sidebarRail(pal, 10, 2, row.first, row.last, row.groupActive, func() {
-				a.renderSessionRow(pal, "sess-", th, func() bool { return a.prs.worktrees[threadWorktreeKey(th)] != nil }, row.branch, row.active, row.showQuickRm)
+				a.renderSessionRow(pal, "sess-", th, func() bool { return a.prs.worktrees[threadWorktreeKey(th)] != nil }, row.branch, row.active, row.showQuickRm, row.movable, dropTarget, dropHint)
 			})
 		})
 	}
@@ -769,19 +891,55 @@ func (a *App) renderRepoHeader(pal components.Palette, repo Repo, project *sideb
 	// Keep click/pointer handlers on the outer ui.Row (without RoleButton) so the
 	// entire hovered row is clickable while nested action buttons stay independent
 	// in hit-testing and remain visible in the accessibility tree.
+	c := ui.Current()
+	repoDropOver := ui.NewSignal(false)
+	repoTarget := MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: repo.ID}
+	repoHint := a.tf("moveSession.dropMainRepo", map[string]any{"repo": repo.Name})
+	repoExpandKey := "repo-" + repo.ID
 	repoHdr := ui.Row().Key("repo-hdr-"+repo.ID).Group().Label(repoLabel).Focusable().Style(
 		s.Width(s.Fill),
 		s.Padding(2, 4, 2, 2),
 		s.Radius(7),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(4),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(pal.SurfaceHover)),
 		components.HoverTransition,
+		s.Dynamic(func() s.Attr {
+			if repoDropOver.Get() {
+				return s.Of(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+			}
+			return s.Attr{}
+		}),
 	).OnClick(func() {
 		a.RepoCollapsed[repo.ID] = !a.RepoCollapsed[repo.ID]
 		a.markSidebar()
+	}).OnDragOver(func(payload sessionDragPayload, over bool) {
+		accept := over && a.canDropSessionOnTarget(payload, repoTarget)
+		repoDropOver.Set(accept)
+		if accept {
+			a.setDragHoverHint(repoHint)
+		} else {
+			a.clearDragHoverHint(repoHint)
+		}
+		if over && repoCollapsed && a.canMoveThread(a.threadByID(payload.ThreadID)) {
+			a.scheduleDragAutoExpand(c, repoExpandKey, func() {
+				a.RepoCollapsed[repo.ID] = false
+				a.markSidebar()
+			})
+		} else if !over {
+			a.cancelDragAutoExpand(repoExpandKey)
+		}
+	}).OnDrop(func(payload sessionDragPayload, _ ui.Point) {
+		repoDropOver.Set(false)
+		a.cancelDragAutoExpand("")
+		a.clearDragHoverHint("")
+		if th := a.threadByID(payload.ThreadID); th != nil {
+			a.moveThread(th, repoTarget)
+		}
 	})
 	repoHdr.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {
@@ -1066,16 +1224,42 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 			}
 			return g.shortBranch
 		}
+		c := ui.Current()
+		wtDropOver := ui.NewSignal(false)
+		var wtTarget *MoveSessionTarget
+		var wtHint string
+		if g.isMainRepo {
+			wtTarget = &MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: g.repo.ID}
+			wtHint = a.tf("moveSession.dropMainRepo", map[string]any{"repo": g.repo.Name})
+		} else if !target.worktreeMissing {
+			wtTarget = &MoveSessionTarget{
+				Kind:         MoveTargetExistingWorktree,
+				RepoID:       g.repo.ID,
+				Branch:       g.branch,
+				BaseBranch:   g.baseBranch,
+				WorktreePath: g.worktreePath,
+			}
+			wtHint = a.tf("moveSession.dropWorktree", map[string]any{"branch": g.shortBranch})
+		}
+		wtExpandKey := "wt-" + g.key
 		hdrRow := ui.Row().Key("wt-row-"+g.key).Label(label).Focusable().Style(
 			s.Width(s.Fill),
 			s.Padding(2, 4, 2, 2),
 			s.Radius(7),
+			s.BorderWidth(1),
+			s.BorderColor(s.Transparent),
 			s.Gap(4),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(pal.SurfaceHover)),
 			components.HoverTransition,
+			s.Dynamic(func() s.Attr {
+				if wtDropOver.Get() {
+					return s.Of(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+				}
+				return s.Attr{}
+			}),
 		).OnClick(func() {
 			if len(g.threads) > 0 {
 				target := g.threads[0]
@@ -1089,6 +1273,33 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 				a.Sync()
 			}
 		})
+		if wtTarget != nil {
+			dt := *wtTarget
+			hdrRow.OnDragOver(func(payload sessionDragPayload, over bool) {
+				accept := over && a.canDropSessionOnTarget(payload, dt)
+				wtDropOver.Set(accept)
+				if accept {
+					a.setDragHoverHint(wtHint)
+				} else {
+					a.clearDragHoverHint(wtHint)
+				}
+				if over && cardCollapsed && a.canMoveThread(a.threadByID(payload.ThreadID)) {
+					a.scheduleDragAutoExpand(c, wtExpandKey, func() {
+						a.WorktreeCardCollapsed[g.key] = false
+						a.markSidebar()
+					})
+				} else if !over {
+					a.cancelDragAutoExpand(wtExpandKey)
+				}
+			}).OnDrop(func(payload sessionDragPayload, _ ui.Point) {
+				wtDropOver.Set(false)
+				a.cancelDragAutoExpand("")
+				a.clearDragHoverHint("")
+				if th := a.threadByID(payload.ThreadID); th != nil {
+					a.moveThread(th, dt)
+				}
+			})
+		}
 		hdrRow.Children(func() {
 			foldLabel := a.tf("sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})
 			if g.isMainRepo {
@@ -1409,11 +1620,13 @@ func (a *App) renderSidebarPR(pal components.Palette, keyPrefix string, th *Thre
 	})
 }
 
-func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, shared func() bool, worktreeShortBranch string, active, showQuickRemove bool) {
+func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thread, shared func() bool, worktreeShortBranch string, active, showQuickRemove, movable bool, dropTarget *MoveSessionTarget, dropHint string) {
 	padV := float32(5)
 	if a.CompactDensity {
 		padV = 3
 	}
+	draggingSig := ui.NewSignal(false)
+	dropOverSig := ui.NewSignal(false)
 	type sessionLabel struct{ title, tag string }
 	label := ui.NewMemo(func() sessionLabel {
 		trackRev(&th.sessionRev)
@@ -1443,6 +1656,20 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 			s.Hover(s.Background(pal.SurfaceHover)),
 		)
 	}
+	wrapAttrs = append(wrapAttrs, s.Dynamic(func() s.Attr {
+		if draggingSig.Get() {
+			return s.Of(
+				s.Opacity(0.45),
+				s.Background(pal.Surface),
+				s.BorderColor(pal.BorderStrong),
+				s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: pal.ShadowSoft}),
+			)
+		}
+		if dropOverSig.Get() {
+			return s.Of(s.Background(pal.SurfaceActive), s.BorderColor(pal.BorderStrong))
+		}
+		return s.Attr{}
+	}))
 	rowLabel := func() string {
 		displayTitle := label.Get().title
 		if th.watchUnread() {
@@ -1458,6 +1685,36 @@ func (a *App) renderSessionRow(pal components.Palette, keyPrefix string, th *Thr
 		a.Sync()
 		a.revealThreadQuestion(th, "")
 	})
+	if movable {
+		wrap.Drag(sessionDragPayload{ThreadID: th.ID}).OnDragging(func(dragging bool) {
+			draggingSig.Set(dragging)
+			if dragging {
+				a.closeSessionMenu()
+			} else {
+				a.cancelDragAutoExpand("")
+				a.clearDragHoverHint("")
+			}
+		})
+	}
+	if dropTarget != nil {
+		dt := *dropTarget
+		wrap.OnDragOver(func(payload sessionDragPayload, over bool) {
+			accept := over && a.canDropSessionOnTarget(payload, dt)
+			dropOverSig.Set(accept)
+			if accept && dropHint != "" {
+				a.setDragHoverHint(dropHint)
+			} else if dropHint != "" {
+				a.clearDragHoverHint(dropHint)
+			}
+		}).OnDrop(func(payload sessionDragPayload, _ ui.Point) {
+			dropOverSig.Set(false)
+			a.cancelDragAutoExpand("")
+			a.clearDragHoverHint("")
+			if dragged := a.threadByID(payload.ThreadID); dragged != nil {
+				a.moveThread(dragged, dt)
+			}
+		})
+	}
 	wrap.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {
 			a.openSessionMenu(th.ID, wrap.Bounds())
