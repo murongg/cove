@@ -305,7 +305,7 @@ type sidebarRow struct {
 	added          int
 	deleted        int
 	subRepoCount   int
-	statusFilter   int
+	statusFilter   int // Equal counts can represent different threads after a filter switch.
 	topPad         float32
 	collapsed      bool
 	projectsFolded bool
@@ -334,6 +334,7 @@ type sidebarRow struct {
 
 type sidebarProject struct {
 	matched                          []*Thread
+	hasMatch                         bool // Collapsed sections track their threads at section level only.
 	hasSessions, hasExpandedWorktree bool
 }
 
@@ -368,20 +369,13 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 	}
 
 	var pinned, pinnedSectionThreads, quick, projectThreads []*Thread
-	var pinnedRepos, unpinnedRepos []Repo
 	pinnedCollapsed := q == "" && a.PinnedSectionCollapsed
 	projectsCollapsed := q == "" && a.ProjectsSectionCollapsed
 	byRepo := make(map[string]*sidebarProject, len(a.Repos))
 	reposByID := make(map[string]Repo, len(a.Repos))
-	// New chat tabs store indexes into a.Repos, so partition into sidebar sections without reordering a.Repos.
 	for _, repo := range a.Repos {
 		byRepo[repo.ID] = &sidebarProject{}
 		reposByID[repo.ID] = repo
-		if repo.Pinned {
-			pinnedRepos = append(pinnedRepos, repo)
-		} else {
-			unpinnedRepos = append(unpinnedRepos, repo)
-		}
 	}
 	for _, th := range a.Threads {
 		if th == nil {
@@ -410,6 +404,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			quick = append(quick, th)
 		}
 		if project != nil {
+			project.hasMatch = true
 			if repoSectionCollapsed {
 				if repo.Pinned {
 					if !th.Pinned {
@@ -421,6 +416,19 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			} else {
 				project.matched = append(project.matched, th)
 			}
+		}
+	}
+
+	// New chat tabs store indexes into a.Repos, so partition without reordering a.Repos.
+	var pinnedRepos, unpinnedRepos []Repo
+	for _, repo := range a.Repos {
+		if statusFilter != 0 && !byRepo[repo.ID].hasMatch {
+			continue
+		}
+		if repo.Pinned {
+			pinnedRepos = append(pinnedRepos, repo)
+		} else {
+			unpinnedRepos = append(unpinnedRepos, repo)
 		}
 	}
 
@@ -438,6 +446,9 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 
 	var rows []sidebarRow
 	addSection := func(id string, count int, collapsed bool, emptyKey, addLabel string) bool {
+		if statusFilter != 0 && count == 0 {
+			return false
+		}
 		folded := q == "" && collapsed
 		projFolded := false
 		if id == "Projects" && q == "" && count != 0 {
@@ -450,6 +461,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		rows = append(rows, sidebarRow{
 			key:            "sec-" + id,
 			kind:           sidebarRowSection,
+			first:          len(rows) == 0,
 			id:             id,
 			count:          count,
 			threadCount:    len(secThreads),
@@ -688,7 +700,7 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 				}, beforeAdd)
 				if !folded && row.count == 0 {
 					emptyKey := row.emptyKey
-					if id != "Projects" && (row.searching || row.statusFilter != 0) {
+					if id != "Projects" && row.searching {
 						emptyKey = "sidebar.noMatches"
 					}
 					ui.Text(a.t(emptyKey)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.Opacity(0.85), s.Padding(2, 6, 2, 10))
@@ -738,7 +750,7 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 				drawHeaderBody()
 			}
 		}
-		if id == "Pinned" {
+		if row.first {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(header)
 		} else {
 			ui.Box().Style(s.Width(s.Fill), s.Padding(14, 0, 0, 0)).Children(func() {
@@ -770,7 +782,7 @@ func (a *App) drawSidebarRow(pal components.Palette, row sidebarRow, snap *sideb
 			a.renderRepoHeader(pal, repo, project, row.groupCount, row.active, row.collapsed, row.searching)
 			if !row.collapsed && row.groupCount == 0 {
 				emptyKey := "sidebar.noMatches"
-				if !row.searching && row.statusFilter == 0 {
+				if !row.searching {
 					if !repo.supportsWorktrees() {
 						emptyKey = "sidebar.emptyFolderSessions"
 					} else {

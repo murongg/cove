@@ -36,8 +36,8 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 				{ID: "review", RepoID: "repo-1", Title: "Synthetic review session", Branch: "feat/review", WorktreePath: "/tmp/example-project/review", Status: StatusRunning, IsDemo: true},
 				{ID: "feature", RepoID: "repo-2", Title: "Synthetic feature session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", Status: StatusReady, IsDemo: true},
 				{ID: "second", RepoID: "repo-2", Title: "Synthetic second session", Branch: "feat/example", WorktreePath: "/tmp/example-library/feature", Status: StatusWaiting, IsDemo: true},
-				{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, IsDemo: true},
-				{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, IsDemo: true},
+				{ID: "pinned", Title: "Synthetic pinned chat", Workspace: WorkspaceQuick, Pinned: true, Status: StatusReady, IsDemo: true},
+				{ID: "quick", Title: "Synthetic quick chat", Workspace: WorkspaceQuick, Status: StatusReady, IsDemo: true},
 			}
 			app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1"}}}}
 			tester := ui.NewTester(app.View, 1200, 840)
@@ -65,6 +65,42 @@ func TestSidebarScopedDisclosure(t *testing.T) {
 			}
 
 			projectName := map[string]any{"name": "Example Project"}
+			click(app.t("sidebar.filterRunning"))
+			checkVisible(true, "Example Project", "Synthetic review session")
+			checkVisible(false, "Example Library", "Synthetic main session", app.t("sidebar.noMatches"))
+			for _, key := range []string{"sidebar.togglePinnedSection", "sidebar.toggleChatsSection"} {
+				if _, ok := tester.Find(app.t(key)); ok {
+					t.Errorf("unexpected empty section: %s", key)
+				}
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-sidebar-running-"+tc.name+".png"), tester.Image())
+			}
+			click(app.t("sidebar.toggleProjectsSection"))
+			click(app.t("sidebar.filterWaiting"))
+			rows, _ := app.buildSidebarRows(components.NewPalette(tc.theme == 2))
+			if len(rows) != 1 || rows[0].id != "Projects" || rows[0].count != 1 {
+				t.Error("expected only the collapsed Projects section with one waiting project")
+			}
+			click(app.t("sidebar.toggleProjectsSection"))
+			checkVisible(true, "Example Library", "Synthetic second session")
+			checkVisible(false, "Synthetic feature session", app.t("sidebar.noMatches"))
+			if _, ok := tester.Find(app.tf("sidebar.repoOptions", projectName)); ok {
+				t.Error("running project still visible in waiting filter")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "cove-sidebar-waiting-"+tc.name+".png"), tester.Image())
+			}
+			second := app.threadByID("second")
+			second.Status = StatusReady
+			app.syncThreadTurn(second)
+			tester.Frame()
+			checkVisible(false, "Example Library", app.t("sidebar.sectionProjects"), app.t("sidebar.noMatches"))
+			click(app.t("sidebar.filterAll"))
+			checkVisible(true, "Example Project", "Example Library", "Synthetic pinned chat", "Synthetic quick chat")
+
 			checkRunning := func(name string, want bool) {
 				t.Helper()
 				if _, got := tester.Find(name + " · " + app.t("status.running")); got != want {

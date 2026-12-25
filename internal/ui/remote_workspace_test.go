@@ -194,6 +194,9 @@ func TestRemoteWorkspace(t *testing.T) {
 			if r.filter.Peek() != 2 {
 				t.Error("remote status filter not applied")
 			}
+			if rows := r.sidebarRows(); len(rows) != 0 {
+				t.Errorf("expected no sidebar rows without running tasks, got %d", len(rows))
+			}
 			click(app.t("sidebar.filterAll"))
 			tester.Frame()
 			if cur := app.activeTab(); cur == nil || cur.HostURL != server.URL || cur.ThreadID != "" {

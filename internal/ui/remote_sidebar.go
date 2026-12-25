@@ -40,6 +40,9 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 	}
 	var rows []sidebarRow
 	header := func(key, title string, kind sidebarRowKind, count int, repoID, wtPath string) bool {
+		if filter != 0 && count == 0 {
+			return false
+		}
 		folded := query == "" && r.folded[key]
 		rows = append(rows, sidebarRow{key: key, title: title, kind: kind, count: count, collapsed: folded, repoID: repoID, wtPath: wtPath})
 		return !folded
@@ -69,10 +72,14 @@ func (r *remoteWorkspace) sidebarRows() []sidebarRow {
 			session(th, sidebarRowSession, "pinned-thread-")
 		}
 	}
-	if header("Projects", "Projects", sidebarRowSection, len(r.snapshot.Repos), "", "") {
+	projectCount := len(r.snapshot.Repos)
+	if filter != 0 {
+		projectCount = len(byRepo)
+	}
+	if header("Projects", "Projects", sidebarRowSection, projectCount, "", "") {
 		for _, repo := range r.snapshot.Repos {
 			matches := byRepo[repo.ID]
-			if len(matches) == 0 && (query != "" || filter != 0) {
+			if len(matches) == 0 && query != "" {
 				continue
 			}
 			if !header("repo-"+repo.ID, repo.Name, sidebarRowRepo, len(matches), repo.ID, "") {
