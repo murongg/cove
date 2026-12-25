@@ -160,24 +160,26 @@ type App struct {
 	PrefsPath      string
 
 	// Settings page state & user preferences.
-	ShowSettings      bool
-	SettingsSection   int
-	SettingsSearch    string
-	WorkspaceName     string
-	ExternalEditor    int // 0 VS Code, 1 Cursor, 2 Zed
-	CompactDensity    bool
-	WorktreeRoot      string
-	DefaultBaseBranch string
-	RunSetupScript    bool
-	TmuxPersist       bool
-	NotifyApproval    bool
-	NotifyComplete    bool
-	HookPort          string
-	HideHookOutput    bool
-	BackgroundRuns    bool
-	PreventSleep      bool
-	InputPredictions  bool
-	MobileSyncEnabled bool
+	ShowSettings              bool
+	SettingsSection           int
+	SettingsSearch            string
+	WorkspaceName             string
+	ExternalEditor            int // 0 VS Code, 1 Cursor, 2 Zed
+	VSCodeNativeTab           bool
+	vsCodeNativeTabsSupported *bool // nil uses runtime.GOOS == "darwin"; overridable in tests
+	CompactDensity            bool
+	WorktreeRoot              string
+	DefaultBaseBranch         string
+	RunSetupScript            bool
+	TmuxPersist               bool
+	NotifyApproval            bool
+	NotifyComplete            bool
+	HookPort                  string
+	HideHookOutput            bool
+	BackgroundRuns            bool
+	PreventSleep              bool
+	InputPredictions          bool
+	MobileSyncEnabled         bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
 	MobileSyncNetwork string
 	MobileQRModalOpen bool
@@ -242,6 +244,7 @@ type App struct {
 	renderingThread       *Thread
 	renderingWorktreePath string
 	renderingMDOpts       *markdown.Options
+	openEditorFunc        func(editorIdx int, path string, opts git.EditorOptions) (git.EditorOpenNotice, error)
 	openEditorFileFunc    func(editorIdx int, path string, line, col int)
 	saveFileDialogFunc    func(defaultName string) (string, error)
 	revealFileFunc        func(path string)
@@ -424,6 +427,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.LocaleOverride = p.Locale
 	a.WorkspaceName = p.WorkspaceName
 	a.ExternalEditor = p.ExternalEditor
+	a.VSCodeNativeTab = p.VSCodeNativeTab
 	a.ThemeMode = p.ThemeMode
 	a.CompactDensity = p.CompactDensity
 	a.SidebarWidth = defaultSidebarWidth
@@ -1469,6 +1473,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		Sidebar:                     sidebar,
 		WorkspaceName:               a.WorkspaceName,
 		ExternalEditor:              a.ExternalEditor,
+		VSCodeNativeTab:             a.VSCodeNativeTab,
 		ThemeMode:                   a.ThemeMode,
 		CompactDensity:              a.CompactDensity,
 		DiffLayout:                  a.DiffLayout,

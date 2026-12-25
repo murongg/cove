@@ -172,6 +172,18 @@ func (a *App) renderSettingsPage(pal components.Palette) {
 		})
 	}
 
+	// Persist ExternalEditor changes outside the settings ui.Dynamic subtree so
+	// toggling between VS Code, Cursor, and Zed can reactively show/hide VS Code
+	// options without remounting the watcher or creating a reactive cycle.
+	lastSavedEditor := a.ExternalEditor
+	ui.Watch(a.sig.externalEditor.Get, func(v, _ int) {
+		if v != lastSavedEditor {
+			lastSavedEditor = v
+			a.ExternalEditor = v
+			a.savePreferences()
+		}
+	})
+
 	// Right scrollable settings content with a matching 40px top drag strip.
 	renderContent := func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.Background)).Children(func() {
@@ -314,6 +326,7 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	nameTitle, nameDesc := a.t("settings.general.workspaceName"), a.t("settings.general.workspaceNameDesc")
 	langTitle, langDesc := a.t("settings.general.language"), a.t("settings.general.languageDesc")
 	edTitle, edDesc := a.t("settings.general.editor"), a.t("settings.general.editorDesc")
+	edTabTitle, edTabDesc := a.t("settings.general.editorNativeTab"), a.t("settings.general.editorNativeTabDesc")
 	backgroundTitle, backgroundDesc := a.t("settings.general.backgroundRuns"), a.t("settings.general.backgroundRunsDesc")
 	sleepTitle, sleepDesc := a.t("settings.general.preventSleep"), a.t("settings.general.preventSleepDesc")
 	updTitle := a.t("settings.general.updates")
@@ -324,13 +337,14 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 	showName := matchesQuery(q, nameTitle, nameDesc)
 	showLang := matchesQuery(q, langTitle, langDesc, "english", "中文", "简体", "繁體", "日本語", "한국어", "español", "français", "deutsch", "language", "locale")
 	showEd := matchesQuery(q, edTitle, edDesc, "vscode", "cursor", "zed")
+	showEdTab := a.supportsVSCodeNativeTabs() && a.sig.externalEditor.Get() == 0 && matchesQuery(q, edTabTitle, edTabDesc, "vscode", "vs code", "tab", "tabs", "native", "window", "标签页", "原生")
 	showBackground := a.background.client != nil && matchesQuery(q, backgroundTitle, backgroundDesc, "background", "quit")
 	showSleep := matchesQuery(q, sleepTitle, sleepDesc, "sleep", "awake")
 	showAnalytics := a.analytics.endpoint != "" && matchesQuery(q, a.t("settings.general.analytics"), a.t("settings.general.analyticsDesc"), "privacy")
 	showUpd := matchesQuery(q, updTitle, updDesc, "update", "version", "release", "更新", "版本")
 	showAutoUpd := matchesQuery(q, autoUpdTitle, autoUpdDesc, "update", "auto", "更新")
 	showOb := matchesQuery(q, obTitle, obDesc, "onboarding", "wizard")
-	if !showName && !showLang && !showEd && !showBackground && !showSleep && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
+	if !showName && !showLang && !showEd && !showEdTab && !showBackground && !showSleep && !showAnalytics && !showUpd && !showAutoUpd && !showOb {
 		return false
 	}
 
@@ -391,13 +405,16 @@ func (a *App) renderSettingsGeneral(pal components.Palette, q string) bool {
 
 		if showEd {
 			components.SettingRow(pal, edTitle, edDesc, func() {
-				ui.Watch(a.sig.externalEditor.Get, func(v, _ int) {
-					if a.ExternalEditor != v {
-						a.ExternalEditor = v
-						a.savePreferences()
-					}
-				})
 				components.Segmented(pal, a.sig.externalEditor, false, "VS Code", "Cursor", "Zed")
+			})
+		}
+
+		if showEdTab {
+			components.SettingRow(pal, edTabTitle, edTabDesc, func() {
+				components.Switch(pal, "set-editor-native-tab", a.sig.vscodeNativeTab, edTabTitle, func(on bool) {
+					a.VSCodeNativeTab = on
+					a.savePreferences()
+				})
 			})
 		}
 

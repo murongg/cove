@@ -281,7 +281,8 @@ type Preferences struct {
 	Sidebar           SavedSidebar      `json:"sidebar,omitzero"`
 	WorkspaceName     string            `json:"workspace_name,omitempty"`
 	ExternalEditor    int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
-	ThemeMode         int               `json:"theme_mode,omitempty"`      // 0 System, 1 Light, 2 Dark
+	VSCodeNativeTab   bool              `json:"vscode_native_tab,omitempty"`
+	ThemeMode         int               `json:"theme_mode,omitempty"` // 0 System, 1 Light, 2 Dark
 	CompactDensity    bool              `json:"compact_density,omitempty"`
 	DiffLayout        int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
 	FontSize          int               `json:"font_size,omitempty"`   // base body size in DIPs

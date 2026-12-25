@@ -60,6 +60,7 @@ type appSignals struct {
 	settingsSearch    *ui.Signal[string]
 	settingsSection   *ui.Signal[int]
 	externalEditor    *ui.Signal[int]
+	vscodeNativeTab   *ui.Signal[bool]
 	themeSeg          *ui.Signal[int]
 	densitySeg        *ui.Signal[int]
 	backgroundRuns    *ui.Signal[bool]
@@ -164,6 +165,7 @@ func (a *App) ensureSignals() {
 	a.sig.settingsSearch = ui.NewSignal(a.SettingsSearch)
 	a.sig.settingsSection = ui.NewSignal(a.SettingsSection)
 	a.sig.externalEditor = ui.NewSignal(a.ExternalEditor)
+	a.sig.vscodeNativeTab = ui.NewSignal(a.VSCodeNativeTab)
 	a.sig.themeSeg = ui.NewSignal(themeModeToSegment(a.ThemeMode))
 	a.sig.densitySeg = ui.NewSignal(boolToInt(a.CompactDensity))
 	a.sig.backgroundRuns = ui.NewSignal(a.BackgroundRuns)
@@ -583,6 +585,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.settingsSearch, a.SettingsSearch)
 	setIfDiff(a.sig.settingsSection, a.SettingsSection)
 	setIfDiff(a.sig.externalEditor, a.ExternalEditor)
+	setIfDiff(a.sig.vscodeNativeTab, a.VSCodeNativeTab)
 	setIfDiff(a.sig.themeSeg, themeModeToSegment(a.ThemeMode))
 	setIfDiff(a.sig.densitySeg, boolToInt(a.CompactDensity))
 	setIfDiff(a.sig.backgroundRuns, a.BackgroundRuns)

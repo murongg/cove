@@ -135,6 +135,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
   <string>${PLIST_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Cove uses macOS automation to open worktrees in native Visual Studio Code window tabs.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
