@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"cove/internal/agent"
@@ -674,13 +675,69 @@ func (e *Engine) HostAgentAction(ctx context.Context, providerID, action string)
 	return logBuf.String(), err
 }
 
+const hostQuotaProbeTimeout = 32 * time.Second
+
+// HostQuotaTarget identifies one installed quota-capable agent to probe on the host.
+type HostQuotaTarget struct {
+	Provider string
+	Label    string
+	CLI      agent.CLIStatus
+}
+
+// CollectHostQuotas probes each target concurrently while preserving input order.
+// CLI-based quota probes (such as Grok, Antigravity, and Hermes) can take >8s, so
+// each probe gets the same 32s budget as desktop quota polling instead of running
+// sequentially under a short timeout.
+func CollectHostQuotas(ctx context.Context, targets []HostQuotaTarget, read func(context.Context, agent.CLIStatus) (agent.Quota, error)) []HostQuotaEntry {
+	if read == nil {
+		read = agent.ReadQuota
+	}
+	out := make([]HostQuotaEntry, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, t HostQuotaTarget) {
+			defer wg.Done()
+			entry := HostQuotaEntry{
+				Provider: t.Provider,
+				Label:    t.Label,
+			}
+			qCtx, cancel := context.WithTimeout(ctx, hostQuotaProbeTimeout)
+			q, err := read(qCtx, t.CLI)
+			cancel()
+			if err != nil {
+				entry.Status = "unavailable"
+				entry.Error = err.Error()
+			} else {
+				entry.Status = "ok"
+				if len(q.Windows) > 0 {
+					w := q.Windows[0]
+					entry.UsedPercent = w.UsedPercent
+					entry.Summary = fmt.Sprintf("%.0f%%", w.UsedPercent)
+					if q.Plan != "" {
+						entry.Summary = q.Plan + " · " + entry.Summary
+					}
+					if !w.ResetsAt.IsZero() {
+						entry.ResetText = w.ResetsAt.Local().Format("15:04")
+					}
+				} else if len(q.Details) > 0 {
+					entry.Summary = strings.Join(q.Details, " · ")
+				}
+			}
+			out[idx] = entry
+		}(i, target)
+	}
+	wg.Wait()
+	return out
+}
+
 // HostQuota queries account usage/quota for installed quota-capable agents on the host.
 func (e *Engine) HostQuota(ctx context.Context) ([]HostQuotaEntry, error) {
 	cliMap := agent.DetectCLIs()
 	e.mu.RLock()
 	catalog := e.agentCatalogLocked(cliMap)
 	e.mu.RUnlock()
-	out := make([]HostQuotaEntry, 0, 4)
+	targets := make([]HostQuotaTarget, 0, 4)
 	for _, info := range catalog {
 		prov := NormalizeProvider(info.ID)
 		if !agent.SupportsQuota(prov) {
@@ -690,33 +747,12 @@ func (e *Engine) HostQuota(ctx context.Context) ([]HostQuotaEntry, error) {
 		if !cli.Installed {
 			continue
 		}
-		entry := HostQuotaEntry{
+		cli.Provider = prov
+		targets = append(targets, HostQuotaTarget{
 			Provider: info.ID,
 			Label:    info.Label,
-		}
-		qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		q, err := agent.ReadQuota(qCtx, cli)
-		cancel()
-		if err != nil {
-			entry.Status = "unavailable"
-			entry.Error = err.Error()
-		} else {
-			entry.Status = "ok"
-			if len(q.Windows) > 0 {
-				w := q.Windows[0]
-				entry.UsedPercent = w.UsedPercent
-				entry.Summary = fmt.Sprintf("%.0f%%", w.UsedPercent)
-				if q.Plan != "" {
-					entry.Summary = q.Plan + " · " + entry.Summary
-				}
-				if !w.ResetsAt.IsZero() {
-					entry.ResetText = w.ResetsAt.Local().Format("15:04")
-				}
-			} else if len(q.Details) > 0 {
-				entry.Summary = strings.Join(q.Details, " · ")
-			}
-		}
-		out = append(out, entry)
+			CLI:      cli,
+		})
 	}
-	return out, nil
+	return CollectHostQuotas(ctx, targets, agent.ReadQuota), nil
 }

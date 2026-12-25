@@ -1228,3 +1228,110 @@ func TestGrokCLIQuota(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeQuotaRespectsSettingsEnv(t *testing.T) {
+	writeFile := func(t *testing.T, dir, name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		settings string
+	}{
+		{"auth token in settings.json", `{"env":{"ANTHROPIC_AUTH_TOKEN":"mock-proxy-token"}}`},
+		{"api key in settings.json", `{"env":{"ANTHROPIC_API_KEY":"mock-api-key"}}`},
+		{"third-party base url in settings.json", `{"env":{"ANTHROPIC_BASE_URL":"https://proxy.example.test"}}`},
+		{"apiKeyHelper in settings.json", `{"apiKeyHelper":"/usr/local/bin/mock-helper"}`},
+		{"bedrock in settings.json", `{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}`},
+	} {
+		t.Run("skips stale oauth credentials for "+tc.name, func(t *testing.T) {
+			cfgDir := t.TempDir()
+			writeFile(t, cfgDir, ".credentials.json", `{"claudeAiOauth":{"accessToken":"mock-stale-oauth"}}`)
+			writeFile(t, cfgDir, "settings.json", tc.settings)
+			httpCalled := false
+			src := quotaSource{
+				getenv: func(k string) string {
+					if k == "CLAUDE_CONFIG_DIR" {
+						return cfgDir
+					}
+					return ""
+				},
+				run: func(context.Context, string, []string, ...string) ([]byte, error) {
+					return nil, errQuotaRead
+				},
+				http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+					httpCalled = true
+					w := httptest.NewRecorder()
+					w.WriteString(`{"five_hour":{"utilization":12}}`)
+					return w.Result(), nil
+				})},
+			}
+			if _, err := src.read(t.Context(), CLIStatus{Provider: ProviderClaude, Installed: true}); !errors.Is(err, ErrQuotaUnavailable) || httpCalled {
+				t.Fatalf("err = %v, httpCalled = %t, want ErrQuotaUnavailable without HTTP call", err, httpCalled)
+			}
+		})
+	}
+
+	t.Run("reads CLAUDE_CODE_OAUTH_TOKEN from settings.json and allows official base url", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		writeFile(t, cfgDir, "settings.json", `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"mock-settings-oauth","ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}`)
+		var seenAuth string
+		src := quotaSource{
+			getenv: func(k string) string {
+				if k == "CLAUDE_CONFIG_DIR" {
+					return cfgDir
+				}
+				return ""
+			},
+			run: func(context.Context, string, []string, ...string) ([]byte, error) {
+				return nil, errQuotaRead
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				seenAuth = r.Header.Get("Authorization")
+				w := httptest.NewRecorder()
+				w.WriteString(`{"five_hour":{"utilization":31}}`)
+				return w.Result(), nil
+			})},
+		}
+		q, err := src.read(t.Context(), CLIStatus{Provider: ProviderClaude, Installed: true})
+		if err != nil || seenAuth != "Bearer mock-settings-oauth" || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 31 {
+			t.Fatalf("quota = %+v, auth = %q, err = %v", q, seenAuth, err)
+		}
+	})
+
+	t.Run("settings.local.json overrides settings.json env", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		writeFile(t, cfgDir, ".credentials.json", `{"claudeAiOauth":{"accessToken":"mock-file-oauth"}}`)
+		writeFile(t, cfgDir, "settings.json", `{"env":{"ANTHROPIC_AUTH_TOKEN":"mock-proxy-token","ANTHROPIC_BASE_URL":"https://proxy.example.test"}}`)
+		writeFile(t, cfgDir, "settings.local.json", `{"env":{"ANTHROPIC_AUTH_TOKEN":"","ANTHROPIC_BASE_URL":""}}`)
+		src := quotaSource{
+			getenv: func(k string) string {
+				if k == "CLAUDE_CONFIG_DIR" {
+					return cfgDir
+				}
+				return ""
+			},
+			run: func(context.Context, string, []string, ...string) ([]byte, error) {
+				return nil, errQuotaRead
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Header.Get("Authorization") != "Bearer mock-file-oauth" {
+					t.Errorf("unexpected auth header: %q", r.Header.Get("Authorization"))
+				}
+				w := httptest.NewRecorder()
+				w.WriteString(`{"five_hour":{"utilization":14}}`)
+				return w.Result(), nil
+			})},
+		}
+		q, err := src.read(t.Context(), CLIStatus{Provider: ProviderClaude, Installed: true})
+		if err != nil || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 14 {
+			t.Fatalf("quota = %+v, err = %v", q, err)
+		}
+	})
+}

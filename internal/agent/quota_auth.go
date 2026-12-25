@@ -23,10 +23,27 @@ func (s quotaSource) claude(ctx context.Context) (Quota, error) {
 	if token := strings.TrimSpace(s.getenv("CLAUDE_CODE_OAUTH_TOKEN")); token != "" {
 		return s.claudeWeb(ctx, token)
 	}
+	dir := s.dir("CLAUDE_CONFIG_DIR", ".claude")
+	settingsEnv, hasAPIKeyHelper := readClaudeSettingsEnv(dir)
+	claudeEnv := func(name string) string {
+		if v := strings.TrimSpace(s.getenv(name)); v != "" {
+			return v
+		}
+		return strings.TrimSpace(settingsEnv[name])
+	}
+	if hasAPIKeyHelper {
+		return Quota{}, ErrQuotaUnavailable
+	}
 	for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
-		if v := s.getenv(name); v != "" && v != "0" && v != "false" {
+		if v := claudeEnv(name); v != "" && v != "0" && v != "false" {
 			return Quota{}, ErrQuotaUnavailable
 		}
+	}
+	if baseURL := claudeEnv("ANTHROPIC_BASE_URL"); baseURL != "" && !claudeOfficialBaseURL(baseURL) {
+		return Quota{}, ErrQuotaUnavailable
+	}
+	if token := strings.TrimSpace(settingsEnv["CLAUDE_CODE_OAUTH_TOKEN"]); token != "" {
+		return s.claudeWeb(ctx, token)
 	}
 	type credential struct {
 		OAuth struct {
@@ -35,7 +52,6 @@ func (s quotaSource) claude(ctx context.Context) (Quota, error) {
 		} `json:"claudeAiOauth"`
 	}
 	var auth credential
-	dir := s.dir("CLAUDE_CONFIG_DIR", ".claude")
 	if runtime.GOOS == "darwin" {
 		service := "Claude Code-credentials"
 		if s.getenv("CLAUDE_CONFIG_DIR") != "" {
@@ -70,6 +86,43 @@ func (s quotaSource) claudeWeb(ctx context.Context, token string) (Quota, error)
 		"User-Agent":     "claude-code/2.1.0",
 	}
 	return s.fetch(ctx, claudeUsageURL, token, headers, parseClaudeQuota)
+}
+
+func readClaudeSettingsEnv(dir string) (map[string]string, bool) {
+	if dir == "" {
+		return nil, false
+	}
+	type claudeSettings struct {
+		APIKeyHelper *string           `json:"apiKeyHelper"`
+		Env          map[string]string `json:"env"`
+	}
+	var (
+		env          map[string]string
+		apiKeyHelper string
+	)
+	// Merge settings.json then settings.local.json so local overrides can both
+	// introduce and clear settings.json entries.
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		doc, ok := quotaJSON[claudeSettings](filepath.Join(dir, name))
+		if !ok {
+			continue
+		}
+		if doc.APIKeyHelper != nil {
+			apiKeyHelper = strings.TrimSpace(*doc.APIKeyHelper)
+		}
+		if len(doc.Env) > 0 {
+			if env == nil {
+				env = make(map[string]string, len(doc.Env))
+			}
+			maps.Copy(env, doc.Env)
+		}
+	}
+	return env, apiKeyHelper != ""
+}
+
+func claudeOfficialBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Scheme == "https" && u.Port() == "" && u.User == nil && strings.EqualFold(u.Hostname(), "api.anthropic.com")
 }
 
 func (s quotaSource) openCode(ctx context.Context) (Quota, error) {

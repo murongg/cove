@@ -472,7 +472,11 @@ func (h Host) HostQuota(ctx context.Context) ([]core.HostQuotaEntry, error) {
 	var res struct {
 		Quotas []core.HostQuotaEntry `json:"quotas"`
 	}
-	err := h.doRequest(ctx, "/host/quota", nil, &res, requestOptions{method: http.MethodGet})
+	// Host probes run concurrently with a 32s per-agent budget (e.g. Grok/Antigravity/Hermes).
+	err := h.doRequest(ctx, "/host/quota", nil, &res, requestOptions{
+		method:  http.MethodGet,
+		timeout: 35 * time.Second,
+	})
 	return res.Quotas, err
 }
 

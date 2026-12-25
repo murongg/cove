@@ -489,7 +489,7 @@ func (d *desktopRemoteAdapter) HostAgentAction(ctx context.Context, providerID, 
 
 func (d *desktopRemoteAdapter) HostQuota(ctx context.Context) ([]core.HostQuotaEntry, error) {
 	cliMap := agent.DetectCLIs()
-	out := make([]core.HostQuotaEntry, 0, 4)
+	targets := make([]core.HostQuotaTarget, 0, 4)
 	for _, m := range availableModels {
 		prov := agent.Provider(m.Provider)
 		if !agent.SupportsQuota(prov) {
@@ -499,33 +499,12 @@ func (d *desktopRemoteAdapter) HostQuota(ctx context.Context) ([]core.HostQuotaE
 		if !cli.Installed {
 			continue
 		}
-		entry := core.HostQuotaEntry{
+		cli.Provider = prov
+		targets = append(targets, core.HostQuotaTarget{
 			Provider: string(prov),
 			Label:    m.Label,
-		}
-		qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		q, err := agent.ReadQuota(qCtx, cli)
-		cancel()
-		if err != nil {
-			entry.Status = "unavailable"
-			entry.Error = err.Error()
-		} else {
-			entry.Status = "ok"
-			if len(q.Windows) > 0 {
-				w := q.Windows[0]
-				entry.UsedPercent = w.UsedPercent
-				entry.Summary = fmt.Sprintf("%.0f%%", w.UsedPercent)
-				if q.Plan != "" {
-					entry.Summary = q.Plan + " · " + entry.Summary
-				}
-				if !w.ResetsAt.IsZero() {
-					entry.ResetText = w.ResetsAt.Local().Format("15:04")
-				}
-			} else if len(q.Details) > 0 {
-				entry.Summary = strings.Join(q.Details, " · ")
-			}
-		}
-		out = append(out, entry)
+			CLI:      cli,
+		})
 	}
-	return out, nil
+	return core.CollectHostQuotas(ctx, targets, agent.ReadQuota), nil
 }
