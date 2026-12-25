@@ -1078,3 +1078,153 @@ func TestZCodeV2OSKeychainOAuthTeamAndProviderRules(t *testing.T) {
 		}
 	})
 }
+
+func TestGrokCLIQuota(t *testing.T) {
+	const reset = "2030-01-01T00:00:00Z"
+	wantReset := quotaTime(reset)
+
+	t.Run("parses unified CLI usage JSON variants", func(t *testing.T) {
+		q, err := parseGrokCLIQuota([]byte(`{"status":"ok","plan":"Example Tier","period":"weekly","usedPercent":12.5,"resetsAt":"` + reset + `","payAsYouGo":{"mode":"unlimited","usedCents":0},"partialFailure":null}`))
+		if err != nil || q.Plan != "Example Tier" || len(q.Windows) != 1 {
+			t.Fatalf("weekly quota = %+v, err = %v", q, err)
+		}
+		if w := q.Windows[0]; w.Name != "" || w.Minutes != quotaWeek || w.UsedPercent != 12.5 || !w.ResetsAt.Equal(wantReset) {
+			t.Fatalf("weekly window = %+v", w)
+		}
+
+		qZero, err := parseGrokCLIQuota([]byte(`{"status":"ok","plan":"Example Monthly","period":"monthly","usedPercent":0,"resetsAt":"` + reset + `"}`))
+		if err != nil || len(qZero.Windows) != 1 || qZero.Windows[0].Minutes != quotaMonth || qZero.Windows[0].UsedPercent != 0 {
+			t.Fatalf("zero monthly quota = %+v, err = %v", qZero, err)
+		}
+
+		qLimited, err := parseGrokCLIQuota([]byte(`{"status":"ok","plan":"Example Pro","period":"weekly","usedPercent":100,"resetsAt":"` + reset + `","payAsYouGo":{"mode":"limited","usedCents":2500,"limitCents":10000}}`))
+		if err != nil || len(qLimited.Windows) != 2 {
+			t.Fatalf("limited pay-as-you-go quota = %+v, err = %v", qLimited, err)
+		}
+		if w := qLimited.Windows[1]; w.Name != "Pay-as-you-go" || w.Minutes != 0 || w.UsedPercent != 25 {
+			t.Fatalf("pay-as-you-go window = %+v", w)
+		}
+
+		qTeam, err := parseGrokCLIQuota([]byte(`{"status":"managedByTeam","payAsYouGo":{"mode":"limited","usedCents":400,"limitCents":1000}}`))
+		if err != nil || len(qTeam.Windows) != 1 || qTeam.Windows[0].Name != "Pay-as-you-go" || qTeam.Windows[0].UsedPercent != 40 {
+			t.Fatalf("team limited quota = %+v, err = %v", qTeam, err)
+		}
+
+		for _, payload := range []string{
+			`{"status":"ok","usedPercent":25}`,
+			`{"status":"apiKey"}`,
+			`{"status":"modelEndpoint"}`,
+			`{"status":"selfMetered"}`,
+			`{"status":"noBillingData"}`,
+			`{"status":"managedByTeam"}`,
+		} {
+			if _, err := parseGrokCLIQuota([]byte(payload)); !errors.Is(err, ErrQuotaUnavailable) {
+				t.Errorf("parseGrokCLIQuota(%s) err = %v, want ErrQuotaUnavailable", payload, err)
+			}
+		}
+
+		for _, payload := range []string{`{}`, `{"status":"unexpected"}`, `not-json`} {
+			if _, err := parseGrokCLIQuota([]byte(payload)); err == nil || errors.Is(err, ErrQuotaUnavailable) {
+				t.Errorf("parseGrokCLIQuota(%s) err = %v, want non-ErrQuotaUnavailable error", payload, err)
+			}
+		}
+	})
+
+	t.Run("uses grok usage --json for unified logins without legacy xAI auth", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".grok"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".grok", "auth.json"), []byte(`{"cursor::session":{"key":"mock-cursor-token"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		httpCalled := false
+		source := quotaSource{
+			home:   home,
+			getenv: func(string) string { return "" },
+			run: func(_ context.Context, bin string, _ []string, args ...string) ([]byte, error) {
+				if bin != "mock-grok" || !slices.Equal(args, []string{"--no-auto-update", "usage", "--json"}) {
+					t.Fatalf("unexpected grok command: %q %v", bin, args)
+				}
+				return []byte(`{"status":"ok","plan":"Example Plan","period":"weekly","usedPercent":19,"resetsAt":"` + reset + `"}`), nil
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				httpCalled = true
+				return nil, errQuotaRead
+			})},
+		}
+		q, err := source.read(t.Context(), CLIStatus{Provider: ProviderGrok, Installed: true, Path: "mock-grok"})
+		if err != nil || httpCalled || q.Plan != "Example Plan" || len(q.Windows) != 1 || q.Windows[0].Minutes != quotaWeek || q.Windows[0].UsedPercent != 19 {
+			t.Fatalf("quota = %+v, httpCalled=%t, err = %v", q, httpCalled, err)
+		}
+	})
+
+	t.Run("authoritative CLI unavailable status does not fall back to stale legacy xAI auth", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".grok"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".grok", "auth.json"), []byte(`{"https://auth.x.ai":{"key":"mock-stale-grok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		httpCalled := false
+		source := quotaSource{
+			home:   home,
+			getenv: func(string) string { return "" },
+			run: func(_ context.Context, _ string, _ []string, _ ...string) ([]byte, error) {
+				return []byte(`{"status":"modelEndpoint"}`), nil
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				httpCalled = true
+				w := httptest.NewRecorder()
+				w.WriteString(`{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"},"creditUsagePercent":88}}`)
+				return w.Result(), nil
+			})},
+		}
+		if _, err := source.read(t.Context(), CLIStatus{Provider: ProviderGrok, Installed: true, Path: "mock-grok"}); !errors.Is(err, ErrQuotaUnavailable) || httpCalled {
+			t.Fatalf("err = %v, httpCalled = %t, want ErrQuotaUnavailable without HTTP fallback", err, httpCalled)
+		}
+	})
+
+	t.Run("falls back to legacy xAI billing HTTP when older CLI lacks usage subcommand", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".grok"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".grok", "auth.json"), []byte(`{"https://auth.x.ai":{"key":"mock-legacy-grok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		source := quotaSource{
+			home:   home,
+			getenv: func(string) string { return "" },
+			run: func(_ context.Context, _ string, _ []string, _ ...string) ([]byte, error) {
+				return nil, errQuotaRead
+			},
+			http: &http.Client{Transport: quotaTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Header.Get("Authorization") != "Bearer mock-legacy-grok" {
+					t.Errorf("unexpected auth header: %q", r.Header.Get("Authorization"))
+				}
+				w := httptest.NewRecorder()
+				w.WriteString(`{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"},"creditUsagePercent":42}}`)
+				return w.Result(), nil
+			})},
+		}
+		q, err := source.read(t.Context(), CLIStatus{Provider: ProviderGrok, Installed: true, Path: "mock-legacy-grok"})
+		if err != nil || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 42 {
+			t.Fatalf("legacy fallback quota = %+v, err = %v", q, err)
+		}
+	})
+
+	t.Run("returns ErrQuotaUnavailable when CLI fails and no legacy xAI credentials exist", func(t *testing.T) {
+		source := quotaSource{
+			home:   t.TempDir(),
+			getenv: func(string) string { return "" },
+			run: func(_ context.Context, _ string, _ []string, _ ...string) ([]byte, error) {
+				return nil, errQuotaRead
+			},
+		}
+		if _, err := source.read(t.Context(), CLIStatus{Provider: ProviderGrok, Installed: true, Path: "mock-grok"}); !errors.Is(err, ErrQuotaUnavailable) {
+			t.Fatalf("err = %v, want ErrQuotaUnavailable", err)
+		}
+	})
+}

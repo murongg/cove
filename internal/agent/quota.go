@@ -86,7 +86,7 @@ func (s quotaSource) quotaReader(cli CLIStatus) func(context.Context) (Quota, er
 	case ProviderPi:
 		return s.pi
 	case ProviderGrok:
-		return s.grok
+		return func(ctx context.Context) (Quota, error) { return s.grok(ctx, cli.Path) }
 	case ProviderKimi:
 		return s.kimi
 	case ProviderDSH:

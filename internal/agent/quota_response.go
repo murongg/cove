@@ -489,3 +489,45 @@ func parseGrokQuota(data []byte) (Quota, error) {
 	}
 	return q.reading()
 }
+
+func parseGrokCLIQuota(data []byte) (Quota, error) {
+	var reply struct {
+		Status      string          `json:"status"`
+		Plan        string          `json:"plan"`
+		Period      string          `json:"period"`
+		UsedPercent *float64        `json:"usedPercent"`
+		ResetsAt    json.RawMessage `json:"resetsAt"`
+		PayAsYouGo  *struct {
+			Mode       string   `json:"mode"`
+			UsedCents  *float64 `json:"usedCents"`
+			LimitCents *float64 `json:"limitCents"`
+		} `json:"payAsYouGo"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(data), &reply); err != nil {
+		return Quota{}, err
+	}
+	switch reply.Status {
+	case "ok", "managedByTeam":
+	case "apiKey", "modelEndpoint", "selfMetered", "noBillingData":
+		return Quota{}, ErrQuotaUnavailable
+	default:
+		// Reject unrecognized JSON so callers can fall back to legacy HTTP on older CLIs.
+		return Quota{}, errQuotaRead
+	}
+	q := Quota{Plan: strings.TrimSpace(reply.Plan)}
+	var minutes int
+	switch strings.ToLower(strings.TrimSpace(reply.Period)) {
+	case "weekly":
+		minutes = quotaWeek
+	case "monthly":
+		minutes = quotaMonth
+	}
+	if minutes != 0 && reply.UsedPercent != nil {
+		q.addWindow("", minutes, reply.UsedPercent, quotaTimestamp(reply.ResetsAt))
+	}
+	if p := reply.PayAsYouGo; p != nil && p.Mode == "limited" && p.UsedCents != nil && p.LimitCents != nil && *p.LimitCents > 0 {
+		pct := *p.UsedCents / *p.LimitCents * 100
+		q.addWindow("Pay-as-you-go", 0, &pct, time.Time{})
+	}
+	return q.reading()
+}

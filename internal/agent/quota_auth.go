@@ -186,38 +186,66 @@ func openCodeConsoleServer(server string) bool {
 		(u.Hostname() == "opencode.ai" || u.Hostname() == "console.opencode.ai")
 }
 
-func (s quotaSource) grok(ctx context.Context) (Quota, error) {
+type grokLegacyCredential struct {
+	Key     string `json:"key"`
+	User    string `json:"user_id"`
+	Expires string `json:"expires_at"`
+}
+
+func (s quotaSource) grokLegacyAuth() grokLegacyCredential {
 	dir := s.dir("GROK_HOME", ".grok")
 	if dir == "" {
-		return Quota{}, ErrQuotaUnavailable
+		return grokLegacyCredential{}
 	}
-	type credential struct {
-		Key     string `json:"key"`
-		User    string `json:"user_id"`
-		Expires string `json:"expires_at"`
-	}
-	entries, _ := quotaJSON[map[string]credential](filepath.Join(dir, "auth.json"))
+	entries, _ := quotaJSON[map[string]grokLegacyCredential](filepath.Join(dir, "auth.json"))
 	const issuer = "https://auth.x.ai"
-	var auth credential
 	for _, id := range slices.Sorted(maps.Keys(entries)) {
 		if id != issuer && !strings.HasPrefix(id, issuer+"::") {
 			continue
 		}
 		candidate := entries[id]
 		if expires := quotaTime(candidate.Expires); candidate.Key != "" && (expires.IsZero() || expires.After(time.Now())) {
-			auth = candidate
-			break
+			return candidate
+		}
+	}
+	return grokLegacyCredential{}
+}
+
+func (s quotaSource) grok(ctx context.Context, bin string) (Quota, error) {
+	legacy := s.grokLegacyAuth()
+	// Unified Grok Build (v2+) stores Cursor/SuperGrok sessions outside the legacy
+	// auth.x.ai billing endpoint and reports account usage through `grok usage --json`.
+	if bin != "" && s.run != nil {
+		cliCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		out, err := s.run(cliCtx, bin, nil, "--no-auto-update", "usage", "--json")
+		timedOut := errors.Is(cliCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err == nil {
+			q, parseErr := parseGrokCLIQuota(out)
+			if parseErr == nil || errors.Is(parseErr, ErrQuotaUnavailable) {
+				// An authoritative CLI status (for example apiKey/modelEndpoint/noBillingData)
+				// must not fall back to a stale legacy auth.x.ai entry.
+				return q, parseErr
+			}
+			if legacy.Key == "" {
+				return Quota{}, errQuotaRead
+			}
+		} else if legacy.Key == "" {
+			if timedOut {
+				return Quota{}, errQuotaRead
+			}
+			return Quota{}, ErrQuotaUnavailable
 		}
 	}
 	headers := map[string]string{"X-XAI-Token-Auth": "xai-grok-cli"}
-	if auth.User != "" {
-		headers["x-userid"] = auth.User
+	if legacy.User != "" {
+		headers["x-userid"] = legacy.User
 	}
-	q, err := s.fetch(ctx, grokUsageURL+"?format=credits", auth.Key, headers, parseGrokQuota)
-	if err != ErrQuotaUnavailable || auth.Key == "" {
+	q, err := s.fetch(ctx, grokUsageURL+"?format=credits", legacy.Key, headers, parseGrokQuota)
+	if err != ErrQuotaUnavailable || legacy.Key == "" {
 		return q, err
 	}
-	return s.fetch(ctx, grokUsageURL, auth.Key, headers, parseGrokQuota)
+	return s.fetch(ctx, grokUsageURL, legacy.Key, headers, parseGrokQuota)
 }
 
 func (s quotaSource) pi(ctx context.Context) (Quota, error) {
