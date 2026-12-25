@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -453,21 +454,41 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 	draft := r.draft(id)
 	modelMenuOpen := ui.NewSignal(false)
 	modeMenuOpen := ui.NewSignal(false)
+	slashRev := ui.NewSignal(0)
+	var area *ui.TextAreaElement
 
 	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Padding(8, 16, 18, 16), s.NoShrink(true), s.Gap(6)).Children(func() {
-		// Slash command autocomplete popup when typing "/" on an active remote thread.
+		// Slash command autocomplete popup when typing "/" at cursor on an active remote thread.
 		if id != "" {
 			ui.Dynamic(func() {
 				r.content.Get()
+				_ = slashRev.Get()
 				text := draft.Get()
 				th := r.details[id]
-				if th == nil || len(th.AvailableCommands) == 0 || !strings.HasPrefix(text, "/") || strings.Contains(text, " ") {
+				if th == nil || len(th.AvailableCommands) == 0 || !strings.Contains(text, "/") {
 					return
 				}
-				needle := strings.ToLower(strings.TrimPrefix(text, "/"))
+				caret := utf8.RuneCountInString(text)
+				focusedArea := (*ui.TextAreaElement)(nil)
+				if area != nil && area.Valid() && area.Focused() {
+					if area.Composing() {
+						return
+					}
+					selStart, selEnd := area.TextSelection()
+					if selStart != selEnd {
+						return
+					}
+					caret = min(selEnd, utf8.RuneCountInString(text))
+					focusedArea = area
+				}
+				start, end, query, ok := activeSlashToken(text, caret)
+				if !ok {
+					return
+				}
+				needle := strings.ToLower(query)
 				var matches []agent.SlashCommand
 				for _, cmd := range th.AvailableCommands {
-					if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) {
+					if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) || strings.Contains(strings.ToLower(cmd.Description), needle) {
 						matches = append(matches, cmd)
 					}
 				}
@@ -479,16 +500,23 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 						if i >= 6 {
 							break
 						}
-						c := cmd
-						ui.ButtonBase().Key(fmt.Sprintf("%s-sc-%s", keyPrefix, c.Name)).Label("/"+c.Name).Style(
+						cmdOpt := cmd
+						ui.ButtonBase().Key(fmt.Sprintf("%s-sc-%s", keyPrefix, cmdOpt.Name)).Label("/"+cmdOpt.Name).KeepFocus().Style(
 							s.Width(s.Fill), s.Padding(5, 8), s.Radius(8), s.Gap(8), s.Align(s.Center),
 							s.Hover(s.Background(p.SurfaceHover)),
 						).OnClick(func() {
-							draft.Set("/" + c.Name + " ")
+							replacement := slashTokenReplacement(text, end, cmdOpt.Name)
+							if focusedArea != nil && focusedArea.Valid() {
+								focusedArea.Focus()
+								focusedArea.ReplaceText(start, end, replacement)
+							} else {
+								runes := []rune(text)
+								draft.Set(string(runes[:start]) + replacement + string(runes[end:]))
+							}
 						}).Children(func() {
-							ui.Text("/"+c.Name).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
-							if c.Description != "" {
-								ui.Text(c.Description).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
+							ui.Text("/"+cmdOpt.Name).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+							if cmdOpt.Description != "" {
+								ui.Text(cmdOpt.Description).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
 							}
 						})
 					}
@@ -545,7 +573,6 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 		}
 		surface.Children(func() {
 			a.renderComposerDropBanner(p, dragOverSig)
-			var area *ui.TextAreaElement
 			area = ui.TextAreaBase(draft).Placeholder(func() string {
 				if id != "" {
 					return a.t("chat.composerPlaceholderQuick")
@@ -563,19 +590,29 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 			}).Lines(2, 5).OnPaste(func(text string) bool {
 				return r.handleComposerPaste(c, id, text)
 			}).OnTextKey(func(k ui.TextKey) bool {
-				if k.Key == ui.KeyTab && k.Mods == 0 && id != "" {
+				if k.Key == ui.KeyTab && k.Mods == 0 && id != "" && !area.Composing() {
 					txt := draft.Peek()
-					if strings.HasPrefix(txt, "/") && !strings.Contains(txt, " ") {
-						if th := r.details[id]; th != nil {
-							needle := strings.ToLower(strings.TrimPrefix(txt, "/"))
-							for _, cmd := range th.AvailableCommands {
-								if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) {
-									draft.Set("/" + cmd.Name + " ")
-									return true
+					selStart, selEnd := area.TextSelection()
+					if selStart == selEnd {
+						if start, end, query, ok := activeSlashToken(txt, selEnd); ok {
+							if th := r.details[id]; th != nil {
+								needle := strings.ToLower(query)
+								for _, cmd := range th.AvailableCommands {
+									if needle == "" || strings.Contains(strings.ToLower(cmd.Name), needle) || strings.Contains(strings.ToLower(cmd.Description), needle) {
+										area.ReplaceText(start, end, slashTokenReplacement(txt, end, cmd.Name))
+										return true
+									}
 								}
 							}
 						}
 					}
+				}
+				if isSlashCaretNavKey(k.Key) && id != "" && strings.Contains(draft.Peek(), "/") {
+					c.Post(func() {
+						if area.Valid() {
+							slashRev.Set(slashRev.Peek() + 1)
+						}
+					})
 				}
 				if k.Key != ui.KeyEnter {
 					return false

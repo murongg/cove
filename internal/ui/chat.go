@@ -4400,6 +4400,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 				})
 
 				mentions := newMentionMenu(composerSig)
+				tab.composerMentions = mentions
 				ui.Dynamic(func() {
 					_ = a.sig.locale.Get()
 					a.renderGoalFallback(pal, pane, tab, t)
@@ -4479,6 +4480,15 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						OnTextKey(func(k ui.TextKey) bool {
 							if mentions.handle(k) || a.handleSlashMenuKey(pane, tab, t, composerSig, k) {
 								return true
+							}
+							// Caret navigation keys do not mutate draft text, so schedule a
+							// slash-menu refresh after the native editor updates its selection.
+							if isSlashCaretNavKey(k.Key) && strings.Contains(composerSig.Peek(), "/") {
+								c.Post(func() {
+									if area.Valid() {
+										tab.bumpSlashRev()
+									}
+								})
 							}
 							if k.Key == ui.KeyTab && k.Mods == 0 && composerSig.Peek() == "" {
 								if prediction := a.composerPrediction(tab, t); prediction != "" {

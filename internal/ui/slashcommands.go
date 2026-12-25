@@ -3,6 +3,8 @@ package coveui
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/components"
@@ -93,42 +95,156 @@ func slashCommandPrompt(t *Thread, prompt string) string {
 	return review
 }
 
-func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {
-	raw := strings.TrimLeft(input, " \t")
-	if !strings.HasPrefix(raw, "/") || strings.ContainsAny(raw, " \t\n\r") {
-		return nil
+// activeSlashToken finds the "/query" token ending at the rune caret position.
+// It matches at start of input, after whitespace (including newlines), or after
+// CJK prose/punctuation while ignoring URLs and file paths like "src/main.go".
+func activeSlashToken(text string, caret int) (start, end int, query string, ok bool) {
+	runes := []rune(text)
+	if caret <= 0 || caret > len(runes) {
+		return 0, 0, "", false
 	}
-	query := strings.ToLower(strings.TrimPrefix(raw, "/"))
+	start = caret
+	for start > 0 && !unicode.IsSpace(runes[start-1]) {
+		start--
+		if runes[start] == '/' {
+			break
+		}
+	}
+	if start == caret || runes[start] != '/' {
+		return 0, 0, "", false
+	}
+	if start > 0 {
+		prev := runes[start-1]
+		if !unicode.IsSpace(prev) && !unicode.In(prev, unicode.Han, unicode.Hiragana, unicode.Katakana) && !strings.ContainsRune("，。！？：（、(", prev) {
+			return 0, 0, "", false
+		}
+	}
+	return start, caret, string(runes[start+1 : caret]), true
+}
+
+// slashTokenReplacement formats the inserted slash command while avoiding an
+// extra trailing space when whitespace (such as a newline) already follows end.
+func slashTokenReplacement(text string, end int, name string) string {
+	runes := []rune(text)
+	if end < len(runes) && unicode.IsSpace(runes[end]) {
+		return "/" + name
+	}
+	return "/" + name + " "
+}
+
+func filterSlashCommandsQuery(all []slashCommandOption, query string) []slashCommandOption {
+	needle := strings.ToLower(query)
 	var matched []slashCommandOption
 	for _, opt := range all {
-		if query == "" || strings.Contains(strings.ToLower(opt.Name), query) || strings.Contains(strings.ToLower(opt.Description), query) {
+		if needle == "" || strings.Contains(strings.ToLower(opt.Name), needle) || strings.Contains(strings.ToLower(opt.Description), needle) {
 			matched = append(matched, opt)
 		}
 	}
 	return matched
 }
 
-func (a *App) activeSlashCommands(pane *ChatPane, tab *ChatTab, t *Thread, cur string) []slashCommandOption {
-	if tab == nil || !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
+func filterSlashCommandsAt(all []slashCommandOption, input string, caret int) []slashCommandOption {
+	_, _, query, ok := activeSlashToken(input, caret)
+	if !ok {
 		return nil
 	}
-	if t != nil && tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
-		return nil
-	}
-	return filterSlashCommands(a.slashCommandsForThread(pane, tab, t), cur)
+	return filterSlashCommandsQuery(all, query)
 }
 
-func (a *App) applySlashCommandOption(pane *ChatPane, tab *ChatTab, composerSig *ui.Signal[string], opt slashCommandOption) {
+func filterSlashCommands(all []slashCommandOption, input string) []slashCommandOption {
+	return filterSlashCommandsAt(all, input, utf8.RuneCountInString(input))
+}
+
+func slashEditorContext(tab *ChatTab, cur string, reactive bool) (area *ui.TextAreaElement, text string, caret int, ok bool) {
+	if tab != nil && tab.composerMentions != nil {
+		m := tab.composerMentions
+		if m.area != nil && m.area.Valid() && m.area.Focused() {
+			if m.area.Composing() {
+				return m.area, "", 0, false
+			}
+			selStart, selEnd := m.area.TextSelection()
+			if selStart != selEnd {
+				return m.area, "", 0, false
+			}
+			visible := cur
+			if m.view != nil {
+				if reactive {
+					visible = m.view.Get().text
+				} else {
+					visible = m.view.Peek().text
+				}
+			}
+			// Programmatic draft replacements can temporarily leave the editor's
+			// prior caret offset beyond the shorter text until the next layout pass.
+			caret = min(selEnd, utf8.RuneCountInString(visible))
+			return m.area, visible, caret, true
+		}
+	}
+	return nil, cur, utf8.RuneCountInString(cur), true
+}
+
+func (a *App) activeSlashCommandsAt(pane *ChatPane, tab *ChatTab, t *Thread, cur, text string, caret int) (matches []slashCommandOption, start, end int, query string) {
+	if tab == nil {
+		return nil, 0, 0, ""
+	}
+	if t != nil && tab.pendingSwitch == nil && tab.edit == nil && agent.IsGoalCommand(agent.Provider(t.Provider), cur) {
+		return nil, 0, 0, ""
+	}
+	start, end, query, ok := activeSlashToken(text, caret)
+	if !ok {
+		return nil, 0, 0, ""
+	}
+	return filterSlashCommandsQuery(a.slashCommandsForThread(pane, tab, t), query), start, end, query
+}
+
+func (a *App) activeSlashCommands(pane *ChatPane, tab *ChatTab, t *Thread, cur string) []slashCommandOption {
+	matches, _, _, _ := a.activeSlashCommandsAt(pane, tab, t, cur, cur, utf8.RuneCountInString(cur))
+	return matches
+}
+
+func (a *App) applySlashCommandOptionAt(pane *ChatPane, tab *ChatTab, composerSig *ui.Signal[string], area *ui.TextAreaElement, text string, start, end int, opt slashCommandOption) {
 	a.focusPane(pane)
 	if opt.LocalAction != nil {
 		opt.LocalAction()
 		return
 	}
-	next := "/" + opt.Name + " "
-	tab.ComposerInput = next
+	replacement := slashTokenReplacement(text, end, opt.Name)
 	tab.slashDismissed = false
+	if area != nil && area.Valid() {
+		// Replace only the active /token range so surrounding lines and mentions stay intact.
+		area.Focus()
+		area.ReplaceText(start, end, replacement)
+		a.markChat()
+		return
+	}
+	runes := []rune(text)
+	if start < 0 || end > len(runes) || start > end {
+		next := "/" + opt.Name + " "
+		tab.ComposerInput = next
+		composerSig.Set(next)
+		a.markChat()
+		return
+	}
+	next := string(runes[:start]) + replacement + string(runes[end:])
+	tab.ComposerInput = next
 	composerSig.Set(next)
 	a.markChat()
+}
+
+func (a *App) applySlashCommandOption(pane *ChatPane, tab *ChatTab, composerSig *ui.Signal[string], opt slashCommandOption) {
+	cur := ""
+	if composerSig != nil {
+		cur = composerSig.Peek()
+	}
+	a.applySlashCommandOptionAt(pane, tab, composerSig, nil, cur, 0, utf8.RuneCountInString(cur), opt)
+}
+
+func isSlashCaretNavKey(key ui.Key) bool {
+	switch key {
+	case ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd:
+		return true
+	}
+	return false
 }
 
 func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, composerSig *ui.Signal[string], k ui.TextKey) bool {
@@ -136,8 +252,13 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 		return false
 	}
 	cur := composerSig.Peek()
-	if cur != tab.slashLastInput {
+	area, text, caret, ok := slashEditorContext(tab, cur, false)
+	if !ok {
+		return false
+	}
+	if cur != tab.slashLastInput || caret != tab.slashLastCaret {
 		tab.slashLastInput = cur
+		tab.slashLastCaret = caret
 		tab.slashDismissed = false
 		if tab.slashSelSig != nil {
 			tab.slashSelSig.Set(0)
@@ -146,7 +267,7 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 	if tab.slashDismissed {
 		return false
 	}
-	matches := a.activeSlashCommands(pane, tab, t, cur)
+	matches, start, end, query := a.activeSlashCommandsAt(pane, tab, t, cur, text, caret)
 	if len(matches) == 0 {
 		return false
 	}
@@ -164,11 +285,12 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 		return true
 	case ui.KeyEscape:
 		tab.slashDismissed = true
+		tab.bumpSlashRev()
 		a.markChat()
 		return true
 	case ui.KeyTab:
 		idx := max(0, min(tab.slashSelSig.Peek(), len(matches)-1))
-		a.applySlashCommandOption(pane, tab, composerSig, matches[idx])
+		a.applySlashCommandOptionAt(pane, tab, composerSig, area, text, start, end, matches[idx])
 		return true
 	case ui.KeyEnter:
 		idx := max(0, min(tab.slashSelSig.Peek(), len(matches)-1))
@@ -176,8 +298,8 @@ func (a *App) handleSlashMenuKey(pane *ChatPane, tab *ChatTab, t *Thread, compos
 		// If the user already typed the exact command name (e.g. "/review"),
 		// allow Enter to submit directly; otherwise complete the highlighted
 		// partial prefix (e.g. "/f" -> "/fork ").
-		if opt.LocalAction != nil || !strings.EqualFold(strings.TrimSpace(cur), "/"+opt.Name) {
-			a.applySlashCommandOption(pane, tab, composerSig, opt)
+		if opt.LocalAction != nil || !strings.EqualFold("/"+query, "/"+opt.Name) {
+			a.applySlashCommandOptionAt(pane, tab, composerSig, area, text, start, end, opt)
 			return true
 		}
 	}
@@ -189,18 +311,27 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 		return
 	}
 	cur := composerSig.Get()
-	if cur != tab.slashLastInput {
+	_ = tab.ensureSlashRev().Get()
+	if !strings.Contains(cur, "/") {
+		return
+	}
+	area, text, caret, ok := slashEditorContext(tab, cur, true)
+	if !ok {
+		return
+	}
+	if cur != tab.slashLastInput || caret != tab.slashLastCaret {
 		tab.slashLastInput = cur
+		tab.slashLastCaret = caret
 		tab.slashDismissed = false
 	}
-	if tab.slashDismissed || !strings.HasPrefix(strings.TrimLeft(cur, " \t"), "/") {
+	if tab.slashDismissed {
 		return
 	}
 	_ = a.sig.chatRev.Get()
 	if t != nil {
 		trackRev(&t.sessionRev)
 	}
-	matches := a.activeSlashCommands(pane, tab, t, cur)
+	matches, start, end, _ := a.activeSlashCommandsAt(pane, tab, t, cur, text, caret)
 	if len(matches) == 0 {
 		return
 	}
@@ -220,6 +351,7 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 					opt := item
 					row := ui.ButtonBase().Key(fmt.Sprintf("slash-opt-%s-%s-%d", tab.ID, opt.Name, idx)).
 						Label("/"+opt.Name).
+						KeepFocus().
 						Style(
 							style.Width(style.Fill),
 							style.Padding(6, 8),
@@ -247,7 +379,7 @@ func (a *App) renderSlashCommandMenu(pal components.Palette, pane *ChatPane, tab
 							}
 						}).
 						OnClick(func() {
-							a.applySlashCommandOption(pane, tab, composerSig, opt)
+							a.applySlashCommandOptionAt(pane, tab, composerSig, area, text, start, end, opt)
 						})
 					row.Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
