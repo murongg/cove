@@ -99,6 +99,10 @@ type claudeUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
+func (u claudeUsage) contextTokens() int {
+	return u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+}
+
 type claudeModelUsage struct {
 	InputTokens              int `json:"inputTokens"`
 	OutputTokens             int `json:"outputTokens"`
@@ -161,6 +165,7 @@ type claudeEnvelope struct {
 type claudeMessage struct {
 	StopReason string        `json:"stop_reason"`
 	Model      string        `json:"model"`
+	Usage      *claudeUsage  `json:"usage"`
 	Content    []claudeBlock `json:"content"`
 }
 
@@ -191,6 +196,7 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 		streamedTextAny bool
 		emittedImages   = map[string]bool{}
 		lastSessionID   string
+		lastContextUsed int
 	)
 	commands := make(map[string]bool)
 
@@ -359,6 +365,13 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			if env.Message == nil {
 				return
 			}
+			// Track the latest main-thread API call's prompt tokens; result.usage sums
+			// every call in a multi-step turn and overstates current context occupancy.
+			if parent == "" && !env.IsSynthetic && env.Message.Usage != nil {
+				if n := env.Message.Usage.contextTokens(); n > 0 {
+					lastContextUsed = n
+				}
+			}
 			for _, blk := range env.Message.Content {
 				switch blk.Type {
 				case "thinking":
@@ -453,7 +466,10 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 
 		case "stream_event":
 			var se struct {
-				Type  string `json:"type"`
+				Type    string `json:"type"`
+				Message *struct {
+					Usage *claudeUsage `json:"usage"`
+				} `json:"message"`
 				Delta struct {
 					Type     string `json:"type"`
 					Text     string `json:"text"`
@@ -467,6 +483,11 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			case "message_start":
 				state.text = false
 				state.thought = false
+				if parent == "" && !env.IsSynthetic && se.Message != nil && se.Message.Usage != nil {
+					if n := se.Message.Usage.contextTokens(); n > 0 {
+						lastContextUsed = n
+					}
+				}
 			case "content_block_delta":
 				if se.Delta.Type == "text_delta" && se.Delta.Text != "" {
 					if parent == "" {
@@ -498,14 +519,20 @@ func claudeParserForSession(req RunRequest) func(string, func(Event)) {
 			// A task monitor may keep this parser alive across multiple turns.
 			hadText := streamedTextAny
 			streamedTextAny = false
-			if env.Usage != nil || env.TotalCostUSD > 0 || len(env.ModelUsage) > 0 {
+			ctxUsed := lastContextUsed
+			lastContextUsed = 0
+			if env.Usage != nil || env.TotalCostUSD > 0 || len(env.ModelUsage) > 0 || ctxUsed > 0 {
 				var u UsageStats
 				if env.Usage != nil {
 					u.InputTokens = env.Usage.InputTokens
 					u.OutputTokens = env.Usage.OutputTokens
 					u.CachedTokens = env.Usage.CacheReadInputTokens
-					u.ContextUsed = env.Usage.InputTokens + env.Usage.CacheReadInputTokens + env.Usage.CacheCreationInputTokens
-					u.TotalTokens = u.ContextUsed + env.Usage.OutputTokens
+					turnInput := env.Usage.contextTokens()
+					u.ContextUsed = turnInput
+					u.TotalTokens = turnInput + env.Usage.OutputTokens
+				}
+				if ctxUsed > 0 {
+					u.ContextUsed = ctxUsed
 				}
 				for _, mu := range env.ModelUsage {
 					if mu.ContextWindow > u.ContextWindow {
