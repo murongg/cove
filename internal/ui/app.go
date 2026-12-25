@@ -308,6 +308,7 @@ type App struct {
 	deleteOpenCodeSchedule func(context.Context, string, string) error
 	pickHistoryDir         func(string) string
 	loadSessionTranscript  func(ctx context.Context, req agent.SessionHistoryRequest) (agent.SessionTranscript, error)
+	fetchBotCommands       func(ctx context.Context, provider agent.Provider, cli agent.CLIStatus, dir string) ([]agent.SlashCommand, error)
 	onDiffRefreshDone      func()
 }
 
@@ -404,6 +405,7 @@ func NewApp() *App {
 	a.openTerminal = a.defaultOpenTerminal
 	a.openAgentTerminal = a.defaultOpenAgentTerminal
 	a.loadSessionTranscript = agent.LoadSessionTranscript
+	a.fetchBotCommands = defaultFetchBotCommands
 	return a
 }
 
@@ -1561,6 +1563,7 @@ func (a *App) DisableLiveTerminal() {
 	a.openTerminal = nil
 	a.openAgentTerminal = nil
 	a.loadSessionTranscript = nil
+	a.fetchBotCommands = nil
 	if a.probeConnectorCLIsFunc == nil {
 		// Prevent headless UI tests from probing the host machine's real PATH/CLIs.
 		a.probeConnectorCLIsFunc = func(_ context.Context, kind bots.ConnectorKind) []bots.ConnectorCLIStatus {

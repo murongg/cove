@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
@@ -96,17 +97,25 @@ type botsUIState struct {
 	composerDraft    *ui.Signal[string]
 	composerDraftKey string
 	*botDraft
-	composerDrafts   map[string]*botDraft
-	mentionSel       *ui.Signal[int]
-	mentionDismissed bool
-	mentionForceOpen bool
-	mentionLastInput string
-	customDecision   *ui.Signal[string]
-	soulDraft        botFileDraft
-	heartbeatDraft   botFileDraft
-	memory           botMemoryState
-	newAbilityDraft  *ui.Signal[string]
-	newUserDraft     *ui.Signal[string]
+	composerDrafts    map[string]*botDraft
+	botCommands       map[botCommandKey][]agent.SlashCommand
+	botCommandsProbed map[botCommandKey]bool
+	slashSel          *ui.Signal[int]
+	slashRev          *ui.Signal[int]
+	slashDismissed    bool
+	slashLastInput    string
+	slashLastCaret    int
+	dmMention         *botDMMentionState
+	mentionSel        *ui.Signal[int]
+	mentionDismissed  bool
+	mentionForceOpen  bool
+	mentionLastInput  string
+	customDecision    *ui.Signal[string]
+	soulDraft         botFileDraft
+	heartbeatDraft    botFileDraft
+	memory            botMemoryState
+	newAbilityDraft   *ui.Signal[string]
+	newUserDraft      *ui.Signal[string]
 
 	// Live Git Diff view state for Bot Inspector Diff tab.
 	diffWorkerID string
@@ -269,6 +278,11 @@ func (a *App) ensureBotsState() *botsUIState {
 			composerDraft:         ui.NewSignal(""),
 			botDraft:              &botDraft{},
 			composerDrafts:        make(map[string]*botDraft),
+			botCommands:           make(map[botCommandKey][]agent.SlashCommand),
+			botCommandsProbed:     make(map[botCommandKey]bool),
+			slashSel:              ui.NewSignal(0),
+			slashRev:              ui.NewSignal(0),
+			dmMention:             newBotDMMentionState(),
 			mentionSel:            ui.NewSignal(0),
 			customDecision:        ui.NewSignal(""),
 			newAbilityDraft:       ui.NewSignal(""),
@@ -1967,6 +1981,15 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					func(from, to int) { a.moveBotQueuedMessage(runKey, from, to) },
 				)
 			})
+			var area *ui.TextAreaElement
+			ui.Dynamic(func() {
+				curBot, _ := lookupBotChat()
+				if curBot == nil {
+					return
+				}
+				a.renderBotSlashMenu(pal, st, area, "dm-"+curBot.ID, []*bots.Bot{curBot}, "")
+				a.renderBotDMMentionMenu(pal, st, area, "dm-"+curBot.ID, curBot, "")
+			})
 			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
@@ -1979,7 +2002,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 					})
 					a.renderBotComposerAttachmentStrip(pal, "bots-comp-att-"+botID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
-					area := ui.TextAreaBase(st.composerDraft)
+					area = ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
 					area.
 						Placeholder(func() string {
@@ -1999,6 +2022,22 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 							return a.handleBotComposerPaste(c, text)
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
+							curBot, _ := lookupBotChat()
+							if a.handleBotDMMentionKey(st, area, k) || a.handleBotSlashKey(st, area, []*bots.Bot{curBot}, "", k) {
+								return true
+							}
+							if isBotCaretNavKey(k.Key) && strings.ContainsAny(st.composerDraft.Peek(), "/@") {
+								c.Post(func() {
+									if area.Valid() {
+										if st.slashRev != nil {
+											st.slashRev.Set(st.slashRev.Peek() + 1)
+										}
+										if st.dmMention != nil {
+											st.dmMention.refresh()
+										}
+									}
+								})
+							}
 							if k.Key == ui.KeyUp && k.Mods == 0 && st.composerDraft.Peek() == "" && len(st.composerAttachments) == 0 && len(st.quote.signal().Peek()) == 0 {
 								return a.beginBotEdit("")
 							}
@@ -3191,13 +3230,22 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 					func(from, to int) { a.moveBotQueuedMessage(wkRunKey, from, to) },
 				)
 			})
+			var area *ui.TextAreaElement
+			ui.Dynamic(func() {
+				curBot, curWk := lookupWorker()
+				if curBot == nil || curWk == nil {
+					return
+				}
+				a.renderBotSlashMenu(pal, st, area, "wk-"+curWk.ID, []*bots.Bot{curBot}, curWk.WorktreePath)
+				a.renderBotDMMentionMenu(pal, st, area, "wk-"+curWk.ID, curBot, curWk.WorktreePath)
+			})
 			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
 					a.renderComposerDropBanner(pal, dragOverSig)
 					a.renderBotComposerAttachmentStrip(pal, "bots-wk-att-"+workerID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
-					area := ui.TextAreaBase(st.composerDraft)
+					area = ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
 					area.
 						Placeholder(func() string {
@@ -3213,6 +3261,26 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 							return a.handleBotComposerPaste(c, text)
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
+							curBot, curWk := lookupWorker()
+							wtPath := ""
+							if curWk != nil {
+								wtPath = curWk.WorktreePath
+							}
+							if a.handleBotDMMentionKey(st, area, k) || a.handleBotSlashKey(st, area, []*bots.Bot{curBot}, wtPath, k) {
+								return true
+							}
+							if isBotCaretNavKey(k.Key) && strings.ContainsAny(st.composerDraft.Peek(), "/@") {
+								c.Post(func() {
+									if area.Valid() {
+										if st.slashRev != nil {
+											st.slashRev.Set(st.slashRev.Peek() + 1)
+										}
+										if st.dmMention != nil {
+											st.dmMention.refresh()
+										}
+									}
+								})
+							}
 							if k.Key != ui.KeyEnter {
 								return false
 							}
@@ -3448,7 +3516,8 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					func(from, to int) { a.moveBotQueuedMessage(grpQueueKey, from, to) },
 				)
 			})
-			// Above-composer @mention autocomplete card (opens automatically on '@' or when clicking '@ Mention')
+			// Above-composer @mention & /slash autocomplete cards
+			var area *ui.TextAreaElement
 			ui.Dynamic(func() {
 				a.sig.botsRev.Get()
 				curGrp, mems := lookupGroup()
@@ -3456,6 +3525,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					return
 				}
 				a.renderBotGroupMentionMenu(pal, st, curGrp, mems)
+				a.renderBotSlashMenu(pal, st, area, "grp-"+curGrp.ID, a.botGroupTargetBots(mems, st.composerDraft.Get()), "")
 			})
 
 			surface, dragOverSig := a.newBotComposerSurface(pal)
@@ -3464,7 +3534,7 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 					a.renderComposerDropBanner(pal, dragOverSig)
 					a.renderBotComposerAttachmentStrip(pal, "bots-grp-att-"+groupID)
 					a.renderQuoteDraft(pal, scrollKey, &st.quote)
-					area := ui.TextAreaBase(st.composerDraft)
+					area = ui.TextAreaBase(st.composerDraft)
 					st.quote.area = area
 					area.
 						Placeholder(func() string {
@@ -3486,8 +3556,15 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							_, mems := lookupGroup()
-							if a.handleBotMentionKey(st, mems, k) {
+							if a.handleBotMentionKey(st, mems, k) || a.handleBotSlashKey(st, area, a.botGroupTargetBots(mems, st.composerDraft.Peek()), "", k) {
 								return true
+							}
+							if isBotCaretNavKey(k.Key) && strings.Contains(st.composerDraft.Peek(), "/") {
+								c.Post(func() {
+									if area.Valid() && st.slashRev != nil {
+										st.slashRev.Set(st.slashRev.Peek() + 1)
+									}
+								})
 							}
 							if k.Key != ui.KeyEnter {
 								return false
@@ -3695,7 +3772,12 @@ func (a *App) applyBotMentionOption(st *botsUIState, members []*bots.Bot, opt bo
 	cur := st.composerDraft.Peek()
 	insert := "@" + opt.insertToken + " "
 	if start, _, ok := activeBotMentionQuery(cur, members); ok {
-		st.composerDraft.Set(cur[:start] + insert)
+		if area := st.quote.area; area != nil && area.Valid() {
+			area.Focus()
+			area.ReplaceText(utf8.RuneCountInString(cur[:start]), utf8.RuneCountInString(cur), insert)
+		} else {
+			st.composerDraft.Set(cur[:start] + insert)
+		}
 	} else {
 		a.appendBotMentionToken(st, opt.insertToken)
 	}

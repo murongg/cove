@@ -721,3 +721,30 @@ func TestPiSelectCustomInputSentinel(t *testing.T) {
 type funcWriter func([]byte) (int, error)
 
 func (f funcWriter) Write(p []byte) (int, error) { return f(p) }
+
+func TestFetchPiCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell fixture")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+set -eu
+IFS= read -r request
+case "$request" in
+  *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"/skill:sample","description":"Synthetic Pi skill"}]}}'; exit 0 ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := FetchPiCommands(t.Context(), CLIStatus{Installed: true, Path: bin}, root)
+	if err != nil {
+		t.Fatalf("FetchPiCommands: %v", err)
+	}
+	want := []SlashCommand{{Name: "skill:sample", Description: "Synthetic Pi skill"}}
+	if !slices.Equal(cmds, want) {
+		t.Fatalf("FetchPiCommands = %+v, want %+v", cmds, want)
+	}
+}

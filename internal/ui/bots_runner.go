@@ -632,6 +632,17 @@ func (a *App) runBotStream(
 						}
 					}(apID, allow)
 				})
+			case agent.EventCommands:
+				cmds := slices.Clone(ev.Commands)
+				key := botCommandKey{provider: req.Provider, workDir: req.WorktreePath}
+				a.postOnUI(func() {
+					st := a.ensureBotsState()
+					if st.botCommands == nil {
+						st.botCommands = map[botCommandKey][]agent.SlashCommand{}
+					}
+					st.botCommands[key] = cmds
+					a.markBots()
+				})
 			case agent.EventSessionConfig:
 				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
 					a.postOnUI(func() {

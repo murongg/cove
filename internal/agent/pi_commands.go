@@ -6,8 +6,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
+
+// FetchPiCommands queries Pi's get_commands RPC so slash commands and skills
+// (/skill:<name>) are discoverable before the first turn runs.
+func FetchPiCommands(ctx context.Context, cli CLIStatus, dir string) ([]SlashCommand, error) {
+	if !cli.Installed || strings.TrimSpace(cli.Path) == "" {
+		return nil, nil
+	}
+	req := RunRequest{Provider: ProviderPi, WorktreePath: dir}
+	if cli.InWSL() {
+		var err error
+		req, err = cli.wsl.linuxRequest(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return piCommands(ctx, cli.Path, req)
+}
 
 func piCommands(ctx context.Context, bin string, req RunRequest) ([]SlashCommand, error) {
 	ctx, cancel := context.WithTimeout(ctx, slashCommandListTimeout)
