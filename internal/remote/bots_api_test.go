@@ -2085,6 +2085,7 @@ func TestRemoteBotStaleChatIDResetPartialPatchAndDesktopReverseSync(t *testing.T
 	}
 	srv := NewServer(mockEng, auth)
 	srv.SetBots(mgr, runner)
+	defer srv.bots.waitRuns()
 
 	// 1. Stale/missing chatID must return 404 without polluting Home Chat.
 	initialHomeMsgs := len(mgr.BotByID(b.ID).Chats[0].Messages)
@@ -2211,21 +2212,19 @@ func TestRemoteBotStaleChatIDResetPartialPatchAndDesktopReverseSync(t *testing.T
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected ResetBotChat to cancel active run")
 	}
-	// Wait until the cancelled turn persists "Stopped." so no file writes race with TempDir cleanup.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		foundStopped := false
-		if cur := mgr.BotByID(b.ID); cur != nil && len(cur.Chats) > 0 {
-			for _, m := range cur.Chats[0].Messages {
-				if m.Text == "Stopped." && !m.Streaming {
-					foundStopped = true
-					break
-				}
+	// Wait for the cancelled run goroutine to finish both finish() ("Stopped.")
+	// and SyncAllSidecars() so no background file I/O races with TempDir cleanup.
+	srv.bots.waitRuns()
+	foundStopped := false
+	if cur := mgr.BotByID(b.ID); cur != nil && len(cur.Chats) > 0 {
+		for _, m := range cur.Chats[0].Messages {
+			if m.Text == "Stopped." && !m.Streaming {
+				foundStopped = true
+				break
 			}
 		}
-		if foundStopped {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	}
+	if !foundStopped {
+		t.Fatal("expected cancelled turn to persist \"Stopped.\"")
 	}
 }
