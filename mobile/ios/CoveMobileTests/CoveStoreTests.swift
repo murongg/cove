@@ -219,6 +219,54 @@ private struct PassBiometricAuth: CoveBiometricAuthenticator {
 
 @MainActor
 struct CoveStoreTests {
+    @Test func savedHostIsolation() async throws {
+        let a = PairedHostCredentials(baseURL: "https://relay.test/h/a", token: "one", deviceID: "a", hostName: "host")
+        let b = PairedHostCredentials(baseURL: "https://relay.test/h/b", token: "two", deviceID: "b", hostName: "host")
+        var hosts = try SavedHosts.decode(JSONEncoder().encode(a))
+        let first = try #require(hosts.entries.first)
+        hosts.pair(b)
+        #expect(hosts.entries.count == 2)
+        var persisted = hosts
+        let store = CoveStore(client: SyntheticBackendClient())
+        store.savedHosts = hosts
+        await store.refreshSnapshot(silent: true)
+        store.saveHosts = { _ in false }
+        store.showHostSidebar = true
+        store.selectHost(hosts.entries[0].id)
+        #expect(!store.showHostSidebar)
+        #expect(store.toast == nil)
+        store.showHostSidebar = true
+        store.selectHost(first.id)
+        #expect(store.showHostSidebar)
+        #expect(store.savedHosts.entries.first?.credentials == b)
+        #expect(!store.threads.isEmpty)
+        store.saveHosts = { persisted = $0; return true }
+        var active: CoveStore?
+        store.onReplace = { active = $0 }
+        store.renameHost(first.id, name: "  laptop ")
+        store.composerText = "only b"
+        store.selectHost(first.id)
+        let next = try #require(active)
+        #expect(!next.showHostSidebar)
+        #expect(next.composerText.isEmpty)
+        #expect(next.threads.isEmpty)
+        #expect(next.approvals.isEmpty)
+        #expect(next.savedHosts.entries.first?.name == "laptop")
+        #expect(try SavedHosts.decode(JSONEncoder().encode(persisted)).entries.first?.credentials == a)
+        #expect(!next.notifications.matchesPairing("b"))
+        #expect(!next.notifications.matchesPairing(nil))
+        #expect(next.notifications.matchesPairing("a"))
+        store.removeHost(first.id)
+        #expect(persisted.entries.count == 2)
+        next.selectHost(hosts.entries[0].id)
+        #expect(active?.composerText == "only b")
+        active?.disconnectHost()
+        #expect(persisted.entries.map(\.id) == [first.id])
+        persisted.pair(a)
+        #expect(persisted.entries.count == 1)
+        #expect(persisted.entries.first?.name == "laptop")
+    }
+
     @Test func replaceOnlyPreviousPairingOnSameHost() async throws {
         let backend = SyntheticBackendClient()
         let current = PairedHostCredentials(baseURL: "https://host.test", token: "new", deviceID: "dev-self", hostName: "test")

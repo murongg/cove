@@ -9,11 +9,17 @@ struct CoveMobileApp: App {
     var body: some Scene {
         WindowGroup {
             CoveRootContainer(store: store)
-                .task {
+                .id(ObjectIdentifier(store))
+                .task(id: ObjectIdentifier(store)) { [store] in
+                    let initialLaunch = store.onReplace == nil
+                    if initialLaunch {
+                        store.restoreHosts()
+                        store.onReplace = { self.store = $0 }
+                    }
                     appDelegate.notificationManager = store.notifications
                     await store.bootstrap()
                     #if DEBUG
-                    applyDebugLaunchRoute()
+                    if initialLaunch && self.store === store { applyDebugLaunchRoute() }
                     #endif
                 }
                 .onOpenURL { url in

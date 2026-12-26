@@ -73,14 +73,14 @@ final class ChatImageCache: @unchecked Sendable {
         cache.object(forKey: key as NSString)
     }
 
-    func clear() {
+    func clear(keepDisk: Bool = false) {
         let tasksToCancel: [Task<UIImage?, Never>]
         let dirToRemove: URL?
         lock.lock()
         cache.removeAllObjects()
         tasksToCancel = inFlight.values.map(\.task)
         inFlight.removeAll()
-        dirToRemove = activeDiskDirectory
+        dirToRemove = keepDisk ? nil : activeDiskDirectory
         lock.unlock()
         tasksToCancel.forEach { $0.cancel() }
         if let dirToRemove {

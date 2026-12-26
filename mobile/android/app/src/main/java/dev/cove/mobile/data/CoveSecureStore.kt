@@ -30,9 +30,8 @@ internal fun pairingClientId(stored: String?, androidId: String?): String {
 }
 
 interface CovePrefsStore {
-    fun loadCredentials(): PairedHostCredentials?
-    fun saveCredentials(creds: PairedHostCredentials)
-    fun clearCredentials()
+    fun loadHosts(): SavedHosts
+    fun saveHosts(hosts: SavedHosts): Boolean
 
     fun getOrCreateClientId(): String
 
@@ -49,12 +48,14 @@ interface CovePrefsStore {
 
 /** Pure in-memory store for deterministic JVM unit tests. */
 class InMemoryPrefsStore : CovePrefsStore {
-    private var creds: PairedHostCredentials? = null
-    private var clientId: String = "test-client-" + UUID.randomUUID().toString()
+    private var hosts = SavedHosts(emptyList())
+    private val clientId = "test-client-" + UUID.randomUUID().toString()
 
-    override fun loadCredentials(): PairedHostCredentials? = creds
-    override fun saveCredentials(creds: PairedHostCredentials) { this.creds = creds }
-    override fun clearCredentials() { this.creds = null }
+    override fun loadHosts() = hosts
+    override fun saveHosts(hosts: SavedHosts): Boolean {
+        this.hosts = hosts
+        return true
+    }
     override fun getOrCreateClientId(): String = clientId
 
     override var themeMode: AppThemeMode = AppThemeMode.SYSTEM
@@ -69,13 +70,36 @@ class InMemoryPrefsStore : CovePrefsStore {
     override fun saveTaskPermission(provider: AgentProvider, value: String) { taskPermissions[provider] = value }
 }
 
+data class HostSummary(val id: String, val name: String, val address: String)
+
 @Serializable
-private data class StoredCredsDTO(
-    val baseURL: String,
-    val token: String,
-    val deviceID: String,
-    val hostName: String
-)
+data class SavedHost(val id: String, val credentials: PairedHostCredentials, val alias: String = "") {
+    val name get() = alias.ifEmpty { credentials.hostName }
+}
+
+// Most recently selected first, including when that host is unreachable.
+@Serializable
+data class SavedHosts(val entries: List<SavedHost>) {
+    fun summaries() = entries.map { HostSummary(it.id, it.name, it.credentials.baseURL) }
+
+    fun pair(creds: PairedHostCredentials): SavedHosts {
+        // Keep the Relay path when matching hosts that share an origin.
+        val existing = entries.firstOrNull { it.credentials.baseURL == creds.baseURL }
+        val host = existing?.copy(credentials = creds) ?: SavedHost(UUID.randomUUID().toString(), creds)
+        return SavedHosts(listOf(host) + entries.filterNot { it.id == host.id })
+    }
+
+    fun encode() = json.encodeToString(serializer(), this)
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+        fun decode(raw: String): SavedHosts = runCatching {
+            json.decodeFromString(serializer(), raw)
+        }.getOrElse {
+            SavedHosts(emptyList()).pair(json.decodeFromString(PairedHostCredentials.serializer(), raw))
+        }
+    }
+}
 
 /**
  * Persists host credentials encrypted with an Android Keystore AES-256-GCM key,
@@ -84,7 +108,6 @@ private data class StoredCredsDTO(
 class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
     private val resolver = context.applicationContext.contentResolver
     private val prefs = context.applicationContext.getSharedPreferences("cove_mobile_prefs", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
         private const val KEY_ALIAS = "cove_mobile_creds_aes_v1"
@@ -118,36 +141,25 @@ class AndroidCovePrefsStore(context: Context) : CovePrefsStore {
         return gen.generateKey()
     }
 
-    override fun loadCredentials(): PairedHostCredentials? {
-        val encB64 = prefs.getString(PREF_CREDS_ENC, null) ?: return null
-        val ivB64 = prefs.getString(PREF_CREDS_IV, null) ?: return null
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            val plain = cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP))
-            val dto = json.decodeFromString(StoredCredsDTO.serializer(), String(plain, Charsets.UTF_8))
-            PairedHostCredentials(dto.baseURL, dto.token, dto.deviceID, dto.hostName)
-        }.getOrNull()
+    override fun loadHosts(): SavedHosts {
+        val encrypted = prefs.getString(PREF_CREDS_ENC, null) ?: return SavedHosts(emptyList())
+        val iv = requireNotNull(prefs.getString(PREF_CREDS_IV, null))
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+        val plain = cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP))
+        return SavedHosts.decode(String(plain, Charsets.UTF_8))
     }
 
-    override fun saveCredentials(creds: PairedHostCredentials) {
-        runCatching {
-            val dto = StoredCredsDTO(creds.baseURL, creds.token, creds.deviceID, creds.hostName)
-            val plain = json.encodeToString(StoredCredsDTO.serializer(), dto).toByteArray(Charsets.UTF_8)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(plain)
-            prefs.edit()
-                .putString(PREF_CREDS_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                .putString(PREF_CREDS_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                .apply()
-        }
-    }
-
-    override fun clearCredentials() {
-        prefs.edit().remove(PREF_CREDS_ENC).remove(PREF_CREDS_IV).apply()
-    }
+    override fun saveHosts(hosts: SavedHosts): Boolean = runCatching {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(hosts.encode().toByteArray(Charsets.UTF_8))
+        prefs.edit()
+            .putString(PREF_CREDS_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(PREF_CREDS_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .apply()
+        true
+    }.getOrDefault(false)
 
     override fun getOrCreateClientId(): String {
         val stored = prefs.getString(PREF_CLIENT_ID, null)

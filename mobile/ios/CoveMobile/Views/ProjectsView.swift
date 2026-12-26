@@ -48,11 +48,8 @@ public struct ProjectsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .bottom) {
-                Text(l10n.t("projects.title"))
-                    .font(.system(size: 28, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(pal.text)
+            HStack(alignment: .center) {
+                WorkspaceTitle(store: store, title: l10n.t("projects.title"))
 
                 Spacer()
 

@@ -154,6 +154,7 @@ enum class HostConnectionState {
     OFFLINE
 }
 
+@Serializable
 data class PairedHostCredentials(
     val baseURL: String,
     val token: String,

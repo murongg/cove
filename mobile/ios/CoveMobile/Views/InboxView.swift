@@ -18,73 +18,12 @@ public struct InboxView: View {
     public var body: some View {
         VStack(spacing: 0) {
             // Top Large Title + Tailscale live status badge
-            HStack(alignment: .bottom, spacing: 10) {
-                Text(l10n.t("inbox.title"))
-                    .font(.system(size: 28, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(pal.text)
+            HStack(alignment: .center, spacing: 10) {
+                WorkspaceTitle(store: store, title: l10n.t("inbox.title"))
 
                 Spacer()
 
-                Button {
-                    switch store.connectionState {
-                    case .disconnected:
-                        store.showQRPairingSheet = true
-                    case .reconnecting, .offline:
-                        Task { await store.reconnectNow() }
-                    case .live:
-                        withAnimation(CoveMotion.spring) {
-                            store.activeTab = .host
-                        }
-                    }
-                } label: {
-                    let conn = store.connectionState
-                    let dotColor: Color = switch conn {
-                    case .live: pal.success
-                    case .reconnecting: pal.warning
-                    case .offline: pal.danger
-                    case .disconnected: pal.borderStrong
-                    }
-                    let pillText: String = switch conn {
-                    case .live:
-                        store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? l10n.t("conn.connectedFallback")
-                    case .reconnecting:
-                        l10n.t("conn.reconnecting")
-                    case .offline:
-                        l10n.t("conn.offline")
-                    case .disconnected:
-                        l10n.t("conn.unpairedPill")
-                    }
-                    let textColor: Color = switch conn {
-                    case .reconnecting: pal.warning
-                    case .offline: pal.danger
-                    case .live, .disconnected: pal.textSecondary
-                    }
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 7, height: 7)
-                            .opacity(conn == .reconnecting ? 0.9 : 1)
-                        Text(pillText)
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(textColor)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 30)
-                    .background(
-                        Capsule()
-                            .fill(pal.surface)
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    conn == .reconnecting ? pal.warningBorder : pal.border,
-                                    lineWidth: 1
-                                )
-                            )
-                    )
-                    .shadow(color: .black.opacity(pal.isDark ? 0.25 : 0.04), radius: 3, y: 1)
-                }
-                .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+                HostStatusPill(store: store)
             }
             .padding(.horizontal, 18)
             .padding(.top, 10)
@@ -606,5 +545,68 @@ public struct ResolvedApprovalBar: View {
                 )
         )
         .transition(.opacity.combined(with: .offset(y: -4)))
+    }
+}
+
+struct HostStatusPill: View {
+    @Bindable var store: CoveStore
+    @Environment(\.covePalette) private var pal
+    @Environment(\.coveL10n) private var l10n
+
+    var body: some View {
+        Button {
+            if store.savedHosts.entries.isEmpty {
+                store.showQRPairingSheet = true
+            } else {
+                store.showHostSidebar = true
+            }
+        } label: { pill }
+        .buttonStyle(.plain)
+    }
+
+    private var pill: some View {
+        let conn = store.connectionState
+        let dotColor: Color = switch conn {
+        case .live: pal.success
+        case .reconnecting: pal.warning
+        case .offline: pal.danger
+        case .disconnected: pal.borderStrong
+        }
+        let name = store.savedHosts.entries.first?.name ?? store.host?.name
+        let status: String = switch conn {
+        case .live: "\(store.host?.latencyMs ?? 0)ms"
+        case .reconnecting: l10n.t("conn.reconnecting")
+        case .offline: l10n.t("conn.offline")
+        case .disconnected: l10n.t("conn.unpairedPill")
+        }
+        let pillText = name.map { "\($0) · \(status)" } ?? status
+        let textColor: Color = switch conn {
+        case .reconnecting: pal.warning
+        case .offline: pal.danger
+        case .live, .disconnected: pal.textSecondary
+        }
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .opacity(conn == .reconnecting ? 0.9 : 1)
+            Text(pillText)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .background(
+            Capsule()
+                .fill(pal.surface)
+                .overlay(
+                    Capsule().strokeBorder(
+                        conn == .reconnecting ? pal.warningBorder : pal.border,
+                        lineWidth: 1
+                    )
+                )
+        )
+        .shadow(color: .black.opacity(pal.isDark ? 0.25 : 0.04), radius: 3, y: 1)
     }
 }

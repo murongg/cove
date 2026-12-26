@@ -96,6 +96,14 @@ public final class CoveStore {
     public let notifications: CoveNotificationManager
     public let liveActivities: CoveLiveActivityManager
 
+    var savedHosts = SavedHosts()
+    var saveHosts: (SavedHosts) -> Bool = CoveKeychainStore.saveHosts
+    var onReplace: ((CoveStore) -> Void)?
+    private var retired = false
+    private var storageAvailable = true
+    private var drafts: [UUID: (String, [ComposerChip])] = [:]
+    private var previousPairing: PairedHostCredentials?
+
     // Connection state
     public var isLiveMode: Bool = false
     public var isSyncing: Bool = false
@@ -155,6 +163,7 @@ public final class CoveStore {
 
     // Sheets & Overlays
     public var showNewTaskSheet: Bool = false
+    var showHostSidebar = false
     public var showQRPairingSheet: Bool = false
     public var toast: ToastBanner? = nil
 
@@ -255,20 +264,43 @@ public final class CoveStore {
         }
     }
 
+    func restoreHosts() {
+        do {
+            savedHosts = try CoveKeychainStore.loadHosts()
+        } catch {
+            // Never overwrite a locked or unreadable Keychain with an empty list.
+            storageAvailable = false
+            showToast(title: l10n.t("host.storageError"), subtitle: "")
+        }
+    }
+
     public func bootstrap() async {
+        guard !retired else { return }
         notifications.configureCategories(
             approveTitle: l10n.t("approval.allow"),
             denyTitle: l10n.t("approval.deny")
         )
         if client == nil,
-           let saved = CoveKeychainStore.load(),
+           let saved = savedHosts.entries.first?.credentials,
            let live = try? LiveCoveServeClient(credentials: saved) {
+            notifications.pairingID = saved.deviceID
+            host = host ?? HostProfile(id: saved.deviceID, name: saved.hostName, tailscaleHost: saved.baseURL,
+                                       latencyMs: 0, isOnline: false, sseConnected: false, version: "", latencyHistory: [])
             attachLiveClient(live)
+            if let token = notifications.apnsDeviceTokenHex {
+                Task { try? await live.registerPushTokens(apnsToken: token, liveActivityToken: nil) }
+            }
         }
         if client != nil {
-            await refreshSnapshot(silent: true, forceDiffs: false)
+            let paired = host?.isOnline == true
+            await refreshSnapshot(silent: true, forceDiffs: paired)
             await refreshBotsSnapshot(silent: true)
-            await refreshDevices()
+            if let live = liveClient, let previousPairing {
+                pairedDevices = (try? await live.devicesAfterPairing(live.credentials, previous: previousPairing)) ?? []
+                self.previousPairing = nil
+            } else {
+                await refreshDevices()
+            }
         }
     }
 
@@ -1144,38 +1176,100 @@ public final class CoveStore {
         }
     }
 
+    func selectHost(_ id: UUID) {
+        var hosts = savedHosts
+        guard let index = hosts.entries.firstIndex(where: { $0.id == id }) else { return }
+        if index == 0 {
+            showHostSidebar = false
+            return
+        }
+        let selected = hosts.entries.remove(at: index)
+        hosts.entries.insert(selected, at: 0)
+        updateHosts(hosts)
+    }
+
+    func renameHost(_ id: UUID, name: String) {
+        var hosts = savedHosts
+        guard let index = hosts.entries.firstIndex(where: { $0.id == id }) else { return }
+        hosts.entries[index].alias = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateHosts(hosts)
+    }
+
+    func removeHost(_ id: UUID) {
+        var hosts = savedHosts
+        guard let index = hosts.entries.firstIndex(where: { $0.id == id }) else { return }
+        let removed = hosts.entries.remove(at: index)
+        updateHosts(hosts, removed: removed)
+    }
+
+    private func updateHosts(_ hosts: SavedHosts, paired: HostProfile? = nil, removed: SavedHost? = nil) {
+        guard !retired else { return }
+        guard storageAvailable, saveHosts(hosts) else {
+            pairingErrorMessage = l10n.t("host.storageError")
+            showToast(title: l10n.t("host.storageError"), subtitle: "")
+            return
+        }
+        let current = savedHosts.entries.first
+        let selected = hosts.entries.first
+        if let removed {
+            drafts.removeValue(forKey: removed.id)
+            let cache = removed.id == current?.id ? imageCache : ChatImageCache()
+            cache.setHostScope(removed.credentials.baseURL)
+            cache.clear()
+        }
+        if paired == nil && current?.id == selected?.id {
+            savedHosts = hosts
+            return
+        }
+        if let current, removed == nil {
+            drafts[current.id] = (composerText, composerChips)
+        }
+
+        // Replacing the store also isolates late HTTP replies and suspended approval actions.
+        retired = true
+        detachHost(keepDisk: true)
+        let next = CoveStore(liveActivities: liveActivities, authenticator: authenticator, defaults: defaults)
+        next.savedHosts = hosts
+        next.saveHosts = saveHosts
+        next.onReplace = onReplace
+        next.activeTab = activeTab
+        next.notifications.pairingID = selected?.credentials.deviceID
+        next.notifications.apnsDeviceTokenHex = notifications.apnsDeviceTokenHex
+        if let paired, let selected {
+            next.previousPairing = savedHosts.entries.first { $0.id == selected.id }?.credentials
+            next.host = paired
+            CoveHaptics.notify(.success)
+            next.showToast(title: l10n.t("toast.pairedTitle"),
+                           subtitle: l10n.tf("toast.pairedDesc", ["name": paired.name, "ms": "\(paired.latencyMs)"]))
+        }
+        if let selected, let draft = drafts.removeValue(forKey: selected.id) {
+            (next.composerText, next.composerChips) = draft
+        }
+        next.drafts = drafts
+        onReplace?(next)
+        onReplace = nil
+    }
+
     public func pairWithLANHost(rawHost: String, code: String) async {
+        guard !isPairingInProgress, !retired else { return }
+        guard storageAvailable else {
+            pairingErrorMessage = l10n.t("host.storageError")
+            return
+        }
         pairingErrorMessage = nil
         isPairingInProgress = true
         defer { isPairingInProgress = false }
 
         do {
-            let previous = CoveKeychainStore.load()
             let deviceName = Self.readableDeviceName()
             let (creds, pairedHost) = try await LiveCoveServeClient.pair(
                 rawHost: rawHost,
                 code: code,
                 deviceName: deviceName
             )
-            let live = try LiveCoveServeClient(credentials: creds)
-            CoveKeychainStore.save(creds)
-            host = pairedHost
-            lastEventSeq = 0
-            attachLiveClient(live)
-            if let apnsTok = notifications.apnsDeviceTokenHex {
-                try? await live.registerPushTokens(apnsToken: apnsTok, liveActivityToken: nil)
-            }
-            await refreshSnapshot(silent: true, forceDiffs: true)
-            await refreshBotsSnapshot(silent: true)
-            if let devices = try? await live.devicesAfterPairing(creds, previous: previous), liveClient === live {
-                pairedDevices = devices
-            }
-            showQRPairingSheet = false
-            CoveHaptics.notify(.success)
-            showToast(
-                title: l10n.t("toast.pairedTitle"),
-                subtitle: l10n.tf("toast.pairedDesc", ["name": pairedHost.name, "ms": "\(pairedHost.latencyMs)"])
-            )
+            var hosts = savedHosts
+            hosts.pair(creds)
+            updateHosts(hosts, paired: pairedHost)
         } catch {
             pairingErrorMessage = error.localizedDescription
         }
@@ -1190,6 +1284,15 @@ public final class CoveStore {
     }
 
     public func disconnectHost() {
+        if let current = savedHosts.entries.first {
+            removeHost(current.id)
+        } else {
+            detachHost()
+        }
+    }
+
+    private func detachHost(keepDisk: Bool = false) {
+        notifications.pairingID = nil
         sseTask?.cancel()
         sseTask = nil
         sseSyncTask?.cancel()
@@ -1205,10 +1308,9 @@ public final class CoveStore {
         pendingSSEAckThreadIDs.removeAll()
         liveClient = nil
         client = nil
-        imageCache.clear()
+        imageCache.clear(keepDisk: keepDisk)
         isLiveMode = false
         lastEventSeq = 0
-        CoveKeychainStore.clear()
         host = nil
         repos = []
         agents = []
@@ -1232,11 +1334,14 @@ public final class CoveStore {
         workerDiffsByID = [:]
         loadingWorkerDiffIDs = []
         notifiedApprovalIDs = []
-        composerChips.removeAll { $0.attachmentData != nil }
+        composerText = ""
+        composerChips = []
         navigationPath = []
         endBackgroundSyncTask()
         liveActivities.endAll()
-        showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
+        if !retired {
+            showToast(title: l10n.t("toast.disconnectedTitle"), subtitle: l10n.t("toast.disconnectedDesc"))
+        }
     }
 
     // MARK: - Live Activity & Toast Helpers
@@ -1263,6 +1368,7 @@ public final class CoveStore {
     }
 
     public func syncLiveActivity() {
+        guard !retired else { return }
         guard let host else {
             endBackgroundSyncTask()
             liveActivities.endAll()

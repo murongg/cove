@@ -9,9 +9,15 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
     public static let actionApproveID = "APPROVE_ONCE"
     public static let actionDenyID = "DENY_TOOL"
 
+    var pairingID: String?
+
+    func matchesPairing(_ id: String?) -> Bool {
+        id?.isEmpty == false && id == pairingID
+    }
+
     public var onApprovalAction: ((String, ApprovalDecision) -> Void)?
     public var onOpenThread: ((String) -> Void)?
-    public private(set) var apnsDeviceTokenHex: String?
+    public internal(set) var apnsDeviceTokenHex: String?
 
     public func configureCategories(approveTitle: String = "Allow", denyTitle: String = "Deny") {
         let approve = UNNotificationAction(
@@ -61,6 +67,7 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
             "thread_id": gate.threadID
         ]
 
+        content.userInfo["device_id"] = pairingID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
         let request = UNNotificationRequest(identifier: "cove-approval-\(gate.id)", content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
@@ -86,6 +93,7 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
             content.userInfo = ["thread_id": threadID]
         }
 
+        content.userInfo["device_id"] = pairingID
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(0.2, delay), repeats: false)
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
@@ -105,9 +113,11 @@ public final class CoveNotificationManager: NSObject, UNUserNotificationCenterDe
         let userInfo = response.notification.request.content.userInfo
         let approvalID = userInfo["approval_id"] as? String
         let threadID = userInfo["thread_id"] as? String
+        let pairing = userInfo["device_id"] as? String
         let actionID = response.actionIdentifier
 
         await MainActor.run {
+            guard self.matchesPairing(pairing) else { return }
             switch actionID {
             case Self.actionApproveID:
                 if let approvalID {

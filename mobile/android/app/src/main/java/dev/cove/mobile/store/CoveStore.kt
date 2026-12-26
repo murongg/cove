@@ -27,6 +27,7 @@ data class CoveUiState(
     val detailTab: DetailTab = DetailTab.CHAT,
     val inboxFilter: InboxFilter = InboxFilter.ALL,
 
+    val savedHosts: List<HostSummary> = emptyList(),
     val host: HostProfile? = null,
     val repos: List<HostRepo> = emptyList(),
     val agents: List<HostAgent> = emptyList(),
@@ -254,7 +255,8 @@ class CoveStore(
     private val updatesDirProvider: () -> java.io.File = { java.io.File(System.getProperty("java.io.tmpdir"), "cove-updates") },
     private val imageCacheDirProvider: () -> java.io.File? = { null },
     private val l10nFactory: (AppLanguage) -> CoveL10n,
-    internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private var savedHosts: SavedHosts? = runCatching { prefs.loadHosts() }.getOrNull()
 ) {
     internal val imageCache = BoundedImageCache<ImageBitmap> { bitmap ->
         (bitmap.width * bitmap.height * 4).coerceAtLeast(1)
@@ -294,6 +296,11 @@ class CoveStore(
         }
     }
 
+    internal var onReplace: ((CoveStore) -> Unit)? = null
+    private var retired = false
+    private var previousPairing: PairedHostCredentials? = null
+    private val drafts = mutableMapOf<String, Pair<String, List<ComposerChip>>>()
+
     internal var liveClient: LiveCoveServeClient? = null
     private var sseJob: Job? = null
     private var sseSyncJob: Job? = null
@@ -317,6 +324,7 @@ class CoveStore(
 
     internal val _state = MutableStateFlow(
         CoveUiState(
+            savedHosts = savedHosts?.summaries().orEmpty(),
             isLiveMode = client != null,
             themeMode = prefs.themeMode,
             language = prefs.language,
@@ -338,16 +346,31 @@ class CoveStore(
     fun launchAction(block: suspend CoroutineScope.() -> Unit): Job = scope.launch(block = block)
 
     suspend fun bootstrap() {
+        if (retired) return
+        if (savedHosts == null) {
+            showToast(l10n.t("host.storageError"), "")
+            return
+        }
+        val paired = _state.value.host?.isOnline == true
         if (client == null) {
-            val saved = prefs.loadCredentials()
-            if (saved != null) {
+            savedHosts?.entries?.firstOrNull()?.credentials?.let { saved ->
+                val offline = HostProfile(saved.deviceID, saved.hostName, saved.baseURL, 0, false, false, "", emptyList())
+                _state.update { it.copy(host = it.host ?: offline) }
                 runCatching { LiveCoveServeClient(saved) }.getOrNull()?.let { attachLiveClient(it) }
             }
         }
         if (client != null) {
-            refreshSnapshot(silent = true, forceDiffs = false)
+            refreshSnapshot(silent = true, forceDiffs = paired)
             refreshBotsSnapshot(silent = true)
-            refreshDevices()
+            val live = liveClient
+            if (live != null && previousPairing != null) {
+                runCatching { live.devicesAfterPairing(live.credentials, previousPairing) }.getOrNull()?.let { devices ->
+                    _state.update { it.copy(pairedDevices = devices) }
+                }
+                previousPairing = null
+            } else {
+                refreshDevices()
+            }
         }
     }
 
@@ -529,7 +552,8 @@ class CoveStore(
                                     id = gate.id.hashCode(),
                                     title = "${gate.provider.displayName} · ${gate.toolName}",
                                     body = "$ ${gate.command}",
-                                    threadId = gate.threadID
+                                    threadId = gate.threadID,
+                                    pairingId = savedHosts?.entries?.firstOrNull()?.credentials?.deviceID
                                 )
                             }
                         }
@@ -542,7 +566,8 @@ class CoveStore(
                                 id = finishedTid.hashCode(),
                                 title = l10n.tf("notif.finishedTitle", mapOf("title" to th.title)),
                                 body = th.snippet.ifBlank { l10n.t("notif.finishedBody") },
-                                threadId = finishedTid
+                                threadId = finishedTid,
+                                pairingId = savedHosts?.entries?.firstOrNull()?.credentials?.deviceID
                             )
                         }
                     }
@@ -708,6 +733,8 @@ class CoveStore(
             }
             rawUri.startsWith("cove://thread/") -> {
                 val rest = rawUri.removePrefix("cove://thread/")
+                val pairing = rest.substringAfter('?', "").split('&').firstOrNull { it.startsWith("pairing=") }
+                if (pairing != null && pairing.substringAfter('=') != savedHosts?.entries?.firstOrNull()?.credentials?.deviceID) return
                 val tid = rest.substringBefore('?')
                 val wantDiff = rest.contains("tab=diff")
                 if (_state.value.thread(tid) != null) {
@@ -1118,10 +1145,86 @@ class CoveStore(
 
     // MARK: - Pairing, Devices & Test Notification
 
+    fun selectHost(id: String) {
+        val hosts = savedHosts ?: return
+        val selected = hosts.entries.firstOrNull { it.id == id } ?: return
+        if (selected == hosts.entries.first()) return
+        updateHosts(SavedHosts(listOf(selected) + hosts.entries.filterNot { it.id == id }))
+    }
+
+    fun renameHost(id: String, name: String) {
+        val hosts = savedHosts ?: return
+        updateHosts(SavedHosts(hosts.entries.map { if (it.id == id) it.copy(alias = name.trim()) else it }))
+    }
+
+    fun removeHost(id: String) {
+        val hosts = savedHosts ?: return
+        val removed = hosts.entries.firstOrNull { it.id == id } ?: return
+        updateHosts(SavedHosts(hosts.entries - removed), removed = removed)
+    }
+
+    private fun updateHosts(hosts: SavedHosts, paired: HostProfile? = null, removed: SavedHost? = null) {
+        if (retired) return
+        if (!prefs.saveHosts(hosts)) {
+            _state.update { it.copy(isPairingInProgress = false, pairingErrorMessage = l10n.t("host.storageError")) }
+            showToast(l10n.t("host.storageError"), "")
+            return
+        }
+        val current = savedHosts?.entries?.firstOrNull()
+        val selected = hosts.entries.firstOrNull()
+        if (removed != null) {
+            drafts.remove(removed.id)
+            val cache = if (removed.id == current?.id) diskImageCache else DiskImageCache(imageCacheDirProvider)
+            cache.setHostScope(removed.credentials.baseURL)
+            cache.clear()
+        }
+        if (paired == null && current?.id == selected?.id) {
+            savedHosts = hosts
+            _state.update { it.copy(savedHosts = hosts.summaries()) }
+            return
+        }
+
+        // Replace the whole session so late responses and pending approvals cannot target another host.
+        val state = _state.value
+        if (current != null && removed == null) {
+            drafts[current.id] = state.composerText to state.composerChips
+        }
+        retired = true
+        detachHost(keepDisk = true)
+        scope.cancel()
+        val next = CoveStore(
+            prefs = prefs, authenticator = authenticator, notifier = notifier,
+            updater = updater, appVersion = appVersion, updatesDirProvider = updatesDirProvider,
+            imageCacheDirProvider = imageCacheDirProvider, l10nFactory = l10nFactory,
+            scope = CoroutineScope(scope.coroutineContext + SupervisorJob()), savedHosts = hosts
+        )
+        next.onReplace = onReplace
+        next.inForeground = inForeground
+        val draft = selected?.let { drafts.remove(it.id) }
+        next.drafts.putAll(drafts)
+        next._state.update {
+            it.copy(activeTab = state.activeTab, host = paired, composerText = draft?.first.orEmpty(),
+                composerChips = draft?.second.orEmpty())
+        }
+        if (paired != null) {
+            next.previousPairing = savedHosts?.entries?.firstOrNull { it.id == selected?.id }?.credentials
+            next.showToast(
+                l10n.t("toast.pairedTitle"),
+                l10n.tf("toast.pairedDesc", mapOf("name" to paired.name, "ms" to "${paired.latencyMs}"))
+            )
+        }
+        onReplace?.invoke(next)
+        onReplace = null
+    }
+
     suspend fun pairWithLANHost(rawHost: String, code: String) {
+        if (retired || _state.value.isPairingInProgress) return
+        if (savedHosts == null) {
+            _state.update { it.copy(pairingErrorMessage = l10n.t("host.storageError")) }
+            return
+        }
         _state.update { it.copy(pairingErrorMessage = null, isPairingInProgress = true) }
         try {
-            val previous = prefs.loadCredentials()
             val deviceName = readableAndroidDeviceName()
             val clientId = prefs.getOrCreateClientId()
             val (creds, pairedHost) = LiveCoveServeClient.pair(
@@ -1130,21 +1233,7 @@ class CoveStore(
                 deviceName = deviceName,
                 clientID = clientId
             )
-            val live = LiveCoveServeClient(creds)
-            prefs.saveCredentials(creds)
-            lastEventSeq = 0L
-            _state.update { it.copy(host = pairedHost) }
-            attachLiveClient(live)
-            refreshSnapshot(silent = true, forceDiffs = true)
-            refreshBotsSnapshot(silent = true)
-            runCatching { live.devicesAfterPairing(creds, previous) }.getOrNull()?.let { devices ->
-                if (liveClient === live) _state.update { it.copy(pairedDevices = devices) }
-            }
-            _state.update { it.copy(showQRPairingSheet = false, isPairingInProgress = false) }
-            showToast(
-                l10n.t("toast.pairedTitle"),
-                l10n.tf("toast.pairedDesc", mapOf("name" to pairedHost.name, "ms" to "${pairedHost.latencyMs}"))
-            )
+            savedHosts?.let { updateHosts(it.pair(creds), pairedHost) }
         } catch (e: Exception) {
             _state.update { it.copy(isPairingInProgress = false, pairingErrorMessage = e.message ?: "Pairing failed") }
         }
@@ -1160,6 +1249,14 @@ class CoveStore(
     }
 
     fun disconnectHost() {
+        savedHosts?.entries?.firstOrNull()?.let {
+            removeHost(it.id)
+            return
+        }
+        detachHost(keepDisk = false)
+    }
+
+    private fun detachHost(keepDisk: Boolean) {
         sseJob?.cancel(); sseJob = null
         sseSyncJob?.cancel(); sseSyncJob = null
         pendingThreadSync = false
@@ -1175,11 +1272,10 @@ class CoveStore(
         liveClient = null
         client = null
         imageCache.clear()
-        diskImageCache.clear()
+        if (!keepDisk) diskImageCache.clear()
         lastEventSeq = 0L
         pendingAckThreadIds.clear()
         notifiedApprovalIds.clear()
-        prefs.clearCredentials()
         _state.update {
             it.copy(
                 isLiveMode = false,
@@ -1203,11 +1299,12 @@ class CoveStore(
                 activeWorkerRoute = null,
                 workerDiffsById = emptyMap(),
                 loadingWorkerDiffIds = emptySet(),
-                composerChips = it.composerChips.filter { chip -> chip.attachmentData == null },
+                composerText = "",
+                composerChips = emptyList(),
                 activeThreadId = null
             )
         }
-        showToast(l10n.t("toast.disconnectedTitle"), l10n.t("toast.disconnectedDesc"))
+        if (!retired) showToast(l10n.t("toast.disconnectedTitle"), l10n.t("toast.disconnectedDesc"))
     }
 
     suspend fun refreshDevices() {
@@ -1244,14 +1341,16 @@ class CoveStore(
                 id = gate.id.hashCode(),
                 title = "${gate.provider.displayName} · ${gate.toolName}",
                 body = "$ ${gate.command}",
-                threadId = gate.threadID
+                threadId = gate.threadID,
+                pairingId = savedHosts?.entries?.firstOrNull()?.credentials?.deviceID
             )
         } else {
             notifier.notify(
                 id = 9001,
                 title = l10n.t("notif.testTitle"),
                 body = l10n.t("notif.testBody"),
-                threadId = _state.value.threads.firstOrNull()?.id
+                threadId = _state.value.threads.firstOrNull()?.id,
+                pairingId = savedHosts?.entries?.firstOrNull()?.credentials?.deviceID
             )
         }
         showToast(l10n.t("toast.testPushTitle"), l10n.t("toast.testPushDesc"))

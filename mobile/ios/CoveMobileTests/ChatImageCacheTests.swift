@@ -152,6 +152,9 @@ struct ChatImageCacheTests {
         #expect(loaded != nil)
         #expect(firstCounter.value == 1)
 
+        firstCache.clear(keepDisk: true)
+        #expect(firstCache.cachedImage(forKey: key) == nil)
+
         // Fresh cache instance simulates cold app relaunch: L1 RAM is empty, L2 disk serves without network.
         let secondCounter = LockedCounter()
         let secondCache = ChatImageCache(diskDirectory: dir, maxDiskBytes: 8 * 1024 * 1024)
