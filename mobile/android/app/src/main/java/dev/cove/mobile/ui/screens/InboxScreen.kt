@@ -37,7 +37,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun InboxScreen(
     store: CoveStore,
-    state: CoveUiState
+    state: CoveUiState,
+    openHosts: () -> Unit
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
@@ -58,25 +59,9 @@ fun InboxScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = l10n.t("inbox.title"),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.6).sp,
-                color = pal.text
-            )
+            WorkspaceTitle(l10n.t("inbox.title"), openHosts)
             Spacer(Modifier.weight(1f))
-            HostStatusPill(
-                state = state,
-                onClick = {
-                    when (state.connectionState) {
-                        HostConnectionState.DISCONNECTED -> store.setShowQRPairingSheet(true)
-                        HostConnectionState.RECONNECTING, HostConnectionState.OFFLINE ->
-                            scope.launch { store.reconnectNow() }
-                        HostConnectionState.LIVE -> store.setActiveTab(RootTab.HOST)
-                    }
-                }
-            )
+            HostStatusPill(store, state, openHosts)
         }
 
         // Pinned segmented filter stays fixed while scrolling threads
@@ -300,7 +285,8 @@ fun InboxScreen(
 }
 
 @Composable
-internal fun HostStatusPill(state: CoveUiState, onClick: () -> Unit) {
+internal fun HostStatusPill(store: CoveStore, state: CoveUiState, openHosts: () -> Unit) {
+    val current = state.savedHosts.firstOrNull()
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
     val conn = state.connectionState
@@ -310,8 +296,8 @@ internal fun HostStatusPill(state: CoveUiState, onClick: () -> Unit) {
         HostConnectionState.OFFLINE -> pal.danger
         HostConnectionState.DISCONNECTED -> pal.borderStrong
     }
-    val text = when (conn) {
-        HostConnectionState.LIVE -> state.host?.let { "${it.name} · ${it.latencyMs}ms" } ?: l10n.t("conn.connectedFallback")
+    val status = when (conn) {
+        HostConnectionState.LIVE -> state.host?.let { "${it.latencyMs}ms" } ?: l10n.t("conn.connectedFallback")
         HostConnectionState.RECONNECTING -> l10n.t("conn.reconnecting")
         HostConnectionState.OFFLINE -> l10n.t("conn.offline")
         HostConnectionState.DISCONNECTED -> l10n.t("conn.unpairedPill")
@@ -328,14 +314,17 @@ internal fun HostStatusPill(state: CoveUiState, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(pal.surface)
             .border(1.dp, borderCol, CircleShape)
-            .clickable { onClick() }
+            .clickable {
+                if (current == null) store.setShowQRPairingSheet(true) else openHosts()
+            }
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dot))
         Text(
-            text = text,
+            text = current?.let { "${it.name} · $status" } ?: status,
+            modifier = Modifier.weight(1f, fill = false),
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = FontFamily.Monospace,

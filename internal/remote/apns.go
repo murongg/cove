@@ -127,7 +127,7 @@ func (c *APNSClient) OnApprovalRequested(ap core.Approval, runningCount, pending
 		defer cancel()
 		for _, dev := range targets {
 			if dev.APNSDeviceToken != "" {
-				_ = c.SendApprovalAlert(ctx, dev.APNSDeviceToken, ap)
+				_ = c.sendApprovalAlert(ctx, dev.APNSDeviceToken, dev.ID, ap)
 			}
 			if dev.LiveActivityPushToken != "" {
 				_ = c.SendLiveActivityUpdate(ctx, dev.LiveActivityPushToken, map[string]any{
@@ -174,6 +174,10 @@ func (c *APNSClient) OnThreadStatusChanged(th core.Thread, runningCount, pending
 // SendApprovalAlert sends an interactive lock-screen approval notification
 // matching CoveNotificationManager's `COVE_APPROVAL` category.
 func (c *APNSClient) SendApprovalAlert(ctx context.Context, deviceToken string, ap core.Approval) error {
+	return c.sendApprovalAlert(ctx, deviceToken, "", ap)
+}
+
+func (c *APNSClient) sendApprovalAlert(ctx context.Context, deviceToken, deviceID string, ap core.Approval) error {
 	payload := map[string]any{
 		"aps": map[string]any{
 			"alert": map[string]any{
@@ -184,6 +188,7 @@ func (c *APNSClient) SendApprovalAlert(ctx context.Context, deviceToken string, 
 			"sound":    "default",
 			"category": "COVE_APPROVAL",
 		},
+		"device_id":   deviceID,
 		"approval_id": ap.ID,
 		"thread_id":   ap.ThreadID,
 	}

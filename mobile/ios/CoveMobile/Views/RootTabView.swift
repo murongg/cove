@@ -33,6 +33,7 @@ public struct RootTabView: View {
 
                     floatingBottomDock
                 }
+                .hostSidebar(store: store)
                 .enableNativePopGesture()
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: String.self) { threadID in

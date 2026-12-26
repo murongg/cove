@@ -35,7 +35,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun BotsHomeScreen(
     store: CoveStore,
-    state: CoveUiState
+    state: CoveUiState,
+    openHosts: () -> Unit
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
@@ -54,25 +55,9 @@ fun BotsHomeScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = l10n.t("bots.title"),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.6).sp,
-                color = pal.text
-            )
+            WorkspaceTitle(l10n.t("bots.title"), openHosts)
             Spacer(Modifier.weight(1f))
-            HostStatusPill(
-                state = state,
-                onClick = {
-                    when (state.connectionState) {
-                        HostConnectionState.DISCONNECTED -> store.setShowQRPairingSheet(true)
-                        HostConnectionState.RECONNECTING, HostConnectionState.OFFLINE ->
-                            scope.launch { store.reconnectNow() }
-                        HostConnectionState.LIVE -> store.setActiveTab(RootTab.HOST)
-                    }
-                }
-            )
+            HostStatusPill(store, state, openHosts)
         }
 
         if (state.isLiveMode && state.botsSupported) {

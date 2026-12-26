@@ -490,7 +490,7 @@ class BotsUnitTests {
         val notified = mutableListOf<Pair<String, String>>()
         val fakeNotifier = object : CoveNotifier {
             override fun hasPermission() = true
-            override fun notify(id: Int, title: String, body: String, threadId: String?) {
+            override fun notify(id: Int, title: String, body: String, threadId: String?, pairingId: String?) {
                 notified += title to body
             }
         }

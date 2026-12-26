@@ -17,12 +17,12 @@ import dev.cove.mobile.R
 
 interface CoveNotifier {
     fun hasPermission(): Boolean
-    fun notify(id: Int, title: String, body: String, threadId: String? = null)
+    fun notify(id: Int, title: String, body: String, threadId: String? = null, pairingId: String? = null)
 }
 
 class NoOpNotifier : CoveNotifier {
     override fun hasPermission(): Boolean = true
-    override fun notify(id: Int, title: String, body: String, threadId: String?) {}
+    override fun notify(id: Int, title: String, body: String, threadId: String?, pairingId: String?) {}
 }
 
 class AndroidNotificationHelper(private val context: Context) : CoveNotifier {
@@ -56,13 +56,14 @@ class AndroidNotificationHelper(private val context: Context) : CoveNotifier {
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    override fun notify(id: Int, title: String, body: String, threadId: String?) {
+    override fun notify(id: Int, title: String, body: String, threadId: String?, pairingId: String?) {
         if (!hasPermission()) return
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (!threadId.isNullOrBlank()) {
                 action = Intent.ACTION_VIEW
-                data = Uri.parse("cove://thread/$threadId")
+                data = Uri.parse("cove://thread/$threadId").buildUpon()
+                    .appendQueryParameter("pairing", pairingId.orEmpty()).build()
             }
         }
         val pending = PendingIntent.getActivity(

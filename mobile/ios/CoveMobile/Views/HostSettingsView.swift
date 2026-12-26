@@ -13,11 +13,8 @@ public struct HostSettingsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .bottom) {
-                Text(l10n.t("host.title"))
-                    .font(.system(size: 28, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(pal.text)
+            HStack(alignment: .center) {
+                WorkspaceTitle(store: store, title: l10n.t("host.title"))
 
                 Spacer()
 
@@ -213,7 +210,7 @@ public struct HostSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(host.name)
+                        Text(store.savedHosts.entries.first?.name ?? host.name).lineLimit(1)
                             .font(.system(size: 16.5, weight: .bold))
                             .foregroundStyle(pal.text)
                         Text(host.tailscaleHost)
@@ -302,12 +299,9 @@ public struct HostSettingsView: View {
                             Task { await store.reconnectNow() }
                         }
                     } else {
-                        CovePrimaryButton(l10n.t("host.switchHost")) {
+                        CovePrimaryButton(l10n.t("host.add")) {
                             store.showQRPairingSheet = true
                         }
-                    }
-                    CoveSecondaryButton(l10n.t("host.disconnect")) {
-                        store.disconnectHost()
                     }
                 }
             }

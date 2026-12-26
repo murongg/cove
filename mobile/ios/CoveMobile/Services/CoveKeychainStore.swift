@@ -17,6 +17,35 @@ public struct PairedHostCredentials: Codable, Equatable, Sendable {
     }
 }
 
+struct SavedHost: Codable, Identifiable {
+    let id: UUID
+    var credentials: PairedHostCredentials
+    var alias: String = ""
+    var name: String { alias.isEmpty ? credentials.hostName : alias }
+}
+
+struct SavedHosts: Codable {
+    // Most recently selected first, including when that host is unreachable.
+    var entries: [SavedHost] = []
+
+    static func decode(_ data: Data) throws -> Self {
+        let decoder = JSONDecoder()
+        if let hosts = try? decoder.decode(Self.self, from: data) { return hosts }
+        let legacy = try decoder.decode(PairedHostCredentials.self, from: data)
+        return Self(entries: [SavedHost(id: UUID(), credentials: legacy)])
+    }
+
+    mutating func pair(_ credentials: PairedHostCredentials) {
+        // Relay hosts share an origin. Match the entire normalized URL.
+        var entry = SavedHost(id: UUID(), credentials: credentials)
+        if let index = entries.firstIndex(where: { $0.credentials.baseURL == credentials.baseURL }) {
+            entry = entries.remove(at: index)
+            entry.credentials = credentials
+        }
+        entries.insert(entry, at: 0)
+    }
+}
+
 /// Thin Keychain wrapper so paired device bearer tokens are never stored in plaintext UserDefaults.
 public enum CoveKeychainStore {
     private static let service = "dev.cove.mobile.host"
@@ -32,7 +61,7 @@ public enum CoveKeychainStore {
     static func clientID() -> String {
         // Keep the identity separate so disconnecting only clears host credentials.
         let key = "pairing-client-id"
-        let stored = read(account: key).flatMap { String(data: $0, encoding: .utf8) }
+        let stored = (try? read(account: key)).flatMap { String(data: $0, encoding: .utf8) }
         let id = pairingID(stored: stored, vendor: UIDevice.current.identifierForVendor?.uuidString)
         if stored == nil {
             // An unavailable Keychain must never overwrite an existing identity.
@@ -47,7 +76,7 @@ public enum CoveKeychainStore {
         return id
     }
 
-    private static func read(account: String) -> Data? {
+    private static func read(account: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -57,19 +86,20 @@ public enum CoveKeychainStore {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
-            return nil
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
         return data
     }
 
-    public static func load() -> PairedHostCredentials? {
-        guard let data = read(account: account) else { return nil }
-        return try? JSONDecoder().decode(PairedHostCredentials.self, from: data)
+    static func loadHosts() throws -> SavedHosts {
+        guard let data = try read(account: account) else { return SavedHosts() }
+        return try SavedHosts.decode(data)
     }
 
-    public static func save(_ creds: PairedHostCredentials) {
-        guard let data = try? JSONEncoder().encode(creds) else { return }
+    static func saveHosts(_ hosts: SavedHosts) -> Bool {
+        guard let data = try? JSONEncoder().encode(hosts) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -84,16 +114,8 @@ public enum CoveKeychainStore {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(addQuery as CFDictionary, nil)
+            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
         }
-    }
-
-    public static func clear() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess
     }
 }

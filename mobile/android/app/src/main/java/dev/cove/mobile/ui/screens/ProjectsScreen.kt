@@ -47,7 +47,8 @@ private data class RepoGroup(
 @Composable
 fun ProjectsScreen(
     store: CoveStore,
-    state: CoveUiState
+    state: CoveUiState,
+    openHosts: () -> Unit
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
@@ -86,13 +87,7 @@ fun ProjectsScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = l10n.t("projects.title"),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.6).sp,
-                color = pal.text
-            )
+            WorkspaceTitle(l10n.t("projects.title"), openHosts)
             Spacer(Modifier.weight(1f))
             Box(
                 modifier = Modifier

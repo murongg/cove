@@ -177,6 +177,63 @@ private class StubBiometric(private val allow: Boolean) : CoveBiometricAuthentic
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoveMobileUnitTests {
     @Test
+    fun savedHostIsolation() = runTest {
+        val hosts = SavedHosts.decode("""{"baseURL":"https://relay.test/h/a","token":"one","deviceID":"a","hostName":"host"}""")
+        val first = hosts.entries.single()
+        val b = first.credentials.copy(baseURL = "https://relay.test/h/b", token = "two", deviceID = "b")
+        val prefs = InMemoryPrefsStore()
+        prefs.saveHosts(hosts.pair(b))
+        var active = makeStore(prefs = prefs)
+        val old = active
+        old.onReplace = { active = it }
+        old.renameHost(first.id, " laptop ")
+        old.refreshSnapshot(silent = true)
+        old.handleDeepLink("cove://thread/t1?pairing=a")
+        assertNull(old.state.value.activeThreadId)
+        old.handleDeepLink("cove://thread/t1?pairing=b")
+        assertEquals("t1", old.state.value.activeThreadId)
+        old.setComposerText("only b")
+        old.selectHost(first.id)
+        assertNotSame(old, active)
+        assertTrue(active.state.value.threads.isEmpty())
+        assertTrue(active.state.value.approvals.isEmpty())
+        assertNull(active.state.value.activeThreadId)
+        assertEquals("", active.state.value.composerText)
+        assertEquals("laptop", active.state.value.savedHosts.first().name)
+        assertEquals(first.credentials, SavedHosts.decode(prefs.loadHosts().encode()).entries.first().credentials)
+        old.removeHost(first.id)
+        assertEquals(2, prefs.loadHosts().entries.size)
+        active.selectHost(active.state.value.savedHosts.last().id)
+        assertEquals("only b", active.state.value.composerText)
+        active.disconnectHost()
+        assertEquals(listOf(first.id), prefs.loadHosts().entries.map { it.id })
+        assertEquals("laptop", prefs.loadHosts().pair(first.credentials).entries.single().name)
+    }
+
+    @Test
+    fun hostSwitchKeepsScopedImagesUntilRemoval() {
+        val dir = kotlin.io.path.createTempDirectory("cove-hosts").toFile()
+        val prefs = InMemoryPrefsStore()
+        val first = PairedHostCredentials("https://host.test", "one", "a", "host")
+        val hosts = SavedHosts(emptyList()).pair(first).pair(first.copy(baseURL = "https://other.test", deviceID = "b"))
+        prefs.saveHosts(hosts)
+        var active = makeStore(prefs = prefs, cacheDir = dir)
+        try {
+            val disk = active.diskImageCache
+            disk.setHostScope("https://other.test")
+            disk.write("image", byteArrayOf(1))
+            active.onReplace = { active = it }
+            active.selectHost(hosts.entries.last().id)
+            assertArrayEquals(byteArrayOf(1), disk.read("image"))
+            active.removeHost(hosts.entries.first().id)
+            assertNull(disk.read("image"))
+        } finally {
+            active.scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun sseNotificationsSurviveRefreshCoalescing() = runTest {
         assertCoalescedNotifications(
             first = CoveSSEFrame(1, "message.delta", "{}"),
@@ -220,7 +277,7 @@ class CoveMobileUnitTests {
         val notified = mutableListOf<Int>()
         val notifier = object : CoveNotifier {
             override fun hasPermission() = true
-            override fun notify(id: Int, title: String, body: String, threadId: String?) {
+            override fun notify(id: Int, title: String, body: String, threadId: String?, pairingId: String?) {
                 notified += id
             }
         }
@@ -564,7 +621,8 @@ class CoveMobileUnitTests {
     private fun makeStore(
         client: CoveBackendClient? = SyntheticBackend(),
         prefs: CovePrefsStore = InMemoryPrefsStore(),
-        allowAuth: Boolean = true
+        allowAuth: Boolean = true,
+        cacheDir: File? = null
     ): CoveStore {
         val dir = localesDir()
         val dispatcher = UnconfinedTestDispatcher()
@@ -572,6 +630,7 @@ class CoveMobileUnitTests {
             client = client,
             prefs = prefs,
             authenticator = StubBiometric(allowAuth),
+            imageCacheDirProvider = { cacheDir },
             notifier = NoOpNotifier(),
             l10nFactory = { lang -> CoveL10n.fromDirectory(dir, lang) },
             scope = CoroutineScope(SupervisorJob() + dispatcher)

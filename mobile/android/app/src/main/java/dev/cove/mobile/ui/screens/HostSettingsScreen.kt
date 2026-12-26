@@ -44,7 +44,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun HostSettingsScreen(
     store: CoveStore,
-    state: CoveUiState
+    state: CoveUiState,
+    openHosts: () -> Unit
 ) {
     val pal = LocalCovePalette.current
     val l10n = LocalCoveL10n.current
@@ -76,13 +77,7 @@ fun HostSettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = l10n.t("host.title"),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.6).sp,
-                color = pal.text
-            )
+            WorkspaceTitle(l10n.t("host.title"), openHosts)
             Spacer(Modifier.weight(1f))
             Box(
                 modifier = Modifier
@@ -373,7 +368,7 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(host.name, fontSize = 16.5.sp, fontWeight = FontWeight.Bold, color = pal.text)
+                    Text(state.savedHosts.firstOrNull()?.name ?: host.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.5.sp, fontWeight = FontWeight.Bold, color = pal.text)
                     Text(
                         text = host.tailscaleHost,
                         fontSize = 11.5.sp,
@@ -447,12 +442,9 @@ private fun HostHeroCard(store: CoveStore, state: CoveUiState) {
                         scope.launch { store.reconnectNow() }
                     }
                 } else {
-                    CovePrimaryButton(l10n.t("host.switchHost"), modifier = Modifier.weight(1f)) {
+                    CovePrimaryButton(l10n.t("host.add"), modifier = Modifier.weight(1f)) {
                         store.setShowQRPairingSheet(true)
                     }
-                }
-                CoveSecondaryButton(l10n.t("host.disconnect"), modifier = Modifier.weight(1f)) {
-                    store.disconnectHost()
                 }
             }
         }

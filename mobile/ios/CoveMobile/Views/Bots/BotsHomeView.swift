@@ -67,56 +67,12 @@ public struct BotsHomeView: View {
     }
 
     private var headerBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            Text(l10n.t("bots.title"))
-                .font(.system(size: 28, weight: .bold))
-                .tracking(-0.6)
-                .foregroundStyle(pal.text)
+        HStack(alignment: .center, spacing: 10) {
+            WorkspaceTitle(store: store, title: l10n.t("bots.title"))
 
             Spacer()
 
-            Button {
-                switch store.connectionState {
-                case .disconnected:
-                    store.showQRPairingSheet = true
-                case .reconnecting, .offline:
-                    Task { await store.reconnectNow() }
-                case .live:
-                    withAnimation(CoveMotion.spring) {
-                        store.activeTab = .host
-                    }
-                }
-            } label: {
-                let conn = store.connectionState
-                let dotColor: Color = switch conn {
-                case .live: pal.success
-                case .reconnecting: pal.warning
-                case .offline: pal.danger
-                case .disconnected: pal.borderStrong
-                }
-                let pillText: String = switch conn {
-                case .live:
-                    store.host.map { "\($0.name) · \($0.latencyMs)ms" } ?? l10n.t("conn.connectedFallback")
-                case .reconnecting: l10n.t("conn.reconnecting")
-                case .offline: l10n.t("conn.offline")
-                case .disconnected: l10n.t("conn.unpairedPill")
-                }
-                HStack(spacing: 6) {
-                    Circle().fill(dotColor).frame(width: 7, height: 7)
-                    Text(pillText)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(conn == .reconnecting ? pal.warning : (conn == .offline ? pal.danger : pal.textSecondary))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 30)
-                .background(
-                    Capsule()
-                        .fill(pal.surface)
-                        .overlay(Capsule().strokeBorder(conn == .reconnecting ? pal.warningBorder : pal.border, lineWidth: 1))
-                )
-            }
-            .buttonStyle(CovePressButtonStyle(pressedScale: 0.96))
+            HostStatusPill(store: store)
         }
         .padding(.horizontal, 18)
         .padding(.top, 10)

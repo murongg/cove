@@ -444,7 +444,7 @@ func TestAPNSDirectClientSignsValidES256JWTAndSendsAlertAndLiveActivity(t *testi
 		t.Fatal(err)
 	}
 
-	err = cli.SendApprovalAlert(context.Background(), "tok-device-1", core.Approval{
+	err = cli.sendApprovalAlert(context.Background(), "tok-device-1", "dev-test", core.Approval{
 		ID:       "appr-9",
 		ThreadID: "th-9",
 		RepoName: "cove",
@@ -468,6 +468,10 @@ func TestAPNSDirectClientSignsValidES256JWTAndSendsAlertAndLiveActivity(t *testi
 	defer mu.Unlock()
 	if len(captured) != 2 {
 		t.Fatalf("expected 2 APNs requests, got %d", len(captured))
+	}
+	var alert map[string]any
+	if err := json.Unmarshal(captured[0].body, &alert); err != nil || alert["device_id"] != "dev-test" {
+		t.Fatalf("missing pairing identifier: %v", err)
 	}
 	if captured[0].pushType != "alert" || captured[0].topic != "dev.cove.mobile" {
 		t.Fatalf("unexpected alert headers: %+v", captured[0])

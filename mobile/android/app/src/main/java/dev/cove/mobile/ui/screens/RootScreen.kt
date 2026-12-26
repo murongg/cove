@@ -88,23 +88,25 @@ fun RootScreen(store: CoveStore) {
                     initialTab = target.initialTab
                 )
                 else -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when (state.activeTab) {
-                            RootTab.INBOX -> InboxScreen(store = store, state = state)
-                            RootTab.BOTS -> BotsHomeScreen(store = store, state = state)
-                            RootTab.PROJECTS -> ProjectsScreen(store = store, state = state)
-                            RootTab.HOST -> HostSettingsScreen(store = store, state = state)
-                        }
+                    HostSidebar(store, state) { openHosts ->
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            when (state.activeTab) {
+                                RootTab.INBOX -> InboxScreen(store = store, state = state, openHosts = openHosts)
+                                RootTab.BOTS -> BotsHomeScreen(store = store, state = state, openHosts = openHosts)
+                                RootTab.PROJECTS -> ProjectsScreen(store = store, state = state, openHosts = openHosts)
+                                RootTab.HOST -> HostSettingsScreen(store = store, state = state, openHosts = openHosts)
+                            }
 
-                        // Floating pill TabBar + "+" FAB matching iOS RootTabView
-                        FloatingBottomDock(
-                            store = store,
-                            state = state,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
+                            // Floating pill TabBar + "+" FAB matching iOS RootTabView
+                            FloatingBottomDock(
+                                store = store,
+                                state = state,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                        }
                     }
                 }
             }
