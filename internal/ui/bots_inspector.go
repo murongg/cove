@@ -1178,7 +1178,8 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 		a.bindDiffSplit(next)
 		df.PanelDiff = next
 		components.Card(pal).Style(s.Width(s.Fill), s.Height(280), s.Overflow(s.Clip)).Children(func() {
-			editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))
+			diffEl := editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))
+			bindDiffEditCommandRefresh(diffEl, next)
 		})
 	}
 }

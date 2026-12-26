@@ -60,6 +60,14 @@ func observeSelectionRelease(c *ui.Context, doc ui.Element, at *ui.Signal[ui.Poi
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			at.Set(ui.Point{})
+		case ui.InputCommand:
+			if ev.Text == "selectAll" {
+				at.Set(ui.Point{})
+			}
+		case ui.InputKeyDown:
+			if ev.Key == ui.KeyA && ev.Mods == ui.Cmd {
+				at.Set(ui.Point{})
+			}
 		case ui.InputPointerUp:
 			if ev.Button != 0 || ev.Canceled {
 				return
@@ -67,10 +75,18 @@ func observeSelectionRelease(c *ui.Context, doc ui.Element, at *ui.Signal[ui.Poi
 			wx, wy := doc.LocalToWindow(ev.X, ev.Y)
 			// ObserveInput runs in capture phase before Selectable clears
 			// Selecting(); defer one tick so the final selection settles.
+			// Only arm `at` when the release produced a non-empty selection;
+			// otherwise a plain focus click would leave `at` armed and cause a
+			// later Cmd+A to re-run the floating selection overlay and source
+			// lookup across the entire document.
 			c.Post(func() {
-				if doc.Valid() {
-					at.Set(ui.Point{X: wx, Y: wy})
+				if !doc.Valid() || ui.Untrack(doc.Selecting) {
+					return
 				}
+				if strings.TrimSpace(extractSelectedText(ui.Untrack(doc.SelectedTexts))) == "" {
+					return
+				}
+				at.Set(ui.Point{X: wx, Y: wy})
 			})
 		}
 	})
@@ -287,14 +303,21 @@ func (a *App) bindMarkdownPreviewQuote(pal components.Palette, doc ui.Element, s
 	c := ui.Current()
 	at := ui.NewSignal(ui.Point{})
 	dismiss := func() { at.Set(ui.Point{}) }
+	var rawIndex, renderedIndex *mdBlockIndex
 	locate := func(parts []ui.SelectedText) (int, int, int, int, bool) {
-		if sLine, eLine, sOff, eOff, ok := locateMarkdownSelection(rawMD, parts); ok {
+		if rawIndex == nil {
+			rawIndex = buildMarkdownBlockIndex(rawMD)
+		}
+		if sLine, eLine, sOff, eOff, ok := locateMarkdownSelectionWithIndex(rawMD, rawIndex, parts); ok {
 			return sLine, eLine, sOff, eOff, true
 		}
 		// formatMarkdownLinks preserves line numbers while abbreviating link
 		// labels, so retry line lookup against renderedMD when rawMD didn't match.
 		if renderedMD != "" && renderedMD != rawMD {
-			if sLine, eLine, _, _, ok := locateMarkdownSelection(renderedMD, parts); ok {
+			if renderedIndex == nil {
+				renderedIndex = buildMarkdownBlockIndex(renderedMD)
+			}
+			if sLine, eLine, _, _, ok := locateMarkdownSelectionWithIndex(renderedMD, renderedIndex, parts); ok {
 				return sLine, eLine, 0, 0, true
 			}
 		}
@@ -324,7 +347,10 @@ func (a *App) bindMarkdownPreviewQuote(pal components.Palette, doc ui.Element, s
 		m.Separator()
 		m.EditItems()
 		m.Item(a.t("diff.copyAsMarkdown")).OnClick(func() {
-			c.WriteClipboard(copyMarkdownSelection(rawMD, parts))
+			if rawIndex == nil {
+				rawIndex = buildMarkdownBlockIndex(rawMD)
+			}
+			c.WriteClipboard(copyMarkdownSelectionWithIndex(rawMD, rawIndex, parts))
 		})
 	})
 
@@ -409,6 +435,9 @@ func (a *App) bindDiffLineSelectionBar(pal components.Palette, diffEl ui.Element
 	}
 
 	diffEl.ObserveInput(func(ev ui.InputEvent) {
+		// ObserveInput overwrites any prior observer on diffEl, so handle
+		// Edit-menu command refreshes in the same capture-phase observer.
+		refreshDiffOnEditCommand(ev, diff)
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			selectionChanged = false
