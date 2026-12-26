@@ -23,6 +23,7 @@ type remoteWorkspace struct {
 	ctx                              context.Context
 	cancel                           context.CancelFunc
 	snapshot                         core.Snapshot
+	runningCount                     int
 	details                          map[string]*core.Thread
 	drafts                           map[string]*ui.Signal[string]
 	quoted                           map[string][]string
@@ -597,6 +598,12 @@ func (r *remoteWorkspace) fetch(stream context.Context) {
 func (r *remoteWorkspace) applySnapshot(s core.Snapshot) {
 	catalogChanged := !reflect.DeepEqual(r.snapshot.Repos, s.Repos) || !reflect.DeepEqual(r.snapshot.Agents, s.Agents)
 	r.snapshot = s
+	r.runningCount = 0
+	for i := range s.Threads {
+		if s.Threads[i].Status == "running" {
+			r.runningCount++
+		}
+	}
 	firstStart := !r.started
 	if catalogChanged {
 		bumpSig(r.catalog)
@@ -747,6 +754,7 @@ func (r *remoteWorkspace) fail(err error) {
 		r.busy = false
 		r.online = false
 		r.problem = r.app.t("hosts.revoked")
+		r.app.markSidebar()
 		return
 	}
 	var ce *remote.ControlConflictError

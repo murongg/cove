@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,32 @@ func frameUntil(t *testing.T, tester *ui.Tester, description string, ready func(
 		} else {
 			runtime.Gosched()
 		}
+	}
+}
+
+func TestRunningTaskBadge(t *testing.T) {
+	app := NewApp()
+	app.DisableLiveTerminal()
+	app.PrepareLiveWorkspace()
+	defer app.Close()
+	first := &Thread{ID: "one", Status: StatusRunning}
+	second := &Thread{ID: "two", Status: StatusRunning}
+	app.Threads = []*Thread{first, second, {ID: "three", Status: StatusWaiting}}
+	app.SidebarHidden = true
+	var counts []int
+	app.OnRunningCountChanged = func(n int) { counts = append(counts, n) }
+	tester := ui.NewTester(app.View, 1320, 840)
+	tester.Frame()
+	app.Sync()
+	app.applyAgentEvent(first, &Message{}, agent.Event{Kind: agent.EventApproval}, nil, false)
+	second.Status = StatusReady
+	app.syncThreadTurn(second)
+	first.Status = StatusRunning
+	app.markChat()
+	app.Threads = app.Threads[1:]
+	app.markSidebar()
+	if !slices.Equal(counts, []int{2, 1, 0, 1, 0}) {
+		t.Fatalf("badge updates = %v", counts)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 // stay mounted across updates without losing focus or state.
 type appSignals struct {
 	inited         bool
+	runningCount   int
 	streamFrame    *ui.FrameLoop
 	streamMessages map[*Message]streamUpdate
 	activePage     *ui.Signal[string]
@@ -649,13 +650,28 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 			tab.syncSignals()
 		}
 	}
+	// Count sessions here so minimized windows don't need a render frame.
+	running := 0
 	for _, th := range a.Threads {
 		setIfDiff(th.statusSig, th.Status)
+		if th.Status == StatusRunning {
+			running++
+		}
 		if syncAllMessages {
 			for _, msg := range th.Messages {
 				msg.syncSignals()
 			}
 		}
+	}
+
+	for _, host := range a.hosts.sessions {
+		if host != nil && host.online {
+			running += host.runningCount
+		}
+	}
+	if a.OnRunningCountChanged != nil && running != a.sig.runningCount {
+		a.sig.runningCount = running
+		a.OnRunningCountChanged(running)
 	}
 
 	if a.pendingToast != "" && a.uiCtx != nil {

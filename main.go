@@ -324,6 +324,7 @@ func main() {
 		}
 		mygo.App.SetMenu(buildMenu(app, mygo.App.Locale(), remoteMode))
 		_ = mygo.App.Dock.SetIcon(appIconPNG)
+		app.OnRunningCountChanged = mygo.App.SetBadgeCount
 
 		app.Win = mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Cove",

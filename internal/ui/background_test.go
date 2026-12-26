@@ -132,6 +132,21 @@ func TestCodexAsyncQuestionBackgroundFailure(t *testing.T) {
 	}
 }
 
+func TestRunningTaskBadgeOnResume(t *testing.T) {
+	app, _ := newHeadlessApp(false, "en")
+	app.PrepareLiveWorkspace()
+	app.EnableBackgroundRuns(&backgroundFixture{watchStarted: make(chan struct{}, 1)})
+	defer app.Close()
+	msg := &Message{ID: "reply", backgroundRun: &config.SavedAgentRun{ID: "mock-run"}}
+	app.Threads = []*Thread{{ID: "one", Status: StatusReady, Messages: []*Message{msg}}}
+	count := 0
+	app.OnRunningCountChanged = func(n int) { count = n }
+	app.ResumeBackgroundRuns()
+	if count != 1 {
+		t.Fatalf("badge before journal replay = %d, want 1", count)
+	}
+}
+
 func TestBackgroundChatRestoresStartedTurn(t *testing.T) {
 	next := func(ch <-chan struct{}) {
 		t.Helper()
