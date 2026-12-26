@@ -3582,6 +3582,10 @@ func (m *Manager) handleInbound(ctx context.Context, ev InboundEvent, simulation
 		workDir := m.store.BotDir(slug)
 		_ = os.MkdirAll(workDir, 0o700)
 		fencedPrompt := WrapUntrustedExternalData(ev.ChannelLabel, caller.Name, ev.Text)
+		// Fetch only after sender authorization and outside the manager lock. The quote has a separate author.
+		if ev.quote != nil {
+			fencedPrompt = WrapUntrustedExternalData(ev.ChannelLabel, "quoted message", ev.quote(ctx)) + "\n" + fencedPrompt
+		}
 		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		out, runErr := exec(runCtx, &botCopy, fencedPrompt, workDir)
 		cancel()

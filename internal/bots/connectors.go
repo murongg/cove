@@ -2,6 +2,7 @@ package bots
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -35,6 +37,7 @@ type InboundEvent struct {
 	SenderName   string
 	Text         string
 	ReplyFunc    func(ctx context.Context, reply string) error
+	quote        func(context.Context) string
 }
 
 // Connector is the lifecycle interface implemented by live external transports.
@@ -1076,6 +1079,8 @@ type FeishuMessageEvent struct {
 	} `json:"sender"`
 	Message struct {
 		MessageID string `json:"message_id"`
+		ParentID  string `json:"parent_id"`
+		RootID    string `json:"root_id"`
 		ChatID    string `json:"chat_id"`
 		ChatType  string `json:"chat_type"`
 		Content   string `json:"content"` // JSON string e.g. {"text":"@Scout check CI"}
@@ -1120,7 +1125,7 @@ func (fc *FeishuConnector) handleEventPayload(ctx context.Context, eventID strin
 		senderDisplayName = senderID
 	}
 	chatID := ev.Message.ChatID
-	return fc.manager.HandleInbound(ctx, InboundEvent{
+	inbound := InboundEvent{
 		BotID:        fc.botID,
 		Connector:    ConnectorFeishu,
 		ChannelLabel: "Feishu · " + chatID,
@@ -1131,7 +1136,80 @@ func (fc *FeishuConnector) handleEventPayload(ctx context.Context, eventID strin
 		ReplyFunc: func(rCtx context.Context, reply string) error {
 			return fc.SendTextMessage(rCtx, chatID, reply)
 		},
-	})
+	}
+	if id := cmp.Or(ev.Message.ParentID, ev.Message.RootID); id != "" && id != ev.Message.MessageID {
+		inbound.Text += fmt.Sprintf("\n\n[↩ %q]", id)
+		inbound.quote = func(ctx context.Context) string {
+			return fc.quotedMessage(ctx, chatID, id)
+		}
+	}
+	return fc.manager.HandleInbound(ctx, inbound)
+}
+
+func (fc *FeishuConnector) quotedMessage(ctx context.Context, chatID, id string) string {
+	const unavailable = "Quoted message unavailable - "
+	if chatID == "" || id == "." || id == ".." || url.PathEscape(id) != id {
+		return unavailable + "invalid reference"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	token, err := fc.FetchTenantToken(ctx)
+	if err != nil {
+		return unavailable + "authentication failed"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fc.apiBase+"/open-apis/im/v1/messages/"+id, nil)
+	if err != nil {
+		return unavailable + "invalid request"
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := fc.client.Do(req)
+	if err != nil {
+		return unavailable + "request failed"
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Code *int `json:"code"`
+		Data struct {
+			Items []struct {
+				MessageID string `json:"message_id"`
+				ChatID    string `json:"chat_id"`
+				Deleted   bool   `json:"deleted"`
+				MsgType   string `json:"msg_type"`
+				Body      struct {
+					Content string `json:"content"`
+				} `json:"body"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result)
+	if err == nil && result.Code != nil && *result.Code != 0 {
+		if *result.Code == 230027 {
+			return unavailable + "access denied (230027)"
+		}
+		return unavailable + fmt.Sprintf("Feishu error %d", *result.Code)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return unavailable + fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	if err != nil || result.Code == nil || len(result.Data.Items) == 0 {
+		return unavailable + "invalid response"
+	}
+	msg := result.Data.Items[0]
+	switch {
+	case msg.MessageID != id:
+		return unavailable + "message ID mismatch"
+	case msg.ChatID != chatID:
+		return unavailable + "different chat"
+	case msg.Deleted:
+		return unavailable + "deleted or recalled"
+	case msg.MsgType != "text":
+		return unavailable + "unsupported message type"
+	}
+	var content struct{ Text string }
+	if json.Unmarshal([]byte(msg.Body.Content), &content) != nil || strings.TrimSpace(content.Text) == "" {
+		return unavailable + "missing text"
+	}
+	return content.Text
 }
 
 // SendTextMessage sends a text message back to a Feishu chat via im/v1/messages.
