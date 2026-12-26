@@ -593,7 +593,43 @@ func formatMarkdownLinks(src, worktreePath string, streaming bool) string {
 
 	doc := parser.New(parser.Default)
 	doc.Set(src)
-	return formatParsedLinks(doc, worktreePath, streaming)
+	formatted := formatParsedLinks(doc, worktreePath, streaming)
+	if !strings.Contains(formatted, "$") || !strings.Contains(formatted, "](") {
+		return formatted
+	}
+	// Bare URLs and paths with spaces only become links after formatting.
+	doc.Set(formatted)
+	return escapeFileLinkDollars(doc)
+}
+
+var escapeLinkDollars = strings.NewReplacer(`\\`, `\\`, `\$`, `\$`, `$`, `\$`)
+
+// The view enables dollar math, which can pair a route parameter in a
+// label with its twin in the destination across "](". Only escape label text.
+func escapeFileLinkDollars(doc *parser.Document) string {
+	src := doc.Source()
+	var reps []mdReplacement
+	for bi := 1; bi < doc.Len(); bi++ {
+		in := doc.Inlines(bi)
+		for i, link := range in {
+			if link.Kind != parser.Link || link.Auto || (!strings.Contains(link.Dest, "$") && !strings.Contains(link.Dest, "%24")) {
+				continue
+			}
+			if !isLocalDestination(link.Dest) {
+				continue
+			}
+			for _, child := range in[i+1 : link.Next] {
+				if child.Kind != parser.Text || !strings.Contains(child.Text, "$") {
+					continue
+				}
+				raw := src[child.Start:child.End]
+				if escaped := escapeLinkDollars.Replace(raw); escaped != raw {
+					reps = append(reps, mdReplacement{child.Start, child.End, escaped})
+				}
+			}
+		}
+	}
+	return applyMarkdownReplacements(src, reps)
 }
 
 func formatParsedLinks(doc *parser.Document, worktreePath string, streaming bool) string {
@@ -701,6 +737,10 @@ func formatParsedLinks(doc *parser.Document, worktreePath string, streaming bool
 		}
 	}
 
+	return applyMarkdownReplacements(src, reps)
+}
+
+func applyMarkdownReplacements(src string, reps []mdReplacement) string {
 	if len(reps) == 0 {
 		return src
 	}

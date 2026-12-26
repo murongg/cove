@@ -567,6 +567,53 @@ func TestFormatMarkdownLinksWithFileSpaces(t *testing.T) {
 	}
 }
 
+func TestMarkdownFileLinksWithDollarSigns(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		app, tester := newHeadlessApp(dark, "zh-Hans")
+		th := app.activeThread()
+		th.WorktreePath = t.TempDir()
+		path := filepath.Join(th.WorktreePath, "$item.tsx")
+		if err := os.WriteFile(path, []byte("export const item = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		uri := testFileURL(path)
+		rect := trackMarkdownLink(app, uri)
+		src := "[pages/$item.tsx](" + uri + ")、[docs/$key.tsx](./docs/$key.tsx) 和 $x^2$"
+		th.Messages = []*Message{{ID: "routes", Text: "- 查看 " + src}}
+		app.markChat()
+		tester.Frame()
+		if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+			savePNG(t, filepath.Join(dir, fmt.Sprintf("file-links-dark-%t.png", dark)), tester.Image())
+		}
+		if rect.W == 0 {
+			t.Fatalf("missing file link for %q", uri)
+		}
+		tester.ClickAt(markdownIconCenter(app, *rect))
+		if pf := app.activePreviewFile(); pf == nil || pf.PanelDiff.New.String() != "export const item = 1\n" {
+			t.Error("file link did not open the route source")
+		}
+	}
+}
+
+func TestFormatMarkdownRouteLinks(t *testing.T) {
+	wt := t.TempDir()
+	uri := testFileURL(filepath.Join(wt, "$item.tsx"))
+	doc := parser.New(parser.Default | parser.ExtDollarMath)
+	for _, tc := range []struct{ src, dest, label string }{
+		{"[pages/$item.tsx](" + uri + ")", uri, "pages/$item.tsx"},
+		{uri, uri, "$item.tsx"},
+		{"[**$item.tsx**](./demo folder/$item.tsx)", "./demo folder/$item.tsx", "$item.tsx"},
+		{`[\$item.tsx](./$item.tsx)`, "./$item.tsx", "$item.tsx"},
+	} {
+		doc.Set(formatAssistantMarkdown(tc.src+" 和 [$x^2$](notes.md)", wt, true))
+		in := doc.Inlines(1)
+		if len(in) == 0 || in[0].Kind != parser.Link || in[0].Dest != tc.dest || in[len(in)-1].Kind != parser.Math ||
+			parser.PlainText(in) != tc.label+" 和 x^2" {
+			t.Errorf("unexpected links or math for %q: %+v", doc.Source(), in)
+		}
+	}
+}
+
 func TestLocalMarkdownPaths(t *testing.T) {
 	wt := t.TempDir()
 	for _, name := range []string{"report (1).pdf", "100% ready.json", "log#1.json", "part#2 (copy).png", "notes.md", "slides [final].pdf"} {
