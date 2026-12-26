@@ -116,6 +116,7 @@ type botsHub struct {
 	defaultModelResolver func(agent.Provider) string
 
 	mu          sync.Mutex
+	runWG       sync.WaitGroup
 	nextRunID   uint64
 	nextQueueID uint64
 	runs        map[string]runEntry
@@ -138,6 +139,13 @@ func newBotsHub(mgr *bots.Manager, runner agent.Runner) *botsHub {
 		mgr.SetOnChange(h.broadcast)
 	}
 	return h
+}
+
+func (h *botsHub) waitRuns() {
+	if h == nil {
+		return
+	}
+	h.runWG.Wait()
 }
 
 func (h *botsHub) broadcast() {
@@ -1926,7 +1934,9 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 		}
 	}
 
+	h.runWG.Add(1)
 	go func() {
+		defer h.runWG.Done()
 		var mu sync.Mutex
 		var failed bool
 		defer func() {

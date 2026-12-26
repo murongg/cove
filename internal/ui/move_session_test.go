@@ -17,6 +17,7 @@ import (
 
 func TestMoveThreadBetweenProjectsAndWorkspaces(t *testing.T) {
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 
@@ -91,6 +92,7 @@ func TestMoveThreadBetweenProjectsAndWorkspaces(t *testing.T) {
 func TestMoveImportedQuickChatIntoMatchingRepoPreservesSessionID(t *testing.T) {
 	dir := t.TempDir()
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.Repos = []Repo{{ID: "repo-local", Name: "local", Path: dir, NonGit: true}}
@@ -122,6 +124,7 @@ func TestMoveImportedQuickChatIntoMatchingRepoPreservesSessionID(t *testing.T) {
 
 func TestMoveThreadBlockedWhileRunningOrQueued(t *testing.T) {
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	th := app.threadByID("th-1")
@@ -157,6 +160,7 @@ func TestMoveThreadCarryoverInjectedOnNextTurnAndPersisted(t *testing.T) {
 	runner := &recordingMoveRunner{onRun: func(req agent.RunRequest) { started <- req }}
 
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.PrefsPath = prefsPath
@@ -200,6 +204,7 @@ func TestMoveThreadCarryoverInjectedOnNextTurnAndPersisted(t *testing.T) {
 		t.Fatalf("config.Load: %v", err)
 	}
 	reloaded := NewApp()
+	defer reloaded.Close()
 	reloaded.DisableLiveTerminal()
 	reloaded.Runner = runner
 	reloaded.ApplyPreferences(prefsPath, loaded)
@@ -213,8 +218,13 @@ func TestMoveThreadCarryoverInjectedOnNextTurnAndPersisted(t *testing.T) {
 
 	// Dispatch next user message and verify prior conversation context is carried over once.
 	reloaded.dispatchPromptToThread(nil, rth, "Now wire it into middleware", nil, nil)
+	runHandle := rth.RunHandle
 	captured := <-started
-	// Wait for reloaded's async save to finish before TempDir cleanup.
+	// Wait for the turn completion goroutine (EventDone -> savePreferences) and
+	// reloaded's async save queue to finish before TempDir cleanup on Windows.
+	if runHandle != nil {
+		<-runHandle.Done()
+	}
 	saved2 := make(chan error, 1)
 	reloaded.savePreferencesAfter(func(err error) { saved2 <- err })
 	<-saved2
@@ -242,6 +252,7 @@ func TestMoveThreadToNewWorktreeCreatesWorktreeWithoutClobberingTitle(t *testing
 	runSyntheticGit(t, repoDir, "commit", "--allow-empty", "-m", "initial")
 
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 	app.WorktreeRoot = filepath.Join(tmp, "worktrees")
@@ -466,6 +477,7 @@ func TestMoveSessionModalFlowAndVisualReview(t *testing.T) {
 
 func TestMoveThreadAccidentalMoveBackRestoresSessionID(t *testing.T) {
 	app := NewApp()
+	defer app.Close()
 	app.DisableLiveTerminal()
 	app.ShowOnboarding = false
 

@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,104 @@ func TestTurnPreviewSupersededBeforeFrame(t *testing.T) {
 	tester.Frame()
 	if a.activePreviewFile() != nil || a.ShowDiff {
 		t.Fatal("preview reappeared after dismissal")
+	}
+}
+
+func countChangedPixels(a, b *image.RGBA) int {
+	if a == nil || b == nil || len(a.Pix) != len(b.Pix) {
+		return -1
+	}
+	n := 0
+	for i := 0; i < len(a.Pix); i += 4 {
+		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] || a.Pix[i+3] != b.Pix[i+3] {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDiffViewCommandSelectAllRepaintsImmediately(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, layout := range []int{0, 1} {
+			name := fmt.Sprintf("dark=%v/layout=%d", dark, layout)
+			t.Run(name, func(t *testing.T) {
+				a, tt := newHeadlessApp(dark, "en")
+				defer a.Close()
+
+				th := a.activeThread()
+				th.Status = StatusReady
+				th.Messages = nil
+				th.Files = nil
+
+				var oldB, newB strings.Builder
+				for i := 1; i <= 80; i++ {
+					fmt.Fprintf(&oldB, "func exampleFunc%02d(x int) int { return x + %d }\n", i, i)
+					if i%10 == 0 {
+						fmt.Fprintf(&newB, "func exampleFunc%02d(x int) int { return x + %d }\n", i, i*2)
+					} else {
+						fmt.Fprintf(&newB, "func exampleFunc%02d(x int) int { return x + %d }\n", i, i)
+					}
+				}
+				pf := newDiffFile("sample.go", "pkg/sample.go", "M", oldB.String(), newB.String())
+				a.setPreviewFile(th.ID, pf)
+				a.DiffLayout = layout
+				a.ShowDiff = true
+				a.Sync()
+				tt.Advance(300 * time.Millisecond)
+
+				barRect, ok := tt.Find("pkg/sample.go")
+				if !ok {
+					t.Fatal("missing active file bar")
+				}
+				quoteBtn, ok := tt.Find(a.t("diff.quoteInChat"))
+				if !ok {
+					t.Fatal("missing Quote in chat button")
+				}
+				// Click code body (new side on the right half in Split mode, left/only side in Unified mode).
+				clickX := barRect.X + 120
+				wantText := newB.String()
+				if layout == 1 {
+					clickX = quoteBtn.X + quoteBtn.W - 40
+				}
+				tt.ClickAt(ui.Point{X: clickX, Y: barRect.Y + barRect.H + 50})
+				tt.Frame()
+				before := tt.Image()
+
+				// Simulate macOS Edit -> Select All (Cmd+A via SurfaceCommand).
+				if !tt.Command("selectAll") {
+					t.Fatal("expected DiffView to handle selectAll command")
+				}
+				afterCmd := tt.Image()
+				changed := countChangedPixels(before, afterCmd)
+				if changed < 1000 {
+					t.Fatalf("expected immediate selection highlight repaint on Command(selectAll), only %d pixels changed", changed)
+				}
+
+				tt.SetClipboard("")
+				tt.Command("copy")
+				if got := tt.Clipboard(); got != wantText {
+					t.Fatalf("copied %d bytes, want %d bytes", len(got), len(wantText))
+				}
+
+				// In Split layout, also verify the old (left) side repaints immediately on Select All.
+				if layout == 1 {
+					tt.ClickAt(ui.Point{X: barRect.X + 80, Y: barRect.Y + barRect.H + 50})
+					tt.Frame()
+					beforeOld := tt.Image()
+					if !tt.Command("selectAll") {
+						t.Fatal("expected Split DiffView old side to handle selectAll command")
+					}
+					afterOld := tt.Image()
+					if changedOld := countChangedPixels(beforeOld, afterOld); changedOld < 1000 {
+						t.Fatalf("expected immediate old-side selection repaint, only %d pixels changed", changedOld)
+					}
+					tt.SetClipboard("")
+					tt.Command("copy")
+					if got := tt.Clipboard(); got != oldB.String() {
+						t.Fatalf("old side copied %d bytes, want %d bytes", len(got), len(oldB.String()))
+					}
+				}
+			})
+		}
 	}
 }

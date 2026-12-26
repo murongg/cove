@@ -156,7 +156,8 @@ func (r *remoteWorkspace) renderUnifiedInspector(p components.Palette, tab *Chat
 						addReview.Set(true)
 					}
 					a.bindDiffSplit(state)
-					editor.DiffView(state).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+					diffEl := editor.DiffView(state).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+					bindDiffEditCommandRefresh(diffEl, state)
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {

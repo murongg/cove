@@ -445,3 +445,19 @@ func (a *App) bindDiffSplit(diff *editor.DiffState) {
 		}
 	})
 }
+
+// refreshDiffOnEditCommand works around a MyGo v1.0.0-beta.2 bug where
+// (*editor).Command runs Edit-menu commands (such as macOS Cmd+A "selectAll")
+// without calling afterInput()/update(), leaving selection highlights unpainted
+// until an unrelated relayout occurs.
+func refreshDiffOnEditCommand(ev ui.InputEvent, diff *editor.DiffState) {
+	if diff != nil && ev.Kind == ui.InputCommand && ev.Text != "" && ev.Text != "copy" {
+		diff.Refresh()
+	}
+}
+
+func bindDiffEditCommandRefresh(diffEl ui.Element, diff *editor.DiffState) {
+	diffEl.ObserveInput(func(ev ui.InputEvent) {
+		refreshDiffOnEditCommand(ev, diff)
+	})
+}
