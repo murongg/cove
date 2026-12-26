@@ -4,6 +4,14 @@ All notable changes to Cove are documented in this file.
 
 Each release across all tracks (`v*.*.*`, `ios-v*.*.*`, `android-v*.*.*`, and `mobile-v*.*.*`) prepends its entry here in a dedicated `chore(release): <tag>` commit before tagging.
 
+## v0.59.0 (2026-12-26)
+
+Changes since `v0.58.1`.
+
+- feat(desktop): show the running task count on the app icon (#426)
+- feat(mobile): save and switch hosts from the sidebar (#425)
+- fix(ui): preserve dollar signs in Markdown file links (#423)
+
 ## v0.58.1 (2026-12-26)
 
 Changes since `v0.58.0`.
