@@ -1,6 +1,7 @@
 package coveui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -603,5 +604,133 @@ func TestDiffViewGutterClickFloatingBarAndDismiss(t *testing.T) {
 	tt.Frame()
 	if _, open := tt.Find(a.t("chat.copyResponse")); open {
 		t.Fatal("clicking code body should not pop up line-selection floating bar")
+	}
+}
+
+func TestLocateMarkdownSelectionLinearWithRepeatedBlocks(t *testing.T) {
+	var md strings.Builder
+	md.WriteString("# Synthetic Report\n\n")
+	md.WriteString("| Col A | Col B |\n| --- | --- |\n")
+	for range 30 {
+		md.WriteString("| Yes | No |\n")
+	}
+	md.WriteString("\nFinal summary line.\n")
+	raw := md.String()
+	totalLines := strings.Count(strings.TrimSuffix(raw, "\n"), "\n") + 1
+
+	t.Run("rejects-impossible-order-without-exponential-backtracking", func(t *testing.T) {
+		var parts []ui.SelectedText
+		parts = append(parts, ui.SelectedText{Text: "Synthetic Report", Start: 0, End: len([]rune("Synthetic Report"))})
+		for range 16 {
+			parts = append(parts, ui.SelectedText{Text: "Yes", Start: 0, End: 3})
+			parts = append(parts, ui.SelectedText{Text: "No", Start: 0, End: 2})
+		}
+		// Out-of-order final part forces every earlier branch to fail.
+		parts = append(parts, ui.SelectedText{Text: "Synthetic Report", Start: 0, End: len([]rune("Synthetic Report"))})
+
+		done := make(chan bool, 1)
+		go func() {
+			_, _, _, _, ok := locateMarkdownSelection(raw, parts)
+			done <- ok
+		}()
+		select {
+		case ok := <-done:
+			if ok {
+				t.Fatal("expected out-of-order repeated parts to return ok=false")
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("locateMarkdownSelection hung on repeated blocks (exponential backtracking)")
+		}
+	})
+
+	t.Run("select-all-across-repeated-table-rows-resolves-full-document", func(t *testing.T) {
+		var parts []ui.SelectedText
+		parts = append(parts, ui.SelectedText{Text: "Synthetic Report", Start: 0, End: len([]rune("Synthetic Report"))})
+		parts = append(parts, ui.SelectedText{Text: "Col A", Start: 0, End: 5})
+		parts = append(parts, ui.SelectedText{Text: "Col B", Start: 0, End: 5})
+		for range 30 {
+			parts = append(parts, ui.SelectedText{Text: "Yes", Start: 0, End: 3})
+			parts = append(parts, ui.SelectedText{Text: "No", Start: 0, End: 2})
+		}
+		parts = append(parts, ui.SelectedText{Text: "Final summary line.", Start: 0, End: len([]rune("Final summary line."))})
+
+		sLine, eLine, _, _, ok := locateMarkdownSelection(raw, parts)
+		if !ok || sLine != 1 || eLine != totalLines {
+			t.Fatalf("got (%d..%d, ok=%v), want (1..%d, true)", sLine, eLine, ok, totalLines)
+		}
+	})
+
+	t.Run("single-repeated-cell-remains-ambiguous", func(t *testing.T) {
+		parts := []ui.SelectedText{{Text: "Yes", Start: 0, End: 3}}
+		if sLine, eLine, _, _, ok := locateMarkdownSelection(raw, parts); ok {
+			t.Fatalf("expected ambiguous single repeated cell to return ok=false, got (%d..%d)", sLine, eLine)
+		}
+	})
+
+	t.Run("repeated-pair-remains-ambiguous", func(t *testing.T) {
+		parts := []ui.SelectedText{
+			{Text: "Yes", Start: 0, End: 3},
+			{Text: "No", Start: 0, End: 2},
+		}
+		if sLine, eLine, _, _, ok := locateMarkdownSelection(raw, parts); ok {
+			t.Fatalf("expected ambiguous repeated pair to return ok=false, got (%d..%d)", sLine, eLine)
+		}
+	})
+}
+
+func TestMarkdownPreviewFocusClickThenSelectAllDoesNotPopupFloatingBar(t *testing.T) {
+	a, tt := newHeadlessApp(false, "zh-Hans")
+	defer a.Close()
+
+	th := a.activeThread()
+	th.Status = StatusReady
+	th.Messages = nil
+	th.Files = nil
+
+	var md strings.Builder
+	md.WriteString("# Synthetic Spec\n\n")
+	md.WriteString("| Key | Value |\n| --- | --- |\n")
+	for i := 1; i <= 25; i++ {
+		fmt.Fprintf(&md, "| Same | Done |\n")
+	}
+	md.WriteString("\nClosing paragraph.\n")
+
+	pf := newPreviewFile("spec.md", "docs/spec.md", md.String())
+	a.setPreviewFile(th.ID, pf)
+	a.ShowDiff = true
+	a.Sync()
+	tt.Advance(300 * time.Millisecond)
+
+	heading, ok := tt.Find("Synthetic Spec")
+	if !ok {
+		t.Fatal("missing heading")
+	}
+	// Plain click to focus Markdown preview, then Select All via Edit command.
+	tt.ClickAt(heading.Center())
+	tt.Frame()
+	if !tt.Command("selectAll") {
+		t.Fatal("expected Markdown preview to handle selectAll command")
+	}
+	tt.Frame()
+	if _, open := tt.Find(a.t("chat.quote")); open {
+		t.Fatal("plain focus click followed by Cmd+A must not pop up floating selection bar")
+	}
+	tt.SetClipboard("")
+	tt.Command("copy")
+	if got := tt.Clipboard(); !strings.Contains(got, "Synthetic Spec") || !strings.Contains(got, "Closing paragraph.") {
+		t.Fatalf("expected full Markdown text copied, got %q", got)
+	}
+
+	// Drag-selecting opens the floating bar; pressing Select All should dismiss the stale drag bar.
+	selectQuoteText(t, tt, "Synthetic Spec")
+	if _, open := tt.Find(a.t("chat.quote")); !open {
+		t.Fatal("expected floating selection bar after drag selection")
+	}
+	if !tt.Command("selectAll") {
+		t.Fatal("expected selectAll command after drag selection")
+	}
+	tt.Frame()
+	if _, open := tt.Find(a.t("chat.quote")); open {
+		t.Fatal("expected Select All to dismiss stale drag floating selection bar")
 	}
 }

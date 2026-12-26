@@ -2513,7 +2513,8 @@ func (r *remoteWorkspace) renderRemoteInspDiff(pal components.Palette, rb *remot
 		a.bindDiffSplit(next)
 		selFile.PanelDiff = next
 		components.Card(pal).Key("rb-diffview-"+selFile.Path).Style(s.Width(s.Fill), s.Height(360), s.Overflow(s.Clip)).Children(func() {
-			editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))
+			diffEl := editor.DiffView(next).Style(s.Width(s.Fill), s.Height(s.Fill))
+			bindDiffEditCommandRefresh(diffEl, next)
 		})
 	}
 }

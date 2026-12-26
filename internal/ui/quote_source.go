@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -17,15 +18,61 @@ import (
 func extractSelectedText(parts []ui.SelectedText) string {
 	var spans []string
 	for _, part := range parts {
-		text, start, end := cleanSelectedPart(part)
-		if start < end {
-			spans = append(spans, string([]rune(text)[start:end]))
+		if sub := cleanSelectedSlice(part); sub != "" {
+			spans = append(spans, sub)
 		}
 	}
 	return strings.Join(spans, "\n")
 }
 
+func runeSliceBounds(s string, start, end int) (int, int) {
+	if start < 0 {
+		start = 0
+	}
+	if end <= start {
+		return 0, 0
+	}
+	byteStart, byteEnd := len(s), len(s)
+	rIdx := 0
+	for i := range s {
+		if rIdx == start {
+			byteStart = i
+		}
+		if rIdx == end {
+			byteEnd = i
+			return byteStart, byteEnd
+		}
+		rIdx++
+	}
+	if start >= rIdx {
+		return len(s), len(s)
+	}
+	return byteStart, len(s)
+}
+
+func cleanSelectedSlice(part ui.SelectedText) string {
+	if !strings.ContainsAny(part.Text, "\uFFFC\u2060") {
+		bs, be := runeSliceBounds(part.Text, part.Start, part.End)
+		if bs >= be {
+			return ""
+		}
+		return part.Text[bs:be]
+	}
+	text, start, end := cleanSelectedPart(part)
+	if start >= end {
+		return ""
+	}
+	bs, be := runeSliceBounds(text, start, end)
+	return text[bs:be]
+}
+
 func cleanSelectedPart(part ui.SelectedText) (string, int, int) {
+	if !strings.ContainsAny(part.Text, "\uFFFC\u2060") {
+		n := utf8.RuneCountInString(part.Text)
+		start := max(0, min(part.Start, n))
+		end := max(start, min(part.End, n))
+		return part.Text, start, end
+	}
 	runes := []rune(part.Text)
 	start := max(0, min(part.Start, len(runes)))
 	end := max(start, min(part.End, len(runes)))
@@ -349,6 +396,67 @@ func lineChunkRuneOffset(lines []mdSourceLine, runeIdx int, isEnd bool) (int, bo
 	return 0, false
 }
 
+type mdBlockIndex struct {
+	blocks     []mdRenderedBlock
+	byText     map[string][]int
+	lineBlocks []int
+}
+
+func buildMarkdownBlockIndex(rawMD string) *mdBlockIndex {
+	blocks := buildRenderedBlocks(rawMD)
+	idx := &mdBlockIndex{
+		blocks: blocks,
+		byText: make(map[string][]int, len(blocks)),
+	}
+	for bIdx, blk := range blocks {
+		if blk.isLines {
+			idx.lineBlocks = append(idx.lineBlocks, bIdx)
+		} else {
+			idx.byText[blk.text] = append(idx.byText[blk.text], bIdx)
+		}
+	}
+	return idx
+}
+
+type mdDPState struct {
+	count uint8 // 0 = unreachable, 1 = unique firstOff (off1), 2 = >=2 distinct firstOffs (off1 < off2)
+	off1  int
+	off2  int
+}
+
+func addFirstOff(st mdDPState, off int) mdDPState {
+	switch st.count {
+	case 0:
+		return mdDPState{count: 1, off1: off}
+	case 1:
+		if off == st.off1 {
+			return st
+		}
+		if off < st.off1 {
+			return mdDPState{count: 2, off1: off, off2: st.off1}
+		}
+		return mdDPState{count: 2, off1: st.off1, off2: off}
+	default:
+		if off < st.off1 {
+			return mdDPState{count: 2, off1: off, off2: st.off1}
+		}
+		if off > st.off1 && off < st.off2 {
+			return mdDPState{count: 2, off1: st.off1, off2: off}
+		}
+		return st
+	}
+}
+
+func mergeDPState(a, b mdDPState) mdDPState {
+	if b.count >= 1 {
+		a = addFirstOff(a, b.off1)
+	}
+	if b.count >= 2 {
+		a = addFirstOff(a, b.off2)
+	}
+	return a
+}
+
 // locateMarkdownSelection resolves a rendered Markdown selection back to
 // 1-based source line numbers and byte offsets in rawMD. Returns ok=false
 // whenever the selection is ambiguous so Cove never reports an inaccurate line.
@@ -356,11 +464,18 @@ func locateMarkdownSelection(rawMD string, parts []ui.SelectedText) (startLine, 
 	if rawMD == "" || len(parts) == 0 {
 		return 0, 0, 0, 0, false
 	}
+	return locateMarkdownSelectionWithIndex(rawMD, buildMarkdownBlockIndex(rawMD), parts)
+}
+
+func locateMarkdownSelectionWithIndex(rawMD string, idx *mdBlockIndex, parts []ui.SelectedText) (startLine, endLine, startOff, endOff int, ok bool) {
+	if rawMD == "" || len(parts) == 0 || idx == nil {
+		return 0, 0, 0, 0, false
+	}
 	type cleaned struct {
 		text       string
 		start, end int
 	}
-	var nonEmpty []cleaned
+	nonEmpty := make([]cleaned, 0, len(parts))
 	for _, p := range parts {
 		text, start, end := cleanSelectedPart(p)
 		if start < end {
@@ -371,54 +486,93 @@ func locateMarkdownSelection(rawMD string, parts []ui.SelectedText) (startLine, 
 		return 0, 0, 0, 0, false
 	}
 
-	blocks := buildRenderedBlocks(rawMD)
 	cands := make([][]mdPartSpan, len(nonEmpty))
 	allMatched := true
 	for i, p := range nonEmpty {
-		for bIdx, blk := range blocks {
-			if m := matchPartInBlock(blk, bIdx, p.text, p.start, p.end); len(m) > 0 {
-				cands[i] = append(cands[i], m...)
+		var matches []mdPartSpan
+		if textBlocks := idx.byText[p.text]; len(textBlocks) > 0 {
+			for _, bIdx := range textBlocks {
+				if m := matchPartInBlock(idx.blocks[bIdx], bIdx, p.text, p.start, p.end); len(m) > 0 {
+					matches = append(matches, m...)
+				}
 			}
 		}
-		if len(cands[i]) == 0 {
+		matchedLine := false
+		for _, bIdx := range idx.lineBlocks {
+			if m := matchPartInBlock(idx.blocks[bIdx], bIdx, p.text, p.start, p.end); len(m) > 0 {
+				matches = append(matches, m...)
+				matchedLine = true
+			}
+		}
+		if len(matches) == 0 {
 			allMatched = false
 			break
 		}
+		// Keep candidates sorted by blockIdx so the linear two-pointer DP below
+		// can merge all predecessors with prev.blockIdx <= cur.blockIdx in O(N).
+		if matchedLine && len(matches) > 1 {
+			slices.SortFunc(matches, func(a, b mdPartSpan) int {
+				if a.blockIdx != b.blockIdx {
+					return a.blockIdx - b.blockIdx
+				}
+				if a.startOff != b.startOff {
+					return a.startOff - b.startOff
+				}
+				return a.endOff - b.endOff
+			})
+		}
+		cands[i] = matches
 	}
 
 	if allMatched {
-		var solutions [][2]int
-		var dfs func(depth, prevBlock, firstOff int)
-		dfs = func(depth, prevBlock, firstOff int) {
-			if len(solutions) > 1 {
-				return
+		// Propagate the two smallest distinct reachable start offsets per candidate
+		// in O(sum |cands[d]|) instead of backtracking across repeated blocks.
+		prev := make([]mdDPState, len(cands[0]))
+		for j, c := range cands[0] {
+			prev[j] = mdDPState{count: 1, off1: c.startOff}
+		}
+		for d := 1; d < len(cands); d++ {
+			cur := make([]mdDPState, len(cands[d]))
+			var acc mdDPState
+			p := 0
+			for j, c := range cands[d] {
+				for p < len(cands[d-1]) && cands[d-1][p].blockIdx <= c.blockIdx {
+					acc = mergeDPState(acc, prev[p])
+					p++
+				}
+				cur[j] = acc
 			}
-			for _, c := range cands[depth] {
-				if depth > 0 && c.blockIdx < prevBlock {
-					continue
-				}
-				fOff := firstOff
-				if depth == 0 {
-					fOff = c.startOff
-				}
-				if depth == len(cands)-1 {
-					if fOff <= c.endOff {
-						solutions = append(solutions, [2]int{fOff, c.endOff})
-					}
-					continue
-				}
-				dfs(depth+1, c.blockIdx, fOff)
+			prev = cur
+		}
+		var found bool
+		var uniqueSpan [2]int
+		ambiguous := false
+		lastCands := cands[len(cands)-1]
+		for j, c := range lastCands {
+			st := prev[j]
+			if st.count == 0 || st.off1 > c.endOff {
+				continue
+			}
+			if st.count >= 2 && st.off2 <= c.endOff {
+				ambiguous = true
+				break
+			}
+			span := [2]int{st.off1, c.endOff}
+			if !found {
+				found = true
+				uniqueSpan = span
+			} else if span != uniqueSpan {
+				ambiguous = true
+				break
 			}
 		}
-		dfs(0, -1, 0)
-		if len(solutions) == 1 {
-			sOff, eOff := solutions[0][0], solutions[0][1]
-			sLine, eLine := byteSpanToLines(rawMD, sOff, eOff)
-			return sLine, eLine, sOff, eOff, true
-		}
-		if len(solutions) > 1 {
+		if ambiguous {
 			// Selection matches multiple distinct places in the document; avoid guessing.
 			return 0, 0, 0, 0, false
+		}
+		if found {
+			sLine, eLine := byteSpanToLines(rawMD, uniqueSpan[0], uniqueSpan[1])
+			return sLine, eLine, uniqueSpan[0], uniqueSpan[1], true
 		}
 	}
 
@@ -440,7 +594,7 @@ func locateMarkdownSelection(rawMD string, parts []ui.SelectedText) (startLine, 
 		if first != "" && last != "" && strings.Count(rawMD, first) == 1 && strings.Count(rawMD, last) == 1 {
 			fi := strings.Index(rawMD, first)
 			li := strings.Index(rawMD, last)
-			if fi >= 0 && li >= fi {
+			if fi >= 0 && li > fi {
 				sLine, eLine := byteSpanToLines(rawMD, fi, li+len(last))
 				return sLine, eLine, fi, li + len(last), true
 			}
@@ -461,10 +615,17 @@ func byteSpanToLines(src string, startOff, endOff int) (startLine, endLine int) 
 }
 
 func copyMarkdownSelection(rawMD string, parts []ui.SelectedText) string {
+	return copyMarkdownSelectionWithIndex(rawMD, nil, parts)
+}
+
+func copyMarkdownSelectionWithIndex(rawMD string, idx *mdBlockIndex, parts []ui.SelectedText) string {
 	if len(parts) == 0 {
 		return rawMD
 	}
-	if _, _, sOff, eOff, ok := locateMarkdownSelection(rawMD, parts); ok && sOff < eOff && eOff <= len(rawMD) {
+	if idx == nil {
+		idx = buildMarkdownBlockIndex(rawMD)
+	}
+	if _, _, sOff, eOff, ok := locateMarkdownSelectionWithIndex(rawMD, idx, parts); ok && sOff < eOff && eOff <= len(rawMD) {
 		return rawMD[sOff:eOff]
 	}
 	return extractSelectedText(parts)
