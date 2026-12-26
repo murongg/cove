@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,7 +115,8 @@ func startClaudeStreamWithArgs(
 		pendingQuestions = map[string]*claudePendingQuestion{}
 		tasks            taskList
 		turnMu           sync.Mutex
-		pendingTurns     = 1
+		awaitingResult   = true
+		queuedSteers     []string
 		turnActive       atomic.Bool
 		done             = make(chan struct{})
 	)
@@ -197,6 +200,12 @@ func startClaudeStreamWithArgs(
 
 	steerTurn := func(prompt string, images []string) bool {
 		msg := buildClaudeUserMessage(prompt, images)
+		var id [16]byte
+		rand.Read(id[:])
+		id[6] = id[6]&0x0f | 0x40
+		id[8] = id[8]&0x3f | 0x80
+		uuid := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+		msg["uuid"] = uuid
 		turnMu.Lock()
 		defer turnMu.Unlock()
 		if runCtx.Err() != nil || !turnActive.Load() {
@@ -205,7 +214,7 @@ func startClaudeStreamWithArgs(
 		if err := writeJSON(msg); err != nil {
 			return false
 		}
-		pendingTurns++
+		queuedSteers = append(queuedSteers, uuid)
 		return true
 	}
 
@@ -379,7 +388,7 @@ func startClaudeStreamWithArgs(
 			closeIdle := func() {
 				turnMu.Lock()
 				defer turnMu.Unlock()
-				if pendingTurns == 0 && !tasks.active() {
+				if !awaitingResult && len(queuedSteers) == 0 && !tasks.active() {
 					turnActive.Store(false)
 					closeStdin()
 				}
@@ -434,14 +443,26 @@ func startClaudeStreamWithArgs(
 						}
 					}
 				}
-				if req.MonitorTasks && strings.Contains(trimmed, `"requesting"`) {
+				if strings.Contains(trimmed, `"command_lifecycle"`) || (req.MonitorTasks && strings.Contains(trimmed, `"requesting"`)) {
 					var status struct {
-						Type, Subtype, Status string
-						Parent                string `json:"parent_tool_use_id"`
+						Type, Subtype, Status, State string
+						Parent                       string `json:"parent_tool_use_id"`
+						CommandUUID                  string `json:"command_uuid"`
 					}
-					if json.Unmarshal([]byte(trimmed), &status) == nil && status.Type == "system" && status.Subtype == "status" && status.Status == "requesting" && status.Parent == "" {
+					if json.Unmarshal([]byte(trimmed), &status) == nil && status.Parent == "" {
 						turnMu.Lock()
-						pendingTurns = max(pendingTurns, 1)
+						switch {
+						case status.Type == "command_lifecycle" && status.State == "started":
+							// Steers started before the current result share it. Later starts need their own result.
+							if i := slices.Index(queuedSteers, status.CommandUUID); i >= 0 {
+								queuedSteers = slices.Delete(queuedSteers, i, i+1)
+								awaitingResult = true
+							}
+						case req.MonitorTasks && status.Type == "system" && status.Subtype == "status" && status.Status == "requesting":
+							if len(queuedSteers) == 0 {
+								awaitingResult = true
+							}
+						}
 						turnMu.Unlock()
 					}
 				}
@@ -466,7 +487,11 @@ func startClaudeStreamWithArgs(
 					failed := ev.Kind == EventError && ev.Outcome == ""
 					if ev.Kind == EventTurnCompleted || failed {
 						turnMu.Lock()
-						pendingTurns = max(0, pendingTurns-1)
+						// Older CLIs without command lifecycle events return one result per queued turn.
+						if !awaitingResult && len(queuedSteers) > 0 {
+							queuedSteers = queuedSteers[1:]
+						}
+						awaitingResult = false
 						turnMu.Unlock()
 						closeIdle()
 					}

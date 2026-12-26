@@ -198,3 +198,83 @@ func TestClaudeControlCancelRequestCancelsPendingApproval(t *testing.T) {
 		t.Fatalf("text = %q, want %q", gotText, "Cancelled cleanly")
 	}
 }
+
+func TestClaudeSteerWire(t *testing.T) {
+	if os.Getenv("COVE_TEST_STEER") == "" {
+		return
+	}
+	in := json.NewDecoder(os.Stdin)
+	var initial json.RawMessage
+	var absorbed, queued struct{ UUID string }
+	if in.Decode(&initial) != nil || in.Decode(&absorbed) != nil || in.Decode(&queued) != nil {
+		os.Exit(91)
+	}
+	start := func(id string) {
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"type": "command_lifecycle", "state": "started", "command_uuid": id})
+	}
+	printFrame := func(line string) { _, _ = os.Stdout.WriteString(line + "\n") }
+	legacy := os.Getenv("COVE_TEST_STEER") == "legacy"
+	if legacy {
+		printFrame(`{"type":"result","result":"initial"}`)
+	} else {
+		start("unrelated")
+		start(absorbed.UUID)
+		start(absorbed.UUID)
+	}
+	printFrame(`{"type":"result","result":"first"}`)
+	if !legacy {
+		start(queued.UUID)
+	}
+	printFrame(`{"type":"system","subtype":"status","status":"requesting"}`)
+	// A real queued turn must still be able to request input after the first result.
+	printFrame(`{"type":"control_request","request_id":"mock","request":{"subtype":"unknown"}}`)
+	var response struct{ Type string }
+	if in.Decode(&response) != nil || response.Type != "control_response" {
+		os.Exit(92)
+	}
+	printFrame(`{"type":"result","result":"second"}`)
+	if in.Decode(&initial) == nil {
+		os.Exit(93)
+	}
+	os.Exit(0)
+}
+
+func TestClaudeSteerCompletion(t *testing.T) {
+	t.Run("absorbed and queued", func(t *testing.T) { testClaudeSteers(t, "mixed", 2) })
+	t.Run("without lifecycle", func(t *testing.T) { testClaudeSteers(t, "legacy", 3) })
+}
+
+func testClaudeSteers(t *testing.T, mode string, want int) {
+	t.Helper()
+	t.Setenv("COVE_TEST_STEER", mode)
+	events := make(chan Event, 16)
+	req := RunRequest{Provider: ProviderClaude, WorktreePath: t.TempDir(), Prompt: "start", MonitorTasks: true}
+	h, err := startClaudeStreamWithArgs(t.Context(), os.Args[0], []string{"-test.run=^TestClaudeSteerWire$"}, req, func(e Event) { events <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Cancel()
+	if !h.Steer("first", nil) || !h.Steer("second", nil) {
+		t.Fatal("steer rejected")
+	}
+	timeout := time.After(5 * time.Second)
+	results := 0
+	for {
+		select {
+		case e := <-events:
+			switch e.Kind {
+			case EventError:
+				t.Fatal(e.Err)
+			case EventTurnCompleted:
+				results++
+			case EventDone:
+				if results != want {
+					t.Fatalf("got %d results, want %d", results, want)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatalf("still running after %d results", results)
+		}
+	}
+}
