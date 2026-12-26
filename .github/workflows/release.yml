@@ -174,7 +174,9 @@ jobs:
           go build -trimpath -ldflags "${LDFLAGS}" -o stage/cove .
           chmod +x stage/cove
           cp LICENSE stage/LICENSE
-          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove LICENSE
+          cp assets/cove.desktop stage/
+          cp assets/icon.png stage/cove.png
+          tar -C stage -czf "dist/Cove-${TAG}-linux-${GOARCH}.tar.gz" cove LICENSE cove.desktop cove.png
           ls -lh dist/
 
       - name: Upload Linux release archive

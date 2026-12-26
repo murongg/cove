@@ -102,8 +102,9 @@ type App struct {
 
 	// OnLocaleChanged notifies the desktop host (e.g. main.go menu bar) when
 	// the active UI locale changes from anywhere in the UI.
-	OnLocaleChanged     func(locale string)
-	OnRemoteModeChanged func(active bool)
+	OnLocaleChanged       func(locale string)
+	OnRemoteModeChanged   func(active bool)
+	OnRunningCountChanged func(count int)
 
 	// Per-provider selectable models (populated with defaults + live `agy models`)
 	// and user's last-picked provider, model, thinking effort, permission mode, and per-repo base branch.

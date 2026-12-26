@@ -96,6 +96,8 @@ func (a *App) ResumeBackgroundRuns() {
 			break
 		}
 	}
+	// A resumed run may stay quiet until the next journal event.
+	a.syncScalarSignalsScope(false)
 }
 
 func (a *App) attachBackgroundRun(th *Thread, msg *Message) *backgroundRun {

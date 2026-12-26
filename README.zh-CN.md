@@ -131,6 +131,16 @@ Grok Build 和 OpenCode（2.4.6 及以上，需提供目标元数据）也能实
 | **Linux** | `amd64` | `-linux-amd64.tar.gz` |
 | **Linux** | `arm64` | `-linux-arm64.tar.gz` |
 
+应用图标上的数字表示本机和已连接主机中正在运行的会话总数。等待输入的会话不计入，归零时徽标自动隐藏。
+
+Linux 的 Dock 需要支持 Unity 启动器徽标。请确认桌面会话的 `PATH` 包含 `~/.local/bin`，在解压目录中运行以下命令注册图标，然后从应用菜单启动 Cove。
+
+```sh
+install -Dm755 cove ~/.local/bin/cove
+install -Dm644 cove.png ~/.local/share/icons/hicolor/512x512/apps/cove.png
+install -Dm644 cove.desktop ~/.local/share/applications/cove.desktop
+```
+
 ### 移动端（Cove Mobile）
 
 | 平台 | 系统要求 | 下载地址 |

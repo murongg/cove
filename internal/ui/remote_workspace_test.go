@@ -361,6 +361,28 @@ func TestRemoteActionsAndRevocation(t *testing.T) {
 	}
 }
 
+func TestRunningTaskBadgeAcrossHosts(t *testing.T) {
+	app, _ := newHeadlessApp(true, "en")
+	defer app.Close()
+	app.PrepareLiveWorkspace()
+	app.Threads = []*Thread{{ID: "one", Status: StatusRunning}}
+	var counts []int
+	app.OnRunningCountChanged = func(n int) { counts = append(counts, n) }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &remoteWorkspace{
+		app: app, host: remote.Host{URL: "https://example.test"}, online: true, started: true,
+		ctx: ctx, cancel: cancel, sidebarRev: ui.NewSignal(0),
+		repo: ui.NewSignal(""), provider: ui.NewSignal(""),
+	}
+	app.hosts.sessions[r.host.URL] = r
+	r.applySnapshot(core.Snapshot{Threads: []core.Thread{{ID: "one", Status: "running"}, {ID: "two", Status: "waiting"}}})
+	r.fail(remote.ErrUnauthorized)
+	if !slices.Equal(counts, []int{2, 1}) {
+		t.Fatalf("badge updates = %v", counts)
+	}
+}
+
 func TestRemoteNewThreadSelection(t *testing.T) {
 	a, tester := newHeadlessApp(false, "en")
 	defer a.Close()

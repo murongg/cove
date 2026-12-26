@@ -139,6 +139,16 @@ Open **Assets** on the latest release and choose the file for your system. The r
 | **Linux** | `amd64` | `-linux-amd64.tar.gz` |
 | **Linux** | `arm64` | `-linux-arm64.tar.gz` |
 
+The app icon shows the number of running chats on this computer and connected hosts. Chats waiting for input are excluded. The badge disappears at zero.
+
+On Linux, the dock must support Unity launcher badges. To register the icon, run these commands from the extracted archive and launch Cove from the applications menu. Make sure `~/.local/bin` is on your desktop session's `PATH`.
+
+```sh
+install -Dm755 cove ~/.local/bin/cove
+install -Dm644 cove.png ~/.local/share/icons/hicolor/512x512/apps/cove.png
+install -Dm644 cove.desktop ~/.local/share/applications/cove.desktop
+```
+
 ### Mobile Companion
 
 | Platform | Requirement | Download |

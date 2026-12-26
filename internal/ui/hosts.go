@@ -245,6 +245,7 @@ func (a *App) renderHostRow(pal components.Palette, h remote.Host, current *remo
 						a.switchHost(remote.Host{})
 					}
 					delete(p.sessions, h.URL)
+					a.markSidebar()
 					a.saveHosts(slices.DeleteFunc(slices.Clone(p.saved), func(item remote.Host) bool { return item.URL == h.URL }))
 				})
 			})
