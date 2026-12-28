@@ -718,6 +718,65 @@ func startCodexAppServerWithArgs(
 					QuestionRequest: reply,
 				})
 
+			case "mcpServer/elicitation/request":
+				elicit := parseCodexElicitation(rawParams)
+				switch elicit.kind {
+				case codexElicitationApproval:
+					permMu.Lock()
+					permSeq++
+					apID := fmt.Sprintf("codex-ap-%d", permSeq)
+					ch := make(chan ApprovalDecision, 1)
+					pendingPerms[apID] = &codexPendingApproval{method: method, ch: ch}
+					permMu.Unlock()
+
+					emit(Event{
+						Kind:             EventApproval,
+						ToolID:           elicit.toolID,
+						ApprovalID:       apID,
+						ApprovalHeadline: elicit.headline,
+						ApprovalRisk:     elicit.risk,
+						ApprovalNote:     elicit.note,
+						ApprovalParams:   elicit.params,
+						ApprovalOptions:  elicit.options,
+					})
+					go func(alwaysPersist string, includeContent bool) {
+						select {
+						case dec := <-ch:
+							_ = writeJSON(map[string]any{
+								"jsonrpc": "2.0",
+								"id":      idCopy,
+								"result":  codexElicitationApprovalResponse(dec, alwaysPersist, includeContent),
+							})
+						case <-runCtx.Done():
+							permMu.Lock()
+							delete(pendingPerms, apID)
+							permMu.Unlock()
+						}
+					}(elicit.alwaysPersist, elicit.includeContent)
+
+				case codexElicitationForm:
+					reply := newQuestionRequest(runCtx, elicit.prepareForm, func(result any) {
+						_ = writeJSON(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      idCopy,
+							"result":  result,
+						})
+					})
+					emit(Event{
+						Kind:            EventQuestions,
+						ToolID:          elicit.toolID,
+						Questions:       elicit.questions,
+						QuestionRequest: reply,
+					})
+
+				default:
+					_ = writeJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      idCopy,
+						"result":  map[string]any{"action": "decline"},
+					})
+				}
+
 			default:
 				_ = writeJSON(map[string]any{
 					"jsonrpc": "2.0",
@@ -1234,7 +1293,7 @@ func startCodexAppServerWithArgs(
 		go func() {
 			defer ioWG.Done()
 			defer close(stdoutEOF)
-			scanLines(stdout, func(line string) {
+			scanLinesWithLimit(stdout, codexAppServerLineLimit, func(line string) {
 				line = strings.TrimSpace(line)
 				if line == "" {
 					return

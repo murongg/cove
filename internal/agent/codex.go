@@ -233,7 +233,10 @@ func codexRichTool(item *codexItem, kind EventKind) (Event, bool) {
 			target = item.Server + " / " + item.Tool
 		}
 		ev.ToolTarget = truncateLine(target, 72)
-		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionMCP, ev.ToolTarget, "", "MCP")
+		if title := extractMCPArgumentTitle(item.Arguments); title != "" {
+			ev.ToolSummary = truncateLine(title, 80)
+		}
+		ev.ToolLabel = buildSemanticFallbackLabel(ToolActionMCP, ev.ToolTarget, ev.ToolSummary, "MCP")
 		if item.Result != nil {
 			detail = append(detail, extractToolResultText(item.Result.Content), nonNullJSON(item.Result.Structured))
 		}
