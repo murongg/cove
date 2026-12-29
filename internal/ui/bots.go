@@ -391,8 +391,9 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 					default:
 					}
 				}
+				// botsDotTone() and inboxDotTone() already subscribe to botsRev directly,
+				// so avoid bumping sidebarRev on every bot streaming delta.
 				a.markBots()
-				a.markSidebar()
 			})
 		})
 		mgr.SetOnDelivery(func(b *bots.Bot, chatID, title, body string) {
@@ -986,10 +987,16 @@ func (a *App) renderBotsPage(pal components.Palette) {
 
 				// Scrollable Groups & Bots -> Chats -> Workers tree
 				ui.ScrollView().Key("bots-tree-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(2, 8, 14, 8)).Children(func() {
-					ui.Dynamic(func() {
+					// Key the sidebar tree by visible structural/selection/status fields rather
+					// than raw botsRev so streaming deltas never recreate sidebar rows and
+					// reset HoverTransition or drop mid-click pointer releases.
+					ui.DynamicOn(func() string {
 						a.sig.botsRev.Get()
-						_ = st.searchQuery.Get()
-						_ = st.filterSeg.Get()
+						locale := a.sig.locale.Get()
+						q := strings.ToLower(strings.TrimSpace(st.searchQuery.Get()))
+						filter := st.filterSeg.Get()
+						return a.botsSidebarTreeKey(mgr, locale, q, filter)
+					}, func(_ string) {
 						a.renderBotsSidebarTree(pal, mgr)
 					})
 				})
@@ -999,7 +1006,7 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					s.Width(s.Fill), s.Padding(7, 12), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
 					s.Align(s.Center), s.Justify(s.SpaceBetween), s.NoShrink(true),
 				).Children(func() {
-					ui.Dynamic(func() {
+					ui.DynamicOn(func() botsFooterKey {
 						a.sig.botsRev.Get()
 						connCount := 0
 						if mgr != nil {
@@ -1014,13 +1021,19 @@ func (a *App) renderBotsPage(pal components.Palette) {
 								}
 							}
 						}
+						return botsFooterKey{
+							locale:          a.sig.locale.Get(),
+							residentEnabled: a.BotsResidentEnabled,
+							connCount:       connCount,
+						}
+					}, func(k botsFooterKey) {
 						dotColor := pal.Success
-						if !a.BotsResidentEnabled {
+						if !k.residentEnabled {
 							dotColor = pal.TextMuted
 						}
 						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(dotColor), s.NoShrink(true))
-							ui.Text(a.tf("bots.residentStatus", map[string]any{"count": connCount})).Style(
+							ui.Text(a.tf("bots.residentStatus", map[string]any{"count": k.connCount})).Style(
 								s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true),
 							)
 						})
@@ -1041,26 +1054,36 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					toggle()
 					a.renderNavHistoryButtons(pal)
 				})
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() botsHeaderTitleKey {
 					a.sig.botsRev.Get()
-					title := a.botsHeaderTitle(mgr)
+					return botsHeaderTitleKey{
+						locale: a.sig.locale.Get(),
+						title:  a.botsHeaderTitle(mgr),
+					}
+				}, func(k botsHeaderTitleKey) {
 					ui.Icon(icons.bot).Style(s.FontSize(14), s.TextColor(pal.TextSecondary), s.NoShrink(true))
-					ui.Text(title).Style(
+					ui.Text(k.title).Style(
 						s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text),
 						s.SingleLine(true), s.MinWidth(0),
 					)
 				})
 				ui.Box().Style(s.Grow(1))
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() botsHeaderActionsKey {
 					a.sig.botsRev.Get()
-					if b := a.activeBot(); b != nil && st.viewKind != botViewGroup {
+					return botsHeaderActionsKey{
+						locale:        a.sig.locale.Get(),
+						show:          a.activeBot() != nil && st.viewKind != botViewGroup,
+						inspectorOpen: st.inspectorOpen,
+					}
+				}, func(k botsHeaderActionsKey) {
+					if k.show {
 						components.GhostButton(pal, a.t("bots.addConnector"), icons.plus, pal.TextSecondary, false).Key("bots-hdr-conn").OnClick(func() {
 							a.openAddConnectorModal()
 						})
 						components.GhostButton(pal, a.t("bots.simulateInbound"), nil, pal.TextSecondary, false).Key("bots-hdr-sim").OnClick(func() {
 							a.openSimInboundModal()
 						})
-						components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, st.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
+						components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, k.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
 							a.toggleBotsInspector()
 						})
 					}
@@ -1813,9 +1836,15 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		return curBot, nil
 	}
 
-	// Subheader + Paused Banner (reacts cleanly to model/permission/pause changes without remounting transcript)
-	ui.Dynamic(func() {
+	// Subheader + Paused Banner (reacts cleanly to model/permission/pause/distill
+	// changes via DynamicOn without remounting interactive buttons during streaming)
+	ui.DynamicOn(func() botChatSubheaderKey {
 		a.sig.botsRev.Get()
+		return a.snapshotBotChatSubheader(mgr, botID, chatID, a.sig.locale.Get())
+	}, func(k botChatSubheaderKey) {
+		if !k.present {
+			return
+		}
 		curBot, chat := lookupBotChat()
 		if curBot == nil {
 			return
@@ -1964,39 +1993,49 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 
 	// Pinned ComposerSurface (stays stably mounted while streaming so typing/focus never drops)
 	c := ui.Current()
+	chatRunKey := a.botRunKey(botViewChat, botID+":"+chatID)
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() string {
 				a.sig.botsRev.Get()
-				_ = a.sig.locale.Get()
-				runKey := a.botRunKey(botViewChat, botID+":"+chatID)
+				locale := a.sig.locale.Get()
+				return a.botQueueStripKey(locale, chatRunKey, a.isBotRunActive(chatRunKey))
+			}, func(_ string) {
 				a.renderBotQueueStrip(
 					pal,
-					runKey,
-					a.isBotRunActive(runKey),
+					chatRunKey,
+					a.isBotRunActive(chatRunKey),
 					func(idx int) { a.steerBotChatQueuedMessage(botID, chatID, idx) },
-					func(idx int) { a.editBotQueuedMessage(runKey, idx, true) },
-					func(idx int) { a.removeBotQueuedMessage(runKey, idx) },
-					func() { a.clearBotQueue(runKey) },
-					func(from, to int) { a.moveBotQueuedMessage(runKey, from, to) },
+					func(idx int) { a.editBotQueuedMessage(chatRunKey, idx, true) },
+					func(idx int) { a.removeBotQueuedMessage(chatRunKey, idx) },
+					func() { a.clearBotQueue(chatRunKey) },
+					func(from, to int) { a.moveBotQueuedMessage(chatRunKey, from, to) },
 				)
 			})
 			var area *ui.TextAreaElement
-			ui.Dynamic(func() {
-				curBot, _ := lookupBotChat()
-				if curBot == nil {
-					return
+			getArea := func() *ui.TextAreaElement { return area }
+			a.renderBotSlashMenu(pal, st, getArea, "dm-"+botID, func() []*bots.Bot {
+				if curBot, _ := lookupBotChat(); curBot != nil {
+					return []*bots.Bot{curBot}
 				}
-				a.renderBotSlashMenu(pal, st, area, "dm-"+curBot.ID, []*bots.Bot{curBot}, "")
-				a.renderBotDMMentionMenu(pal, st, area, "dm-"+curBot.ID, curBot, "")
-			})
+				return nil
+			}, func() string { return "" })
+			a.renderBotDMMentionMenu(pal, st, getArea, "dm-"+botID, func() *bots.Bot {
+				curBot, _ := lookupBotChat()
+				return curBot
+			}, func() string { return "" })
 			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
 					a.renderComposerDropBanner(pal, dragOverSig)
-					ui.Dynamic(func() {
+					ui.DynamicOn(func() botEditBannerKey {
 						a.sig.botsRev.Get()
-						if st.edit != nil && st.edit.queueKey == "" {
+						return botEditBannerKey{
+							locale: a.sig.locale.Get(),
+							show:   st.edit != nil && st.edit.queueKey == "",
+						}
+					}, func(k botEditBannerKey) {
+						if k.show {
 							a.renderMessageEditBanner(pal, scrollKey, a.t("chat.editing"), func() { st.cancelEdit(); a.markBots() })
 						}
 					})
@@ -2062,21 +2101,29 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 						Key("bots-composer-input").
 						Style(components.ComposerInputStyle(pal))
 
-					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
-						curBot, _ := lookupBotChat()
-						if curBot == nil {
-							return
-						}
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					// Keep the toolbar row stably mounted and gate left controls and right
+					// CTA independently via DynamicOn so streaming deltas never remount the
+					// Stop button (dropping clicks) or flicker toolbar controls.
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.DynamicOn(func() botChatToolbarKey {
+							a.sig.botsRev.Get()
+							a.sig.modelPickerOpen.Get()
+							return a.snapshotBotChatToolbar(mgr, botID, a.sig.locale.Get())
+						}, func(k botChatToolbarKey) {
+							if !k.present {
+								return
+							}
+							curBot, _ := lookupBotChat()
+							if curBot == nil {
+								return
+							}
 							// Left controls: Agent/Model picker + Permission mode + Attach + Worker/Schedule icon actions
 							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true), s.MinWidth(0), s.Grow(1)).Children(func() {
 								botProv := Provider(parseBotProvider(curBot.Provider))
 								modelLbl := a.composerModelLabel(botProv, curBot.Model, curBot.Effort, false)
 								modelWrap := ui.Box().Key("bots-comp-mdl-" + curBot.ID)
 								modelWrap.Children(func() {
-									active := a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == "bot" && a.ModelPicker.BotID == curBot.ID
-									brandGhostButton(pal, modelLbl+" ▾", botProv, active).
+									brandGhostButton(pal, modelLbl+" ▾", botProv, k.modelActive).
 										Key("bots-comp-mdl-btn-" + curBot.ID).
 										OnClick(func() {
 											anchor := modelWrap.Bounds()
@@ -2094,8 +2141,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 								}
 								permWrap := ui.Box().Key("bots-comp-perm-wrap-" + curBot.ID)
 								permWrap.Children(func() {
-									permActive := st.permPickerOpen && !st.permPickerForSettings && st.permPickerBotID == curBot.ID
-									components.GhostButton(pal, permLbl+" ▾", icons.shield, permCol, permActive).
+									components.GhostButton(pal, permLbl+" ▾", icons.shield, permCol, k.permActive).
 										Key("bots-comp-perm-" + curBot.ID).
 										OnClick(func() {
 											anchor := permWrap.Bounds()
@@ -2113,7 +2159,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										a.openBotAttachmentPicker()
 									})
 
-								if st.edit != nil {
+								if k.editing {
 									return
 								}
 								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).
@@ -2136,23 +2182,23 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 										st.composerDraft.Set(a.t("bots.quickSchedulePrompt"))
 									})
 							})
+						})
 
-							// Right CTA: Keycap + PrimaryButton, or Steer/Queue/Stop while streaming
-							ui.Dynamic(func() {
-								a.sig.botsRev.Get()
-								_ = a.sig.locale.Get()
-								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
-								runKey := a.botRunKey(botViewChat, curBot.ID+":"+chatID)
-								a.renderBotComposerCTA(
-									pal,
-									"bots-composer",
-									a.isBotRunActive(runKey),
-									hasDraft,
-									func() { a.sendBotChatPrompt(curBot.ID, chatID) },
-									func() { a.steerBotChatPrompt(curBot.ID, chatID) },
-									func() { a.cancelBotRun(runKey) },
-								)
-							})
+						// Right CTA: Keycap + PrimaryButton, or Steer/Queue/Stop while streaming
+						ui.DynamicOn(func() botComposerCTAKey {
+							a.sig.botsRev.Get()
+							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.isBotRunActive(chatRunKey), hasDraft)
+						}, func(k botComposerCTAKey) {
+							a.renderBotComposerCTA(
+								pal,
+								"bots-composer",
+								k.isRunning,
+								k.hasDraft,
+								func() { a.sendBotChatPrompt(botID, chatID) },
+								func() { a.steerBotChatPrompt(botID, chatID) },
+								func() { a.cancelBotRun(chatRunKey) },
+							)
 						})
 					})
 				})
@@ -3126,11 +3172,12 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 		return curBot, nil
 	}
 
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() botWorkerSubheaderKey {
 		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
 		curBot, curWk := lookupWorker()
 		if curBot == nil || curWk == nil {
-			return
+			return botWorkerSubheaderKey{locale: locale}
 		}
 		ownerChatTitle := a.t("bots.homeChatTitle")
 		for _, ch := range curBot.Chats {
@@ -3139,18 +3186,34 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 				break
 			}
 		}
+		return botWorkerSubheaderKey{
+			locale:         locale,
+			present:        true,
+			ownerChatTitle: ownerChatTitle,
+			title:          curWk.Title,
+			repoName:       curWk.RepoName,
+			branch:         curWk.Branch,
+		}
+	}, func(k botWorkerSubheaderKey) {
+		if !k.present {
+			return
+		}
+		curBot, curWk := lookupWorker()
+		if curBot == nil || curWk == nil {
+			return
+		}
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-				components.GhostButton(pal, "← "+ownerChatTitle, nil, pal.TextSecondary, false).Key("wk-back-chat").OnClick(func() {
+				components.GhostButton(pal, "← "+k.ownerChatTitle, nil, pal.TextSecondary, false).Key("wk-back-chat").OnClick(func() {
 					a.openBotChat(curBot.ID, curWk.ChatID)
 				})
-				ui.Text(curWk.Title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+				ui.Text(k.title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				components.Badge(pal.SurfaceMuted, pal.TextSecondary, curWk.RepoName+" · "+curWk.Branch)
+				components.Badge(pal.SurfaceMuted, pal.TextSecondary, k.repoName+" · "+k.branch)
 				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("wk-hdr-move").OnClick(func() {
 					a.openMoveWorktreeModal(curBot.ID, curWk.ID)
 				})
@@ -3173,21 +3236,34 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 		return ids
 	}, func(rowID string) {
 		if rowID == workerHdrID {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() botWorkerBannerKey {
 				a.sig.botsRev.Get()
+				locale := a.sig.locale.Get()
 				curBot, curWk := lookupWorker()
 				if curBot == nil || curWk == nil {
+					return botWorkerBannerKey{locale: locale}
+				}
+				return botWorkerBannerKey{
+					locale:     locale,
+					present:    true,
+					botName:    curBot.Name,
+					branch:     curWk.Branch,
+					agentLabel: curWk.AgentLabel,
+					summary:    curWk.Summary,
+				}
+			}, func(k botWorkerBannerKey) {
+				if !k.present {
 					return
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					components.Inset(pal).Style(s.Padding(9, 12)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							ui.Text(a.tf("bots.workerBanner", map[string]any{"bot": curBot.Name, "branch": curWk.Branch})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
-							ui.Text(curWk.AgentLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
+							ui.Text(a.tf("bots.workerBanner", map[string]any{"bot": k.botName, "branch": k.branch})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+							ui.Text(k.agentLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted))
 						})
 					})
-					if curWk.Summary != "" {
-						ui.Text(curWk.Summary).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
+					if k.summary != "" {
+						ui.Text(k.summary).Selectable().Style(s.FontSize(13), s.TextColor(pal.Text))
 					}
 				})
 			})
@@ -3213,12 +3289,14 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 	})
 
 	c := ui.Current()
+	wkRunKey := a.botRunKey(botViewWorker, workerID)
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() string {
 				a.sig.botsRev.Get()
-				_ = a.sig.locale.Get()
-				wkRunKey := a.botRunKey(botViewWorker, workerID)
+				locale := a.sig.locale.Get()
+				return a.botQueueStripKey(locale, wkRunKey, a.isBotRunActive(wkRunKey))
+			}, func(_ string) {
 				a.renderBotQueueStrip(
 					pal,
 					wkRunKey,
@@ -3231,13 +3309,29 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 				)
 			})
 			var area *ui.TextAreaElement
-			ui.Dynamic(func() {
-				curBot, curWk := lookupWorker()
-				if curBot == nil || curWk == nil {
-					return
+			getArea := func() *ui.TextAreaElement { return area }
+			a.renderBotSlashMenu(pal, st, getArea, "wk-"+workerID, func() []*bots.Bot {
+				if curBot, curWk := lookupWorker(); curBot != nil && curWk != nil {
+					return []*bots.Bot{curBot}
 				}
-				a.renderBotSlashMenu(pal, st, area, "wk-"+curWk.ID, []*bots.Bot{curBot}, curWk.WorktreePath)
-				a.renderBotDMMentionMenu(pal, st, area, "wk-"+curWk.ID, curBot, curWk.WorktreePath)
+				return nil
+			}, func() string {
+				if _, curWk := lookupWorker(); curWk != nil {
+					return curWk.WorktreePath
+				}
+				return ""
+			})
+			a.renderBotDMMentionMenu(pal, st, getArea, "wk-"+workerID, func() *bots.Bot {
+				curBot, curWk := lookupWorker()
+				if curWk == nil {
+					return nil
+				}
+				return curBot
+			}, func() string {
+				if _, curWk := lookupWorker(); curWk != nil {
+					return curWk.WorktreePath
+				}
+				return ""
 			})
 			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
@@ -3301,13 +3395,25 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 						}).
 						Key("bots-wk-composer").
 						Style(components.ComposerInputStyle(pal))
-					ui.Dynamic(func() {
-						a.sig.botsRev.Get()
-						curBot, curWk := lookupWorker()
-						if curBot == nil || curWk == nil {
-							return
-						}
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.DynamicOn(func() botWorkerToolbarKey {
+							a.sig.botsRev.Get()
+							locale := a.sig.locale.Get()
+							curBot, curWk := lookupWorker()
+							if curBot == nil || curWk == nil {
+								return botWorkerToolbarKey{locale: locale}
+							}
+							return botWorkerToolbarKey{
+								locale:         locale,
+								present:        true,
+								repoName:       curWk.RepoName,
+								branch:         curWk.Branch,
+								permissionMode: curBot.PermissionMode,
+							}
+						}, func(k botWorkerToolbarKey) {
+							if !k.present {
+								return
+							}
 							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, false).
 									Key("bots-wk-attach").
@@ -3316,24 +3422,24 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 										a.openBotAttachmentPicker()
 									})
 								ui.Icon(icons.branch).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
-								ui.Text(curWk.RepoName+"/"+curWk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
-								ui.Text("· "+a.botPermissionLabel(curBot.PermissionMode)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+								ui.Text(k.repoName+"/"+k.branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+								ui.Text("· "+a.botPermissionLabel(k.permissionMode)).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 							})
-							ui.Dynamic(func() {
-								a.sig.botsRev.Get()
-								_ = a.sig.locale.Get()
-								hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
-								wkRunKey := a.botRunKey(botViewWorker, workerID)
-								a.renderBotComposerCTA(
-									pal,
-									"bots-wk",
-									a.isBotRunActive(wkRunKey),
-									hasDraft,
-									func() { a.sendBotWorkerPrompt(botID, workerID) },
-									func() { a.steerBotWorkerPrompt(botID, workerID) },
-									func() { a.cancelBotRun(wkRunKey) },
-								)
-							})
+						})
+						ui.DynamicOn(func() botComposerCTAKey {
+							a.sig.botsRev.Get()
+							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.isBotRunActive(wkRunKey), hasDraft)
+						}, func(k botComposerCTAKey) {
+							a.renderBotComposerCTA(
+								pal,
+								"bots-wk",
+								k.isRunning,
+								k.hasDraft,
+								func() { a.sendBotWorkerPrompt(botID, workerID) },
+								func() { a.steerBotWorkerPrompt(botID, workerID) },
+								func() { a.cancelBotRun(wkRunKey) },
+							)
 						})
 					})
 				})
@@ -3361,8 +3467,25 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 		return cur, mems
 	}
 
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() botGroupSubheaderKey {
 		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
+		curGrp, _ := lookupGroup()
+		if curGrp == nil {
+			return botGroupSubheaderKey{locale: locale}
+		}
+		return botGroupSubheaderKey{
+			locale:      locale,
+			present:     true,
+			groupID:     curGrp.ID,
+			name:        curGrp.Name,
+			memberCount: len(curGrp.MemberBotIDs),
+			replyMode:   curGrp.ReplyMode,
+		}
+	}, func(k botGroupSubheaderKey) {
+		if !k.present {
+			return
+		}
 		curGrp, _ := lookupGroup()
 		if curGrp == nil {
 			return
@@ -3372,23 +3495,27 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("# "+curGrp.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
-				components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("bots.groupMembers", map[string]any{"count": len(curGrp.MemberBotIDs)}))
+				ui.Text("# "+k.name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+				components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.tf("bots.groupMembers", map[string]any{"count": k.memberCount}))
 			})
 			modeLabel := a.t("bots.groupModeMention")
-			if curGrp.ReplyMode != "" && curGrp.ReplyMode != "mention" {
+			if k.replyMode != "" && k.replyMode != "mention" {
 				modeLabel = a.t("bots.groupModeCoordinator")
 			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				components.SecondaryButton(pal, modeLabel, nil).Key("grp-mode-" + curGrp.ID).OnClick(func() {
-					next := "mention"
-					if curGrp.ReplyMode == "mention" && len(curGrp.MemberBotIDs) > 0 {
-						next = curGrp.MemberBotIDs[0]
+				components.SecondaryButton(pal, modeLabel, nil).Key("grp-mode-" + k.groupID).OnClick(func() {
+					if g := mgr.GroupByID(groupID); g != nil {
+						next := "mention"
+						if g.ReplyMode == "mention" && len(g.MemberBotIDs) > 0 {
+							next = g.MemberBotIDs[0]
+						}
+						_ = mgr.SetGroupReplyMode(g.ID, next)
 					}
-					_ = mgr.SetGroupReplyMode(curGrp.ID, next)
 				})
-				components.GhostButton(pal, a.t("bots.deleteGroup"), icons.trash, pal.Danger, false).Key("grp-delete-" + curGrp.ID).OnClick(func() {
-					a.openDeleteGroupConfirm(curGrp)
+				components.GhostButton(pal, a.t("bots.deleteGroup"), icons.trash, pal.Danger, false).Key("grp-delete-" + k.groupID).OnClick(func() {
+					if g := mgr.GroupByID(groupID); g != nil {
+						a.openDeleteGroupConfirm(g)
+					}
 				})
 			})
 		})
@@ -3498,13 +3625,16 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 
 	// Pinned Group Composer + floating above-composer @mention autocomplete popup
 	c := ui.Current()
+	grpQueueKey := a.botRunKey(botViewGroup, groupID)
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() string {
 				a.sig.botsRev.Get()
-				_ = a.sig.locale.Get()
+				locale := a.sig.locale.Get()
 				curGrp, _ := lookupGroup()
-				grpQueueKey := a.botRunKey(botViewGroup, groupID)
+				return a.botQueueStripKey(locale, grpQueueKey, a.isBotGroupActive(curGrp))
+			}, func(_ string) {
+				curGrp, _ := lookupGroup()
 				a.renderBotQueueStrip(
 					pal,
 					grpQueueKey,
@@ -3518,15 +3648,15 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 			})
 			// Above-composer @mention & /slash autocomplete cards
 			var area *ui.TextAreaElement
-			ui.Dynamic(func() {
-				a.sig.botsRev.Get()
+			getArea := func() *ui.TextAreaElement { return area }
+			a.renderBotGroupMentionMenu(pal, st, lookupGroup)
+			a.renderBotSlashMenu(pal, st, getArea, "grp-"+groupID, func() []*bots.Bot {
 				curGrp, mems := lookupGroup()
 				if curGrp == nil {
-					return
+					return nil
 				}
-				a.renderBotGroupMentionMenu(pal, st, curGrp, mems)
-				a.renderBotSlashMenu(pal, st, area, "grp-"+curGrp.ID, a.botGroupTargetBots(mems, st.composerDraft.Get()), "")
-			})
+				return a.botGroupTargetBots(mems, st.composerDraft.Peek())
+			}, func() string { return "" })
 
 			surface, dragOverSig := a.newBotComposerSurface(pal)
 			surface.Children(func() {
@@ -3591,14 +3721,19 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 
 					// Clean bottom toolbar: subtle "@ Mention" trigger + live mentioned recipient pills + Send/Stop
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-						ui.Dynamic(func() {
+						ui.DynamicOn(func() string {
 							draft := st.composerDraft.Get()
 							a.sig.botsRev.Get()
+							return a.botGroupToolbarKey(mgr, a.sig.locale.Get(), groupID, draft)
+						}, func(key string) {
+							if key == "" {
+								return
+							}
 							curGrp, mems := lookupGroup()
 							if curGrp == nil {
 								return
 							}
-							mentioned, isAll := bots.ExtractMentionedBots(mems, draft)
+							mentioned, isAll := bots.ExtractMentionedBots(mems, st.composerDraft.Peek())
 							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
 								components.GhostButton(pal, "@ "+a.t("bots.mentionTrigger"), nil, pal.TextSecondary, st.mentionForceOpen).
 									Key("grp-at-trigger-" + curGrp.ID).
@@ -3642,29 +3777,29 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 							})
 						})
 
-						ui.Dynamic(func() {
+						ui.DynamicOn(func() botComposerCTAKey {
 							a.sig.botsRev.Get()
-							_ = a.sig.locale.Get()
 							hasDraft := strings.TrimSpace(st.composerDraft.Get()) != "" || len(st.composerAttachments) > 0
 							curGrp, _ := lookupGroup()
-							if curGrp == nil {
-								return
-							}
+							return a.snapshotBotComposerCTA(a.sig.locale.Get(), a.isBotGroupActive(curGrp), hasDraft)
+						}, func(k botComposerCTAKey) {
 							a.renderBotComposerCTA(
 								pal,
 								"bots-grp",
-								a.isBotGroupActive(curGrp),
-								hasDraft,
+								k.isRunning,
+								k.hasDraft,
 								func() {
 									st.mentionForceOpen = false
-									a.sendBotGroupPrompt(curGrp.ID)
+									a.sendBotGroupPrompt(groupID)
 								},
 								func() {
 									st.mentionForceOpen = false
-									a.steerBotGroupPrompt(curGrp.ID)
+									a.steerBotGroupPrompt(groupID)
 								},
 								func() {
-									a.cancelBotGroupRuns(curGrp)
+									if curGrp, _ := lookupGroup(); curGrp != nil {
+										a.cancelBotGroupRuns(curGrp)
+									}
 								},
 							)
 						})
@@ -3860,88 +3995,125 @@ func (a *App) handleBotMentionKey(st *botsUIState, members []*bots.Bot, k ui.Tex
 	return false
 }
 
-func (a *App) renderBotGroupMentionMenu(pal components.Palette, st *botsUIState, g *bots.BotGroup, members []*bots.Bot) {
-	cur := st.composerDraft.Get()
-	a.sig.botsRev.Get()
-	if cur != st.mentionLastInput {
-		st.mentionLastInput = cur
-		st.mentionDismissed = false
-	}
-	_, query, byAt := activeBotMentionQuery(cur, members)
-	if !st.mentionForceOpen && (!byAt || st.mentionDismissed) {
-		return
-	}
-	matches := a.botMentionCandidates(members, query)
-	if len(matches) == 0 {
-		return
-	}
-	selSig := st.mentionSel
+func (a *App) renderBotGroupMentionMenu(pal components.Palette, st *botsUIState, lookupGroup func() (*bots.BotGroup, []*bots.Bot)) {
+	var curGrp *bots.BotGroup
+	var members []*bots.Bot
+	var matches []botMentionOption
+	ui.DynamicOn(func() string {
+		cur := st.composerDraft.Get()
+		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
+		curGrp, members = lookupGroup()
+		if curGrp == nil {
+			return ""
+		}
+		if cur != st.mentionLastInput {
+			st.mentionLastInput = cur
+			st.mentionDismissed = false
+		}
+		_, query, byAt := activeBotMentionQuery(cur, members)
+		if !st.mentionForceOpen && (!byAt || st.mentionDismissed) {
+			return ""
+		}
+		matches = a.botMentionCandidates(members, query)
+		if len(matches) == 0 {
+			return ""
+		}
+		var sb strings.Builder
+		sb.Grow(128)
+		sb.WriteString(locale)
+		sb.WriteByte('\x00')
+		sb.WriteString(curGrp.ID)
+		for _, opt := range matches {
+			sb.WriteByte('\x1e')
+			sb.WriteString(opt.insertToken)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.label)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.desc)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.badge)
+			if opt.bot != nil {
+				sb.WriteByte('\x1f')
+				sb.WriteString(opt.bot.Avatar)
+			}
+		}
+		return sb.String()
+	}, func(key string) {
+		if key == "" || curGrp == nil || len(matches) == 0 {
+			return
+		}
+		g := curGrp
+		membersCopy := slices.Clone(members)
+		matchesCopy := slices.Clone(matches)
+		selSig := st.mentionSel
 
-	components.Card(pal).Key("bot-mention-menu-"+g.ID).Style(
-		s.Width(s.Fill), s.Padding(6), s.Gap(2), s.Radius(14),
-		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: pal.ShadowSoft}),
-		components.PopoverUpTransition,
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(3, 8, 4, 8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(a.t("bots.mentionTitle")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
-			ui.Text(a.t("bots.mentionHint")).Style(s.FontSize(10.5), s.TextColor(pal.TextMuted))
-		})
-		ui.ScrollView().Key("bot-mention-scroll-"+g.ID).Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for idx, item := range matches {
-					i := idx
-					opt := item
-					row := ui.ButtonBase().Key(fmt.Sprintf("bot-mention-opt-%s-%d", g.ID, i)).
-						Label("@"+opt.label).
-						Style(
-							s.Width(s.Fill), s.Padding(7, 10), s.Radius(9),
-							s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10),
-							s.Cursor(s.CursorPointer),
-							s.Background(func() s.Color {
-								sel := selSig.Get()
-								if sel < 0 || sel >= len(matches) {
-									sel = 0
+		components.Card(pal).Key("bot-mention-menu-"+g.ID).Style(
+			s.Width(s.Fill), s.Padding(6), s.Gap(2), s.Radius(14),
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: pal.ShadowSoft}),
+			components.PopoverUpTransition,
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(3, 8, 4, 8), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(a.t("bots.mentionTitle")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
+				ui.Text(a.t("bots.mentionHint")).Style(s.FontSize(10.5), s.TextColor(pal.TextMuted))
+			})
+			ui.ScrollView().Key("bot-mention-scroll-"+g.ID).Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					for idx, item := range matchesCopy {
+						i := idx
+						opt := item
+						row := ui.ButtonBase().Key(fmt.Sprintf("bot-mention-opt-%s-%d", g.ID, i)).
+							Label("@"+opt.label).
+							Style(
+								s.Width(s.Fill), s.Padding(7, 10), s.Radius(9),
+								s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10),
+								s.Cursor(s.CursorPointer),
+								s.Background(func() s.Color {
+									sel := selSig.Get()
+									if sel < 0 || sel >= len(matchesCopy) {
+										sel = 0
+									}
+									if sel == i {
+										return pal.SurfaceHover
+									}
+									return s.Transparent
+								}),
+								s.Hover(s.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							).
+							OnHover(func(in bool) {
+								if in {
+									selSig.Set(i)
 								}
-								if sel == i {
-									return pal.SurfaceHover
-								}
-								return s.Transparent
-							}),
-							s.Hover(s.Background(pal.SurfaceHover)),
-							components.HoverTransition,
-						).
-						OnHover(func(in bool) {
-							if in {
-								selSig.Set(i)
-							}
-						}).
-						OnClick(func() {
-							a.applyBotMentionOption(st, members, opt)
-						})
-					row.Children(func() {
-						ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-							if opt.isAll {
-								ui.Box().Style(
-									s.Width(22), s.Height(22), s.Radius(7), s.Background(pal.SurfaceMuted),
-									s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-								).Children(func() {
-									ui.Icon(icons.sparkles).Style(s.FontSize(12), s.TextColor(pal.Text))
-								})
-							} else if opt.bot != nil {
-								a.renderBotAvatar(pal, opt.bot.Avatar, 22, nil)
-							}
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-								ui.Text(opt.label).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-								if opt.desc != "" {
-									ui.Text(opt.desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
-								}
+							}).
+							OnClick(func() {
+								a.applyBotMentionOption(st, membersCopy, opt)
 							})
+						row.Children(func() {
+							ui.Row().Style(s.Gap(9), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								if opt.isAll {
+									ui.Box().Style(
+										s.Width(22), s.Height(22), s.Radius(7), s.Background(pal.SurfaceMuted),
+										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+									).Children(func() {
+										ui.Icon(icons.sparkles).Style(s.FontSize(12), s.TextColor(pal.Text))
+									})
+								} else if opt.bot != nil {
+									a.renderBotAvatar(pal, opt.bot.Avatar, 22, nil)
+								}
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+									ui.Text(opt.label).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+									if opt.desc != "" {
+										ui.Text(opt.desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+									}
+								})
+							})
+							if opt.badge != "" {
+								components.Badge(pal.SurfaceMuted, pal.TextMuted, opt.badge)
+							}
 						})
-						if opt.badge != "" {
-							components.Badge(pal.SurfaceMuted, pal.TextMuted, opt.badge)
-						}
-					})
-				}
+					}
+				})
 			})
 		})
 	})
@@ -4126,9 +4298,11 @@ func (a *App) newBotComposerSurface(pal components.Palette) (ui.Element, *ui.Sig
 
 func (a *App) renderBotComposerAttachmentStrip(pal components.Palette, keyPrefix string) {
 	st := a.ensureBotsState()
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() string {
 		a.sig.botsRev.Get()
-		if len(st.composerAttachments) > 0 {
+		return a.botAttachmentStripKey(a.sig.locale.Get())
+	}, func(key string) {
+		if key != "" && len(st.composerAttachments) > 0 {
 			a.renderAttachmentStrip(pal, keyPrefix, st.composerAttachments, true, func(attID string) {
 				st.composerAttachments = slices.DeleteFunc(st.composerAttachments, func(att Attachment) bool { return att.ID == attID })
 				a.markBots()

@@ -544,8 +544,18 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 	})
 
 	// Abilities (SKILL.md)
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() string {
 		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
+		b := mgr.BotByID(botID)
+		if b == nil {
+			return ""
+		}
+		return locale + "\x00" + b.ID + "\x00" + strings.Join(b.Abilities, "\x1f")
+	}, func(key string) {
+		if key == "" {
+			return
+		}
 		b := mgr.BotByID(botID)
 		if b == nil {
 			return
@@ -578,8 +588,30 @@ func (a *App) renderBotInspMemory(pal components.Palette, botID string) {
 	})
 
 	// Upkeep switches + Tidy buttons
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() botInspUpkeepKey {
 		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
+		b := mgr.BotByID(botID)
+		if b == nil {
+			return botInspUpkeepKey{locale: locale}
+		}
+		return botInspUpkeepKey{
+			locale:       locale,
+			present:      true,
+			botID:        b.ID,
+			tidyUp:       b.TidyUp,
+			lookAround:   b.LookAround,
+			autoMemory:   b.AutoMemory,
+			autoReset:    b.AutoResetMode,
+			distillProv:  b.DistillProvider,
+			distillModel: b.DistillModel,
+			distill:      makeBotDistillStripKey(mgr.DistillStatus(b.ID), time.Time{}),
+			tidyBusy:     st.tidyBusy,
+		}
+	}, func(k botInspUpkeepKey) {
+		if !k.present {
+			return
+		}
 		b := mgr.BotByID(botID)
 		if b == nil {
 			return

@@ -316,103 +316,143 @@ func (a *App) handleBotSlashKey(st *botsUIState, area *ui.TextAreaElement, botsL
 	return false
 }
 
-func (a *App) renderBotSlashMenu(pal components.Palette, st *botsUIState, area *ui.TextAreaElement, keyPrefix string, botsList []*bots.Bot, workDirOverride string) {
+func (a *App) renderBotSlashMenu(pal components.Palette, st *botsUIState, getArea func() *ui.TextAreaElement, keyPrefix string, getBots func() []*bots.Bot, getWorkDir func() string) {
 	if st == nil {
 		return
 	}
-	cur := st.composerDraft.Get()
-	if st.slashRev != nil {
-		_ = st.slashRev.Get()
-	}
-	a.sig.botsRev.Get()
-	_ = a.sig.locale.Get()
+	var cur string
+	var start, end int
+	var matches []slashCommandOption
+	// Gate the slash menu on its resolved visible options rather than raw botsRev
+	// so streaming deltas never rebuild an open popup or flicker hovered items.
+	ui.DynamicOn(func() string {
+		cur = st.composerDraft.Get()
+		if st.slashRev != nil {
+			_ = st.slashRev.Get()
+		}
+		a.sig.botsRev.Get()
+		locale := a.sig.locale.Get()
 
-	// Preload provider commands as soon as the bot composer mounts so typing "/" is instant.
-	all := a.botSlashOptions(botsList, workDirOverride)
-	if !strings.Contains(cur, "/") {
-		return
-	}
-	caret, ok := botEditorCaret(area, cur)
-	if !ok {
-		return
-	}
-	if cur != st.slashLastInput || caret != st.slashLastCaret {
-		st.slashLastInput = cur
-		st.slashLastCaret = caret
-		st.slashDismissed = false
-	}
-	if st.slashDismissed {
-		return
-	}
-	start, end, query, found := botSlashTokenAt(cur, caret)
-	if !found {
-		return
-	}
-	matches := botFilterSlashOptions(all, query)
-	if len(matches) == 0 {
-		return
-	}
-	if st.slashSel == nil {
-		st.slashSel = ui.NewSignal(0)
-	}
-	selSig := st.slashSel
+		botsList := getBots()
+		if len(botsList) == 0 {
+			return ""
+		}
+		// Preload provider commands as soon as the bot composer mounts so typing "/" is instant.
+		all := a.botSlashOptions(botsList, getWorkDir())
+		if !strings.Contains(cur, "/") {
+			return ""
+		}
+		area := getArea()
+		caret, ok := botEditorCaret(area, cur)
+		if !ok {
+			return ""
+		}
+		if cur != st.slashLastInput || caret != st.slashLastCaret {
+			st.slashLastInput = cur
+			st.slashLastCaret = caret
+			st.slashDismissed = false
+		}
+		if st.slashDismissed {
+			return ""
+		}
+		var query string
+		var found bool
+		start, end, query, found = botSlashTokenAt(cur, caret)
+		if !found {
+			return ""
+		}
+		matches = botFilterSlashOptions(all, query)
+		if len(matches) == 0 {
+			return ""
+		}
+		var sb strings.Builder
+		sb.Grow(128)
+		sb.WriteString(locale)
+		sb.WriteByte('\x00')
+		sb.WriteString(cur)
+		sb.WriteByte('\x00')
+		sb.WriteString(strconv.Itoa(start))
+		sb.WriteByte(':')
+		sb.WriteString(strconv.Itoa(end))
+		for _, opt := range matches {
+			sb.WriteByte('\x1e')
+			sb.WriteString(opt.Name)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.Description)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.InputHint)
+		}
+		return sb.String()
+	}, func(key string) {
+		if key == "" || len(matches) == 0 {
+			return
+		}
+		area := getArea()
+		curCopy := cur
+		startCopy, endCopy := start, end
+		matchesCopy := slices.Clone(matches)
+		if st.slashSel == nil {
+			st.slashSel = ui.NewSignal(0)
+		}
+		selSig := st.slashSel
 
-	components.Card(pal).Key("bot-slash-menu-"+keyPrefix).Style(s.Width(s.Fill), s.Padding(6), s.Gap(2)).Children(func() {
-		ui.Text(a.t("chat.slashCommands")).
-			Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(2, 8))
+		components.Card(pal).Key("bot-slash-menu-"+keyPrefix).Style(s.Width(s.Fill), s.Padding(6), s.Gap(2)).Children(func() {
+			ui.Text(a.t("chat.slashCommands")).
+				Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.Padding(2, 8))
 
-		ui.ScrollView().Key("bot-slash-scroll-"+keyPrefix).Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for idx, item := range matches {
-					i := idx
-					opt := item
-					row := ui.ButtonBase().Key(fmt.Sprintf("bot-slash-opt-%s-%s-%d", keyPrefix, opt.Name, idx)).
-						Label("/"+opt.Name).
-						KeepFocus().
-						Style(
-							s.Width(s.Fill),
-							s.Padding(6, 8),
-							s.Radius(8),
-							s.Justify(s.SpaceBetween),
-							s.Align(s.Center),
-							s.Gap(10),
-							s.Cursor(s.CursorPointer),
-							s.Background(func() s.Color {
-								sel := selSig.Get()
-								if sel < 0 || sel >= len(matches) {
-									sel = 0
+			ui.ScrollView().Key("bot-slash-scroll-"+keyPrefix).Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					for idx, item := range matchesCopy {
+						i := idx
+						opt := item
+						row := ui.ButtonBase().Key(fmt.Sprintf("bot-slash-opt-%s-%s-%d", keyPrefix, opt.Name, idx)).
+							Label("/"+opt.Name).
+							KeepFocus().
+							Style(
+								s.Width(s.Fill),
+								s.Padding(6, 8),
+								s.Radius(8),
+								s.Justify(s.SpaceBetween),
+								s.Align(s.Center),
+								s.Gap(10),
+								s.Cursor(s.CursorPointer),
+								s.Background(func() s.Color {
+									sel := selSig.Get()
+									if sel < 0 || sel >= len(matchesCopy) {
+										sel = 0
+									}
+									if sel == i {
+										return pal.SurfaceHover
+									}
+									return s.Transparent
+								}),
+								s.Hover(s.Background(pal.SurfaceHover)),
+								components.HoverTransition,
+							).
+							OnHover(func(in bool) {
+								if in {
+									selSig.Set(i)
 								}
-								if sel == i {
-									return pal.SurfaceHover
+							}).
+							OnClick(func() {
+								a.applyBotSlashOption(st, area, curCopy, startCopy, endCopy, opt)
+							})
+						row.Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								ui.Text("/"+opt.Name).
+									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.NoShrink(true))
+								if opt.Description != "" {
+									ui.Text(opt.Description).
+										Style(s.FontSize(11.5), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 								}
-								return s.Transparent
-							}),
-							s.Hover(s.Background(pal.SurfaceHover)),
-							components.HoverTransition,
-						).
-						OnHover(func(in bool) {
-							if in {
-								selSig.Set(i)
-							}
-						}).
-						OnClick(func() {
-							a.applyBotSlashOption(st, area, cur, start, end, opt)
-						})
-					row.Children(func() {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-							ui.Text("/"+opt.Name).
-								Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.NoShrink(true))
-							if opt.Description != "" {
-								ui.Text(opt.Description).
-									Style(s.FontSize(11.5), s.TextColor(pal.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+							if opt.InputHint != "" {
+								ui.Text(opt.InputHint).
+									Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
 							}
 						})
-						if opt.InputHint != "" {
-							ui.Text(opt.InputHint).
-								Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
-						}
-					})
-				}
+					}
+				})
 			})
 		})
 	})
@@ -607,131 +647,168 @@ func (a *App) handleBotDMMentionKey(st *botsUIState, area *ui.TextAreaElement, k
 	return true
 }
 
-func (a *App) renderBotDMMentionMenu(pal components.Palette, st *botsUIState, area *ui.TextAreaElement, keyPrefix string, bot *bots.Bot, workDirOverride string) {
-	if st == nil || bot == nil {
+func (a *App) renderBotDMMentionMenu(pal components.Palette, st *botsUIState, getArea func() *ui.TextAreaElement, keyPrefix string, getBot func() *bots.Bot, getWorkDir func() string) {
+	if st == nil {
 		return
 	}
 	if st.dmMention == nil {
 		st.dmMention = newBotDMMentionState()
 	}
 	m := st.dmMention
-	text := st.composerDraft.Get()
-	m.rev.Get()
-	m.apply = nil
-	if text == "" {
-		m.catalog = nil
-	}
-	if m.text != text {
-		m.text = text
-		m.dismissed = false
-		m.selected.Set(0)
-		m.scroll.ScrollTo(0, 0)
-	}
-	if m.dismissed || !strings.Contains(text, "@") {
-		return
-	}
-	if area != nil && area.Valid() && !area.Focused() {
-		return
-	}
-	caret, ok := botEditorCaret(area, text)
-	if !ok {
-		return
-	}
-	start, end, query, found := botDMMentionTokenAt(text, caret)
-	if !found {
-		return
-	}
-	m.end = end
-	a.sig.locale.Get()
-	a.sig.botsRev.Get()
+	var busy bool
+	ui.DynamicOn(func() string {
+		bot := getBot()
+		if bot == nil {
+			m.apply = nil
+			return ""
+		}
+		text := st.composerDraft.Get()
+		m.rev.Get()
+		m.apply = nil
+		if text == "" {
+			m.catalog = nil
+		}
+		if m.text != text {
+			m.text = text
+			m.dismissed = false
+			m.selected.Set(0)
+			m.scroll.ScrollTo(0, 0)
+		}
+		if m.dismissed || !strings.Contains(text, "@") {
+			return ""
+		}
+		area := getArea()
+		if area != nil && area.Valid() && !area.Focused() {
+			return ""
+		}
+		caret, ok := botEditorCaret(area, text)
+		if !ok {
+			return ""
+		}
+		start, end, query, found := botDMMentionTokenAt(text, caret)
+		if !found {
+			return ""
+		}
+		m.end = end
+		locale := a.sig.locale.Get()
+		a.sig.botsRev.Get()
 
-	prov := parseBotProvider(bot.Provider)
-	cmdDir := a.botWorkDirForCommands(bot, workDirOverride)
-	a.ensureBotCommandsLoaded(prov, cmdDir)
-	commands := st.botCommands[botCommandKey{provider: prov, workDir: cmdDir}]
+		workDirOverride := getWorkDir()
+		prov := parseBotProvider(bot.Provider)
+		cmdDir := a.botWorkDirForCommands(bot, workDirOverride)
+		a.ensureBotCommandsLoaded(prov, cmdDir)
+		commands := st.botCommands[botCommandKey{provider: prov, workDir: cmdDir}]
 
-	var cli agent.CLIStatus
-	if prov == agent.ProviderCodex {
-		cli = a.CLIStatus[agent.ProviderCodex]
-	}
-	root := a.botMentionRoot(bot, workDirOverride)
-	c := m.load(a, area, root, cli, query)
-	allowCommands := !strings.HasPrefix(strings.TrimSpace(text), "/")
-	m.options = a.botDMMentionOptions(commands, c, query, allowCommands)
-	if m.selected.Peek() >= len(m.options) {
-		m.selected.Set(0)
-	}
-	m.apply = func(opt mentionOption) {
-		if text != st.composerDraft.Peek() {
+		var cli agent.CLIStatus
+		if prov == agent.ProviderCodex {
+			cli = a.CLIStatus[agent.ProviderCodex]
+		}
+		root := a.botMentionRoot(bot, workDirOverride)
+		c := m.load(a, area, root, cli, query)
+		allowCommands := !strings.HasPrefix(strings.TrimSpace(text), "/")
+		m.options = a.botDMMentionOptions(commands, c, query, allowCommands)
+		if m.selected.Peek() >= len(m.options) {
+			m.selected.Set(0)
+		}
+		m.apply = func(opt mentionOption) {
+			if text != st.composerDraft.Peek() {
+				return
+			}
+			runes := []rune(text)
+			replace := func(from, to int, val string) {
+				if area != nil && area.Valid() {
+					area.Focus()
+					area.ReplaceText(from, to, val)
+				} else if from >= 0 && to <= len(runes) && from <= to {
+					st.composerDraft.Set(string(runes[:from]) + val + string(runes[to:]))
+				}
+			}
+			switch {
+			case opt.insert == "":
+				replace(start, end, "")
+				a.openBotAttachmentPicker()
+			case opt.insert == "@./":
+				replace(start, end, opt.insert)
+			case strings.HasPrefix(opt.insert, "/"):
+				replace(0, end, opt.insert+" "+string(runes[:start]))
+			default:
+				replace(start, end, opt.insert+" ")
+			}
+			a.markBots()
+		}
+		busy = c.busy()
+
+		var sb strings.Builder
+		sb.Grow(128)
+		sb.WriteString(locale)
+		sb.WriteByte('\x00')
+		sb.WriteString(text)
+		sb.WriteByte('\x00')
+		if busy {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+		for _, opt := range m.options {
+			sb.WriteByte('\x1e')
+			sb.WriteString(opt.group)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.insert)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.name)
+			sb.WriteByte('\x1f')
+			sb.WriteString(opt.hint)
+		}
+		return sb.String()
+	}, func(menuKey string) {
+		if menuKey == "" {
 			return
 		}
-		runes := []rune(text)
-		replace := func(from, to int, val string) {
-			if area != nil && area.Valid() {
-				area.Focus()
-				area.ReplaceText(from, to, val)
-			} else if from >= 0 && to <= len(runes) && from <= to {
-				st.composerDraft.Set(string(runes[:from]) + val + string(runes[to:]))
-			}
-		}
-		switch {
-		case opt.insert == "":
-			replace(start, end, "")
-			a.openBotAttachmentPicker()
-		case opt.insert == "@./":
-			replace(start, end, opt.insert)
-		case strings.HasPrefix(opt.insert, "/"):
-			replace(0, end, opt.insert+" "+string(runes[:start]))
-		default:
-			replace(start, end, opt.insert+" ")
-		}
-		a.markBots()
-	}
-
-	key := "bot-dm-mention-" + keyPrefix
-	ui.Column().Key(key).Style(components.MenuSurface(pal), s.Padding(6), s.Width(s.Fill)).Children(func() {
-		ui.ScrollView().Key(key+"-scroll").TrackScroll(m.scroll).Style(s.Width(s.Fill), s.MaxHeight(mentionHeight)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill)).Children(func() {
-				group := ""
-				var y float32
-				for i, opt := range m.options {
-					if group != opt.group {
-						group = opt.group
-						y += 26
-						ui.Text(a.t(group)).Key(key+"-group-"+group).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Height(26), s.Padding(5, 10))
-					}
-					m.options[i].top = y
-					y += 32
-					ui.ButtonBase().Key(fmt.Sprintf("%s-row-%s-%s-%d", key, group, opt.insert, i)).Label(opt.name).KeepFocus().Style(
-						s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Start),
-						s.Gap(8), s.Radius(9), s.Cursor(s.CursorPointer), s.Background(func() s.Color {
-							if m.selected.Get() == i {
-								return pal.SurfaceHover
+		key := "bot-dm-mention-" + keyPrefix
+		ui.Column().Key(key).Style(components.MenuSurface(pal), s.Padding(6), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Key(key+"-scroll").TrackScroll(m.scroll).Style(s.Width(s.Fill), s.MaxHeight(mentionHeight)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					group := ""
+					var y float32
+					for i, opt := range m.options {
+						if group != opt.group {
+							group = opt.group
+							y += 26
+							ui.Text(a.t(group)).Key(key+"-group-"+group).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.Height(26), s.Padding(5, 10))
+						}
+						m.options[i].top = y
+						y += 32
+						ui.ButtonBase().Key(fmt.Sprintf("%s-row-%s-%s-%d", key, group, opt.insert, i)).Label(opt.name).KeepFocus().Style(
+							s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Start),
+							s.Gap(8), s.Radius(9), s.Cursor(s.CursorPointer), s.Background(func() s.Color {
+								if m.selected.Get() == i {
+									return pal.SurfaceHover
+								}
+								return s.Transparent
+							})).OnHover(func(in bool) {
+							if in {
+								m.selected.Set(i)
 							}
-							return s.Transparent
-						})).OnHover(func(in bool) {
-						if in {
-							m.selected.Set(i)
-						}
-					}).OnClick(func() {
-						if m.apply != nil {
-							m.apply(opt)
-						}
-					}).Children(func() {
-						renderMentionIcon(pal, opt)
-						ui.Text(opt.name).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
-						if opt.hint != "" {
-							ui.Text(opt.hint).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
-						}
-					})
-				}
-				if len(m.options) == 0 || c.busy() {
-					label := "mention.empty"
-					if c.busy() {
-						label = "mention.loading"
+						}).OnClick(func() {
+							if m.apply != nil {
+								m.apply(opt)
+							}
+						}).Children(func() {
+							renderMentionIcon(pal, opt)
+							ui.Text(opt.name).Style(s.FontSize(13), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+							if opt.hint != "" {
+								ui.Text(opt.hint).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+							}
+						})
 					}
-					ui.Text(a.t(label)).Style(s.Padding(6, 10), s.FontSize(12), s.TextColor(pal.TextMuted))
-				}
+					if len(m.options) == 0 || busy {
+						label := "mention.empty"
+						if busy {
+							label = "mention.loading"
+						}
+						ui.Text(a.t(label)).Style(s.Padding(6, 10), s.FontSize(12), s.TextColor(pal.TextMuted))
+					}
+				})
 			})
 		})
 	})

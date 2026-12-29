@@ -118,17 +118,24 @@ func (a *App) closeTransientMenus() {
 }
 
 func (a *App) renderNavHistoryButtons(pal components.Palette) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() navHistoryButtonsKey {
 		a.sig.sidebarRev.Get()
 		a.sig.tabsRev.Get()
 		a.sig.activePage.Get()
+		remote := a.remoteWorkspace() != nil
+		return navHistoryButtonsKey{
+			locale:          a.sig.locale.Get(),
+			backDisabled:    remote || !a.canNavBack(),
+			forwardDisabled: remote || !a.canNavForward(),
+		}
+	}, func(k navHistoryButtonsKey) {
 		ui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			disabled := s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault))
 			components.IconButton(pal, a.t("sidebar.navBack"), icons.arrowLeft, false).
-				Key("nav-back").Disabled(a.remoteWorkspace() != nil || !a.canNavBack()).Style(disabled).
+				Key("nav-back").Disabled(k.backDisabled).Style(disabled).
 				OnClick(func() { a.navBack(); a.Sync() })
 			components.IconButton(pal, a.t("sidebar.navForward"), icons.arrowRight, false).
-				Key("nav-forward").Disabled(a.remoteWorkspace() != nil || !a.canNavForward()).Style(disabled).
+				Key("nav-forward").Disabled(k.forwardDisabled).Style(disabled).
 				OnClick(func() { a.navForward(); a.Sync() })
 		})
 	})
