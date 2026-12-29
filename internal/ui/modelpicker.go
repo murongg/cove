@@ -243,7 +243,11 @@ func (a *App) modelDisplayLabelFromChoices(choices []agent.ModelChoice, modelID,
 func (a *App) composerModelLabel(p Provider, modelID, effort string, compact bool) string {
 	provName := providerDisplayName(p)
 	if compact {
-		if modelID != "" {
+		if strings.TrimSpace(modelID) != "" {
+			if p == ProviderPi {
+				baseLbl, _ := a.modelDisplayLabel(p, modelID, effort)
+				return truncateRunes(baseLbl, 12)
+			}
 			if p == ProviderZCode {
 				if _, bare, ok := strings.Cut(modelID, "::"); ok {
 					modelID = bare

@@ -46,6 +46,48 @@ func TestPiModelPicker(t *testing.T) {
 	}
 }
 
+func TestPiModelDisplayNameInPickerAndComposer(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	app.ProviderModels[ProviderPi] = []agent.ModelChoice{
+		{ID: "", Label: "Default (CLI)", IconKind: "pi"},
+		{ID: "custom-proxy/long-model-id", Label: "Fast Model", IconKind: "pi"},
+	}
+
+	if err := tester.Click("New"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Claude ▾"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if err := tester.Click("Pi ›"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasText("Fast Model") {
+		t.Fatal("expected Pi model picker to show configured display name")
+	}
+	if tester.HasText("custom-proxy/long-model-id") {
+		t.Fatal("Pi model picker should not display raw provider/model ID when display name is configured")
+	}
+	if err := tester.Click("Fast Model"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(300 * time.Millisecond)
+
+	pane := app.focusedPane()
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.NewProvider != ProviderPi || tab.NewModelID != "custom-proxy/long-model-id" {
+		t.Fatalf("picked provider=%q modelID=%q, want full provider/model ID", tab.NewProvider, tab.NewModelID)
+	}
+	if got := app.composerModelLabel(ProviderPi, tab.NewModelID, "", false); got != "Fast Model" {
+		t.Fatalf("composerModelLabel(normal) = %q, want Fast Model", got)
+	}
+	if got := app.composerModelLabel(ProviderPi, tab.NewModelID, "", true); got != "Fast Model" {
+		t.Fatalf("composerModelLabel(compact) = %q, want Fast Model", got)
+	}
+}
+
 func TestPiStreamPresentation(t *testing.T) {
 	app, tester := newHeadlessApp(false, "en")
 	th := app.activeThread()

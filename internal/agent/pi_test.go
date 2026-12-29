@@ -215,10 +215,213 @@ func TestPiStream(t *testing.T) {
 }
 
 func TestPiModelList(t *testing.T) {
-	models := parsePiModels("diagnostic line\nprovider  model            context  max-out  thinking\nexample   vendor/test      32K      4K       yes\nexample   simple           8K       1K       no\n")
-	if len(models) != 3 || models[0].ID != "" || models[1].ID != "example/vendor/test" || len(models[1].Efforts) == 0 || len(models[2].Efforts) != 0 {
-		t.Fatalf("model choices = %+v", models)
+	raw := strings.Join([]string{
+		"diagnostic line",
+		"provider  model                 context  max-out  thinking",
+		"example   vendor/test           32K      4K       yes",
+		"example   simple                8K       1K       no",
+		"acme      prefixed-model        64K      8K       yes",
+		"acme      acme/double-prefixed  64K      8K       no",
+		"vendor    test                  32K      4K       no",
+		"builtin   model-a               128K     16K      yes",
+		"custom    opaque-ep-1           32K      4K       no",
+		"custom    blank-name            32K      4K       no",
+		"Custom    Mixed-Case            32K      4K       no",
+	}, "\n")
+
+	t.Run("without-models-json-falls-back-to-raw-id", func(t *testing.T) {
+		models := parsePiModels(raw, nil)
+		if len(models) != 10 || models[0].ID != "" {
+			t.Fatalf("model choices = %+v", models)
+		}
+		if models[1].ID != "example/vendor/test" || models[1].Label != "example/vendor/test" || len(models[1].Efforts) == 0 {
+			t.Fatalf("models[1] = %+v", models[1])
+		}
+		if models[2].ID != "example/simple" || models[2].Label != "example/simple" || len(models[2].Efforts) != 0 {
+			t.Fatalf("models[2] = %+v", models[2])
+		}
+	})
+
+	t.Run("configured-display-names-and-fallbacks", func(t *testing.T) {
+		cfg := []byte(`{
+			"providers": {
+				"example": {
+					"models": [
+						{"id": "vendor/test", "name": "  Vendor Test  "}
+					]
+				},
+				"acme": {
+					"models": [
+						{"id": "acme/prefixed-model", "name": "Acme Prefixed"},
+						{"id": "acme/double-prefixed", "name": "Double Prefixed"}
+					]
+				},
+				"builtin": {
+					"modelOverrides": {
+						"model-a": {"name": "Overridden A"}
+					}
+				},
+				"custom": {
+					"models": [
+						{"id": "opaque-ep-1", "name": "Claude Custom"},
+						{"id": "blank-name", "name": "   "},
+						{"id": "mixed-case", "name": "Mixed Display"}
+					]
+				}
+			}
+		}`)
+		names := parsePiModelNames(cfg)
+		models := parsePiModels(raw, names)
+		byID := make(map[string]ModelChoice, len(models))
+		for _, m := range models {
+			byID[m.ID] = m
+		}
+		wantLabels := map[string]string{
+			"example/vendor/test":       "Vendor Test",
+			"example/simple":            "example/simple",
+			"acme/prefixed-model":       "Acme Prefixed",
+			"acme/acme/double-prefixed": "Double Prefixed",
+			// example's "vendor/test" entry must not leak into a separate "vendor" provider.
+			"vendor/test":        "vendor/test",
+			"builtin/model-a":    "Overridden A",
+			"custom/opaque-ep-1": "Claude Custom",
+			"custom/blank-name":  "custom/blank-name",
+			"Custom/Mixed-Case":  "Mixed Display",
+		}
+		for id, wantLabel := range wantLabels {
+			got, ok := byID[id]
+			if !ok {
+				t.Fatalf("missing model %q in %+v", id, models)
+			}
+			if got.ID != id || got.Label != wantLabel {
+				t.Fatalf("model %q = (ID=%q, Label=%q), want Label=%q", id, got.ID, got.Label, wantLabel)
+			}
+		}
+		if byID["custom/opaque-ep-1"].IconKind != "claude" {
+			t.Fatalf("IconKind = %q, want claude", byID["custom/opaque-ep-1"].IconKind)
+		}
+		if byID["example/vendor/test"].IconKind != "pi" {
+			t.Fatalf("IconKind = %q, want pi", byID["example/vendor/test"].IconKind)
+		}
+	})
+
+	t.Run("unprefixed-entry-takes-precedence-over-prefixed-duplicate", func(t *testing.T) {
+		cfg := []byte(`{
+			"providers": {
+				"acme": {
+					"models": [
+						{"id": "acme/shared", "name": "Prefixed Name"},
+						{"id": "shared", "name": "Exact Name"}
+					]
+				}
+			}
+		}`)
+		names := parsePiModelNames(cfg)
+		models := parsePiModels("acme   shared       32K  4K  no\nacme   acme/shared  32K  4K  no\n", names)
+		if len(models) != 3 {
+			t.Fatalf("models = %+v", models)
+		}
+		if models[1].ID != "acme/shared" || models[1].Label != "Exact Name" {
+			t.Fatalf("models[1] = %+v, want Exact Name", models[1])
+		}
+		if models[2].ID != "acme/acme/shared" || models[2].Label != "Prefixed Name" {
+			t.Fatalf("models[2] = %+v, want Prefixed Name", models[2])
+		}
+	})
+
+	t.Run("corrupt-models-json-falls-back-gracefully", func(t *testing.T) {
+		if names := parsePiModelNames([]byte("{not valid json")); len(names) != 0 {
+			t.Fatalf("corrupt JSON names = %+v, want empty", names)
+		}
+	})
+}
+
+func TestFetchPiModelsReadsModelsJSON(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell fixture")
 	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+set -eu
+[ "$*" = "--list-models" ]
+printf '%s\n' \
+  'provider  model       context  max-out  thinking' \
+  'custom    fast-model  64K      8K       yes' \
+  'custom    raw-model   32K      4K       no'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("env-dir-override", func(t *testing.T) {
+		agentDir := t.TempDir()
+		cfg := `{"providers":{"custom":{"models":[{"id":"fast-model","name":"Fast Synthetic"}]}}}`
+		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+
+		models, err := FetchPiModels(t.Context(), bin)
+		if err != nil {
+			t.Fatalf("FetchPiModels: %v", err)
+		}
+		if len(models) != 3 {
+			t.Fatalf("models = %+v", models)
+		}
+		if models[1].ID != "custom/fast-model" || models[1].Label != "Fast Synthetic" {
+			t.Fatalf("models[1] = %+v, want ID=custom/fast-model Label=Fast Synthetic", models[1])
+		}
+		if models[2].ID != "custom/raw-model" || models[2].Label != "custom/raw-model" {
+			t.Fatalf("models[2] = %+v, want raw fallback", models[2])
+		}
+	})
+
+	t.Run("home-dir-default", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		agentDir := filepath.Join(fakeHome, ".pi", "agent")
+		if err := os.MkdirAll(agentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := `{"providers":{"custom":{"models":[{"id":"fast-model","name":"Home Fast"}]}}}`
+		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PI_CODING_AGENT_DIR", "")
+		t.Setenv("HOME", fakeHome)
+
+		models, err := FetchPiModels(t.Context(), bin)
+		if err != nil {
+			t.Fatalf("FetchPiModels: %v", err)
+		}
+		if len(models) != 3 || models[1].ID != "custom/fast-model" || models[1].Label != "Home Fast" {
+			t.Fatalf("models = %+v, want Home Fast", models)
+		}
+	})
+
+	t.Run("missing-and-corrupt-models-json", func(t *testing.T) {
+		agentDir := t.TempDir()
+		t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+
+		models, err := FetchPiModels(t.Context(), bin)
+		if err != nil {
+			t.Fatalf("missing models.json should not fail FetchPiModels: %v", err)
+		}
+		if len(models) != 3 || models[1].ID != "custom/fast-model" || models[1].Label != "custom/fast-model" {
+			t.Fatalf("missing models.json result = %+v", models)
+		}
+
+		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		models, err = FetchPiModels(t.Context(), bin)
+		if err != nil {
+			t.Fatalf("corrupt models.json should not fail FetchPiModels: %v", err)
+		}
+		if len(models) != 3 || models[1].Label != "custom/fast-model" {
+			t.Fatalf("corrupt models.json result = %+v", models)
+		}
+	})
 }
 
 func TestPiSessionNames(t *testing.T) {
