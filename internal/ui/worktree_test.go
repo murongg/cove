@@ -577,23 +577,23 @@ func TestDeleteLastSessionKeepsWorktreeWithoutPlaceholder(t *testing.T) {
 			}
 
 			// Starting a new chat from the 0-session worktree works cleanly via its '+' button.
-			wantWtDir := wtDir
-			if canon, err := filepath.EvalSymlinks(wtDir); err == nil {
-				wantWtDir = canon
+			wantWtDir := cleanWorktreePath(wtDir)
+			if canon, err := filepath.EvalSymlinks(wantWtDir); err == nil {
+				wantWtDir = filepath.Clean(canon)
 			}
 			addLabel := app.tf("sidebar.newSessionInWorktree", map[string]any{"branch": "alpha"})
 			if err := tester.Click(addLabel); err != nil {
 				t.Fatalf("click new session in empty worktree: %v", err)
 			}
 			tab := app.activeTab()
-			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || tab.TargetWorktreePath != wantWtDir {
+			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || !sameWorktreePath(tab.TargetWorktreePath, wantWtDir) || tab.TargetWorktreePath != filepath.Clean(tab.TargetWorktreePath) {
 				t.Fatalf("expected blank tab targeted at empty worktree %q, got %+v", wantWtDir, tab)
 			}
 			tab.NewPrompt = "Add unit tests"
 			app.createThreadInTab(app.focusedPane(), tab)
 			app.Sync()
 			tester.Frame()
-			if len(app.Threads) != 1 || app.Threads[0].WorktreePath != wantWtDir {
+			if len(app.Threads) != 1 || !sameWorktreePath(app.Threads[0].WorktreePath, wantWtDir) {
 				t.Fatalf("expected 1 new session attached to %q, got %+v", wantWtDir, app.Threads)
 			}
 			if !tester.HasText("Add unit tests") {
@@ -611,7 +611,7 @@ func TestDeleteLastSessionKeepsWorktreeWithoutPlaceholder(t *testing.T) {
 				t.Fatalf("click empty worktree header: %v", err)
 			}
 			tab = app.activeTab()
-			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || tab.TargetWorktreePath != wantWtDir {
+			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || !sameWorktreePath(tab.TargetWorktreePath, wantWtDir) {
 				t.Fatalf("clicking empty worktree header should target %q, got %+v", wantWtDir, tab)
 			}
 
@@ -723,5 +723,40 @@ func TestUpgradeCleansLegacyPlaceholderThreadOnSync(t *testing.T) {
 	}
 	if tester.HasExactText("Claude Code") {
 		t.Fatal("legacy placeholder label 'Claude Code' should no longer appear")
+	}
+}
+
+func TestSyncRepoWorktreesNormalizesPaths(t *testing.T) {
+	wtDir := filepath.Join(t.TempDir(), "alpha")
+	app := NewApp()
+	app.DisableLiveTerminal()
+	defer app.Close()
+	app.Repos = []Repo{{ID: "repo-1", Name: "example/project", Path: t.TempDir(), BaseBranch: "main"}}
+	app.Threads = nil
+
+	// Record with OS-native path, attach a custom sidebar name, then sync with
+	// a slash-formatted porcelain path (as emitted by git on Windows).
+	app.recordRepoWorktree("repo-1", RepoWorktree{Path: wtDir, Branch: "feat/alpha", BaseBranch: "develop"})
+	wtKey := normalizeWorktreeKey("repo-1", wtDir, "feat/alpha")
+	app.WorktreeNames = map[string]string{wtKey: "Custom Alpha"}
+
+	porcelainPath := filepath.ToSlash(wtDir)
+	app.syncRepoWorktrees("repo-1", nil, []git.WorktreeInfo{{Path: porcelainPath, Branch: "feat/alpha"}})
+
+	if len(app.Repos[0].Worktrees) != 1 {
+		t.Fatalf("expected 1 worktree after slash-path sync, got %+v", app.Repos[0].Worktrees)
+	}
+	got := app.Repos[0].Worktrees[0]
+	if got.Path != filepath.Clean(wtDir) {
+		t.Fatalf("expected OS-cleaned path %q, got %q", filepath.Clean(wtDir), got.Path)
+	}
+	if got.BaseBranch != "develop" {
+		t.Fatalf("expected BaseBranch preserved as 'develop', got %q", got.BaseBranch)
+	}
+	if app.WorktreeNames[wtKey] != "Custom Alpha" {
+		t.Fatalf("expected custom worktree name preserved, got %v", app.WorktreeNames)
+	}
+	if !app.removeRepoWorktree("repo-1", porcelainPath) || len(app.Repos[0].Worktrees) != 0 {
+		t.Fatalf("expected removeRepoWorktree to match slash-formatted path, remaining=%+v", app.Repos[0].Worktrees)
 	}
 }

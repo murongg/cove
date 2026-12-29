@@ -146,6 +146,13 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			}
 		}
 		if hasWorktrees {
+			// Normalize Git's forward-slash porcelain paths to OS-native separators
+			// (e.g. C:/... -> C:\... on Windows) before matching and reconciling.
+			for i := range wts {
+				if cleaned := cleanWorktreePath(wts[i].Path); cleaned != "" {
+					wts[i].Path = cleaned
+				}
+			}
 			// Git may report a long Windows path for a checkout saved with an 8.3 name.
 			registered := make(map[string]os.FileInfo, len(wts))
 			for _, wt := range wts {
@@ -224,16 +231,15 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 }
 
 func (a *App) hasWorktreePath(p string) bool {
-	target := filepath.Clean(expandHome(p))
 	for _, r := range a.Repos {
 		for _, wt := range r.Worktrees {
-			if filepath.Clean(expandHome(wt.Path)) == target {
+			if sameWorktreePath(wt.Path, p) {
 				return true
 			}
 		}
 	}
 	for _, th := range a.Threads {
-		if filepath.Clean(expandHome(th.WorktreePath)) == target {
+		if sameWorktreePath(th.WorktreePath, p) {
 			return true
 		}
 	}

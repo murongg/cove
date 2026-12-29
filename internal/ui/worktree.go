@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -17,6 +18,25 @@ func cleanWorktreePath(p string) string {
 		return ""
 	}
 	return filepath.Clean(expandHome(p))
+}
+
+func worktreePathMapKey(p string) string {
+	clean := cleanWorktreePath(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func sameWorktreePath(a, b string) bool {
+	ca, cb := cleanWorktreePath(a), cleanWorktreePath(b)
+	if ca == "" || cb == "" {
+		return ca == cb
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }
 
 func threadWorktreeKey(t *Thread) string {
@@ -35,8 +55,15 @@ func (a *App) recordRepoWorktree(repoID string, wt RepoWorktree) bool {
 	if repo == nil || target == "" {
 		return false
 	}
+	// Normalize non-tilde paths to OS-native separators (e.g. C:/... -> C:\...
+	// on Windows) so tracked paths stay consistent with filepath.Join.
+	storedPath := strings.TrimSpace(wt.Path)
+	if !strings.HasPrefix(storedPath, "~") {
+		storedPath = filepath.Clean(storedPath)
+	}
+	wt.Path = storedPath
 	for i := range repo.Worktrees {
-		if cleanWorktreePath(repo.Worktrees[i].Path) != target {
+		if !sameWorktreePath(repo.Worktrees[i].Path, wt.Path) {
 			continue
 		}
 		changed := false
@@ -69,7 +96,7 @@ func (a *App) removeRepoWorktree(repoID, wtPath string) bool {
 	}
 	before := len(repo.Worktrees)
 	repo.Worktrees = slices.DeleteFunc(repo.Worktrees, func(wt RepoWorktree) bool {
-		return cleanWorktreePath(wt.Path) == target
+		return sameWorktreePath(wt.Path, wtPath)
 	})
 	return len(repo.Worktrees) != before
 }
@@ -111,58 +138,62 @@ func (a *App) syncRepoWorktrees(repoID string, paths map[string]string, listed [
 	if repo == nil {
 		return false
 	}
-	resolveAlias := func(raw string) string {
+	resolveAliasKey := func(raw string) string {
 		expanded := expandHome(raw)
 		if resolved, ok := paths[expanded]; ok && resolved != "" {
-			return cleanWorktreePath(resolved)
+			return worktreePathMapKey(resolved)
 		}
-		return cleanWorktreePath(raw)
+		return worktreePathMapKey(raw)
 	}
 	existingBase := make(map[string]string, len(repo.Worktrees))
 	for _, wt := range repo.Worktrees {
-		if p := resolveAlias(wt.Path); p != "" && wt.BaseBranch != "" {
-			existingBase[p] = wt.BaseBranch
+		if k := resolveAliasKey(wt.Path); k != "" && wt.BaseBranch != "" {
+			existingBase[k] = wt.BaseBranch
 		}
 	}
 	for _, th := range a.Threads {
 		if th.RepoID == repoID && th.isWorktree() && th.BaseBranch != "" {
-			if p := resolveAlias(th.WorktreePath); p != "" && existingBase[p] == "" {
-				existingBase[p] = th.BaseBranch
+			if k := resolveAliasKey(th.WorktreePath); k != "" && existingBase[k] == "" {
+				existingBase[k] = th.BaseBranch
 			}
 		}
 	}
 
-	listedByClean := make(map[string]git.WorktreeInfo, len(listed))
+	listedByKey := make(map[string]git.WorktreeInfo, len(listed))
 	listedOrder := make([]string, 0, len(listed))
 	for _, wt := range listed {
-		p := cleanWorktreePath(wt.Path)
-		if p == "" {
+		clean := cleanWorktreePath(wt.Path)
+		if clean == "" {
 			continue
 		}
-		if _, dup := listedByClean[p]; !dup {
-			listedOrder = append(listedOrder, p)
+		wt.Path = clean
+		k := worktreePathMapKey(clean)
+		if _, dup := listedByKey[k]; !dup {
+			listedOrder = append(listedOrder, k)
 		}
-		listedByClean[p] = wt
+		listedByKey[k] = wt
 	}
 
 	next := make([]RepoWorktree, 0, len(listedOrder))
 	added := make(map[string]bool, len(listedOrder))
-	makeEntry := func(wt git.WorktreeInfo, clean string) RepoWorktree {
-		base := existingBase[clean]
+	makeEntry := func(wt git.WorktreeInfo, mapKey string) RepoWorktree {
+		base := existingBase[mapKey]
 		if base == "" && !repo.NonGit {
 			base = repo.BaseBranch
 		}
+		// wt.Path is already cleaned to OS-native separators above so
+		// Windows forward-slash porcelain paths never diverge from filepath.Join.
 		return RepoWorktree{Path: wt.Path, Branch: wt.Branch, BaseBranch: base}
 	}
 
 	// Keep previously tracked worktrees in their existing sidebar order so
 	// refreshing or deleting a session never causes rows to jump around.
 	for _, old := range repo.Worktrees {
-		p := resolveAlias(old.Path)
-		if p == "" || added[p] {
+		k := resolveAliasKey(old.Path)
+		if k == "" || added[k] {
 			continue
 		}
-		if wt, ok := listedByClean[p]; ok {
+		if wt, ok := listedByKey[k]; ok {
 			oldKey := normalizeWorktreeKey(repoID, old.Path, old.Branch)
 			newKey := normalizeWorktreeKey(repoID, wt.Path, wt.Branch)
 			if oldKey != newKey {
@@ -181,19 +212,19 @@ func (a *App) syncRepoWorktrees(repoID string, paths map[string]string, listed [
 					delete(a.WorktreeCardCollapsed, oldKey)
 				}
 			}
-			next = append(next, makeEntry(wt, p))
-			added[p] = true
+			next = append(next, makeEntry(wt, k))
+			added[k] = true
 		} else if a.removingWorktrees[normalizeWorktreeKey(repoID, old.Path, old.Branch)] {
 			next = append(next, old)
-			added[p] = true
+			added[k] = true
 		}
 	}
-	for _, p := range listedOrder {
-		if added[p] {
+	for _, k := range listedOrder {
+		if added[k] {
 			continue
 		}
-		next = append(next, makeEntry(listedByClean[p], p))
-		added[p] = true
+		next = append(next, makeEntry(listedByKey[k], k))
+		added[k] = true
 	}
 
 	changed := !slices.Equal(repo.Worktrees, next)
@@ -205,8 +236,8 @@ func (a *App) syncRepoWorktrees(repoID string, paths map[string]string, listed [
 		}
 	}
 	for _, old := range repo.Worktrees {
-		p := resolveAlias(old.Path)
-		if added[p] {
+		k := resolveAliasKey(old.Path)
+		if added[k] {
 			continue
 		}
 		key := normalizeWorktreeKey(repoID, old.Path, old.Branch)
@@ -224,7 +255,7 @@ func (a *App) syncRepoWorktrees(repoID string, paths map[string]string, listed [
 		if th.RepoID != repoID || !a.isLegacyPlaceholderThread(th) {
 			continue
 		}
-		if !added[cleanWorktreePath(th.WorktreePath)] {
+		if !added[worktreePathMapKey(th.WorktreePath)] {
 			continue
 		}
 		if removed == nil {
