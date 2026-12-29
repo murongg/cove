@@ -498,8 +498,19 @@ func (a *App) syncAgentEvent(th *Thread, msg *Message, kind agent.EventKind) {
 		a.sig.streamFrame.Start()
 		return
 	case agent.EventToolStart, agent.EventToolEnd,
-		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan, agent.EventTurnCompleted:
+		agent.EventToolDiscard, agent.EventStatus, agent.EventPlan:
 		bumpSig(msg.activityRev)
+	case agent.EventTurnCompleted:
+		// Flush buffered text and flip doneSig immediately so markdown.Stream
+		// finishes revealing and message actions appear even when EventDone is
+		// deferred by long-running background tasks.
+		if msg != nil {
+			msg.syncSignals()
+			bumpSig(msg.activityRev)
+		}
+		bumpSig(th.turnRev)
+		bumpSig(th.outputRev)
+		return
 	case agent.EventLog:
 		bumpSig(th.terminalRev)
 	case agent.EventSession:

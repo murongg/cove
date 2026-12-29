@@ -2339,7 +2339,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 
 			hasText := strings.TrimSpace(displayText) != "" || qCard != nil || len(m.LiveQuestions) > 0
 			if !m.ThinkingLive && hasText {
-				canRetry := tab.edit == nil && isLast && t.Status != StatusRunning && lastUserPrompt(t) != ""
+				canRetry := tab.edit == nil && isLast && (t.Status != StatusRunning || t.monitoringTasks()) && lastUserPrompt(t) != ""
 				actions := ui.Row().Key("msg-act-"+m.ID).Style(
 					style.Gap(4),
 					style.Align(style.Center),
@@ -2438,7 +2438,7 @@ func (a *App) renderMessage(pal components.Palette, pane *ChatPane, tab *ChatTab
 				a.renderCreatedPRRow(pal, pr)
 			})
 
-			if tab.edit == nil && isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && t.Status != StatusRunning {
+			if tab.edit == nil && isLast && !m.ThinkingLive && len(m.Suggestions) > 0 && t != nil && (t.Status != StatusRunning || t.monitoringTasks()) {
 				a.renderPromptSuggestions(pal, pane, tab, t, m)
 			}
 		})
@@ -2802,9 +2802,6 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		_ = m.ensureDoneSig().Get()
 		_ = a.sig.locale.Get()
 		trackRev(&t.turnRev)
-		if m.activityComplete && m.ThinkingLive && len(t.tasks) > 0 {
-			return a.t("chat.monitoringTasks")
-		}
 		if !m.ThinkingLive {
 			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
 		}

@@ -387,3 +387,282 @@ func TestResumedSessionTimers(t *testing.T) {
 		t.Fatal("resumed chat retained an old worker's timers")
 	}
 }
+
+func TestReplyCompletesWithBackgroundTasks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		locale string
+	}{
+		{"light-en", false, "en"},
+		{"dark-zh", true, "zh-Hans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer a.Close()
+			th := a.activeThread()
+			th.IsDemo, th.Provider, th.Status = false, ProviderClaude, StatusRunning
+			th.StartedAt = time.Now().Add(-5 * time.Second)
+			userMsg := &Message{ID: "mock-user", IsUser: true, Text: "Start the mock worker in the background."}
+			m := &Message{ID: "mock-reply", ThinkingLive: true}
+			th.Messages, th.runningMessage = []*Message{userMsg, m}, m
+			stopped := make(chan string, 1)
+			th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{})).WithTaskStop(func(id string) bool {
+				stopped <- id
+				return true
+			})
+			a.Sync()
+			tester.Frame()
+
+			finalParagraph := "The mock worker is now running in the background and will report back when finished."
+			for _, ev := range []agent.Event{
+				{Kind: agent.EventToolStart, ToolKind: "command", ToolID: "mock-bg-tool", ToolCommand: "mock-worker --watch", ToolSummary: "Start mock worker"},
+				{Kind: agent.EventToolEnd, ToolID: "mock-bg-tool", ToolDetail: "started pid 4242"},
+				{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", ToolID: "mock-bg-tool", Label: "mock-worker --watch"}}},
+				{Kind: agent.EventText, Text: "I launched the background command.\n\n" + finalParagraph},
+				{Kind: agent.EventUsage, Usage: &agent.UsageStats{TotalTokens: 1234}},
+				{Kind: agent.EventTurnCompleted},
+			} {
+				a.applyAgentEvent(th, m, ev, nil, false)
+			}
+
+			if m.ThinkingLive {
+				t.Fatal("expected ThinkingLive=false after EventTurnCompleted while background tasks run")
+			}
+			if !m.activityComplete {
+				t.Fatal("expected activityComplete=true after EventTurnCompleted")
+			}
+			if m.WorkDuration == "" {
+				t.Fatal("expected WorkDuration to be settled on EventTurnCompleted")
+			}
+			if !m.ensureDoneSig().Peek() {
+				t.Fatal("expected doneSig=true after EventTurnCompleted")
+			}
+			if th.Status != StatusRunning || !th.monitoringTasks() || len(th.tasks) != 1 {
+				t.Fatalf("expected thread to keep monitoring background task: status=%v monitoring=%v tasks=%d", th.Status, th.monitoringTasks(), len(th.tasks))
+			}
+
+			// Allow markdown reveal to finish after doneSig flips true.
+			tester.Advance(time.Second)
+
+			if tester.HasText(a.t("chat.monitoringTasks")) {
+				t.Fatal("work status bar should not keep showing monitoringTasks after EventTurnCompleted")
+			}
+			wantWorked := a.tf("chat.workedFor", map[string]any{"duration": m.WorkDuration})
+			if !tester.HasText(wantWorked) {
+				t.Fatalf("expected settled work duration %q to be visible", wantWorked)
+			}
+			for _, label := range []string{
+				a.t("chat.copyResponse"),
+				a.t("relay.open"),
+				a.t("chat.retryResponse"),
+			} {
+				if _, found := tester.Find(label); !found {
+					t.Errorf("expected action button %q to be visible while background tasks run", label)
+				}
+			}
+			tasksBtn := a.tf("chat.backgroundTasks", map[string]any{"count": 1})
+			if !tester.HasText(tasksBtn) {
+				t.Fatalf("expected background task panel %q to remain visible", tasksBtn)
+			}
+
+			// Clicking Copy works immediately while background tasks are still running.
+			if err := tester.Click(a.t("chat.copyResponse")); err != nil {
+				t.Fatalf("click copy: %v", err)
+			}
+			tester.Frame()
+			if !tester.HasText(a.t("common.copied")) {
+				t.Fatal("expected Copy button to confirm copied state")
+			}
+
+			// Background tasks panel remains interactive.
+			if err := tester.Click(tasksBtn); err != nil {
+				t.Fatalf("open tasks panel: %v", err)
+			}
+			tester.Frame()
+			if !tester.HasText("Start mock worker") || !tester.HasText(a.t("chat.stopTask")) {
+				t.Fatal("expected expanded background task row and stop button")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "reply-complete-bg-tasks-"+tc.name+".png"), tester.Image())
+			}
+
+			// Switching away to another thread and coming back must NOT replay reveal animation.
+			other := &Thread{ID: "th-other-429", RepoID: th.RepoID, Title: "Other thread", Provider: ProviderClaude, Status: StatusReady, Messages: []*Message{{ID: "other-msg", Text: "Other conversation."}}}
+			a.Threads = append(a.Threads, other)
+			a.selectThread(other.ID)
+			a.Sync()
+			tester.Frame()
+			if !tester.HasText("Other conversation.") {
+				t.Fatal("expected switched thread to render")
+			}
+			a.selectThread(th.ID)
+			a.Sync()
+			// Single frame without advancing clock: completed message must render immediately.
+			tester.Frame()
+			if !tester.HasText(finalParagraph) {
+				t.Fatal("returning to completed reply with active background tasks replayed streaming reveal")
+			}
+			if _, found := tester.Find(a.t("relay.open")); !found {
+				t.Fatal("expected action bar to stay immediately visible after returning to thread")
+			}
+
+			// Eventual EventDone settles the thread cleanly without overwriting frozen duration.
+			frozenDuration := m.WorkDuration
+			a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
+			a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventDone}, nil, false)
+			tester.Frame()
+			if th.Status != StatusReady || th.RunHandle != nil || th.runningMessage != nil || len(th.tasks) != 0 {
+				t.Fatalf("expected clean EventDone teardown: status=%v handle=%v tasks=%d", th.Status, th.RunHandle != nil, len(th.tasks))
+			}
+			if m.WorkDuration != frozenDuration {
+				t.Fatalf("WorkDuration changed on EventDone: got %q want %q", m.WorkDuration, frozenDuration)
+			}
+		})
+	}
+}
+
+func TestAutonomousFollowUpAfterBackgroundTaskTurnCompleted(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.Status = false, ProviderClaude, StatusRunning
+	th.StartedAt = time.Now().Add(-3 * time.Second)
+	m1 := &Message{ID: "mock-turn-1", ThinkingLive: true}
+	th.Messages, th.runningMessage = []*Message{{ID: "mock-u-1", IsUser: true, Text: "Run mock build in background"}, m1}, m1
+	th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+	a.Sync()
+	tester.Frame()
+
+	for _, ev := range []agent.Event{
+		{Kind: agent.EventToolStart, ToolKind: "command", ToolID: "bg-tool", ToolCommand: "mock-build", ToolSummary: "Run mock build"},
+		{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", ToolID: "bg-tool", Label: "mock-build"}}},
+		{Kind: agent.EventText, Text: "Started background build."},
+		{Kind: agent.EventTurnCompleted},
+	} {
+		a.applyAgentEvent(th, th.runningMessage, ev, nil, false)
+	}
+	if m1.ThinkingLive || !m1.activityComplete || len(th.Messages) != 2 {
+		t.Fatalf("unexpected Turn 1 completion state: live=%v complete=%v msgs=%d", m1.ThinkingLive, m1.activityComplete, len(th.Messages))
+	}
+
+	// Background task tool updates and exit belong to m1, not a new message.
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolUpdate, ToolID: "bg-tool", ToolDetail: "building..."}, nil, false)
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventToolEnd, ToolID: "bg-tool", ToolDetail: "build ok"}, nil, false)
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventBackgroundTasks}, nil, false)
+	if len(th.Messages) != 2 || m1.Tools.Items[0].Detail != "build ok" {
+		t.Fatalf("background tool update corrupted messages: len=%d detail=%q", len(th.Messages), m1.Tools.Items[0].Detail)
+	}
+
+	// Autonomous follow-up turn emitted on the same live subprocess starts a fresh message.
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventThinking, Text: "Reviewing build result"}, nil, false)
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventText, Text: "The background build succeeded."}, nil, false)
+	if len(th.Messages) != 3 {
+		t.Fatalf("expected autonomous follow-up to append a new assistant message, got %d messages", len(th.Messages))
+	}
+	m2 := th.Messages[2]
+	if th.runningMessage != m2 || !m2.ThinkingLive {
+		t.Fatalf("expected m2 to be live runningMessage, got live=%v", m2.ThinkingLive)
+	}
+	if m1.Text != "Started background build." || m2.Text != "The background build succeeded." {
+		t.Fatalf("unexpected message texts: m1=%q m2=%q", m1.Text, m2.Text)
+	}
+
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+	a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventDone}, nil, false)
+	tester.Advance(time.Second)
+
+	if m2.ThinkingLive || !m2.activityComplete || th.Status != StatusReady || th.RunHandle != nil || th.runningMessage != nil {
+		t.Fatalf("expected clean completion after autonomous turn: m2Live=%v status=%v", m2.ThinkingLive, th.Status)
+	}
+	if !tester.HasText("Started background build.") || !tester.HasText("The background build succeeded.") {
+		t.Fatal("expected both Turn 1 and autonomous follow-up replies to remain rendered")
+	}
+}
+
+func TestStopOrErrorWhileMonitoringBackgroundTasks(t *testing.T) {
+	t.Run("stop", func(t *testing.T) {
+		a, tester := newHeadlessApp(false, "en")
+		defer a.Close()
+		th := a.activeThread()
+		th.IsDemo, th.Provider, th.Status = false, ProviderClaude, StatusRunning
+		m := &Message{ID: "mock-reply", ThinkingLive: true}
+		th.Messages, th.runningMessage = []*Message{{ID: "mock-u", IsUser: true, Text: "Start worker"}, m}, m
+		cancelled := false
+		th.RunHandle = agent.NewRunHandle(func() { cancelled = true }, make(chan struct{}))
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", Label: "worker"}}}, nil, false)
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventText, Text: "Worker started."}, nil, false)
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+		a.Sync()
+		tester.Frame()
+
+		a.stopThreadRun(th, nil)
+		tester.Frame()
+		if !cancelled || th.Status != StatusReady || th.RunHandle != nil || len(th.tasks) != 0 {
+			t.Fatalf("expected stop to cancel background run cleanly: cancelled=%v status=%v tasks=%d", cancelled, th.Status, len(th.tasks))
+		}
+		if m.Text != "Worker started." {
+			t.Fatalf("stop altered completed reply text: %q", m.Text)
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		a, tester := newHeadlessApp(false, "en")
+		defer a.Close()
+		th := a.activeThread()
+		th.IsDemo, th.Provider, th.Status = false, ProviderClaude, StatusRunning
+		m := &Message{ID: "mock-reply", ThinkingLive: true}
+		th.Messages, th.runningMessage = []*Message{{ID: "mock-u", IsUser: true, Text: "Start worker"}, m}, m
+		th.RunHandle = agent.NewRunHandle(func() {}, make(chan struct{}))
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", Label: "worker"}}}, nil, false)
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventText, Text: "Worker started."}, nil, false)
+		a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+		a.Sync()
+		tester.Frame()
+
+		a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventError, Err: "mock background process exited"}, nil, false)
+		a.applyAgentEvent(th, th.runningMessage, agent.Event{Kind: agent.EventDone}, nil, false)
+		tester.Frame()
+		if th.Status != StatusReady || th.RunHandle != nil || len(th.tasks) != 0 {
+			t.Fatalf("expected error+done to settle thread: status=%v tasks=%d", th.Status, len(th.tasks))
+		}
+		if !tester.HasText("mock background process exited") {
+			t.Fatal("expected background error to be rendered")
+		}
+	})
+}
+
+func TestRetryWhileMonitoringBackgroundTasks(t *testing.T) {
+	a, tester := newHeadlessApp(false, "en")
+	defer a.Close()
+	th := a.activeThread()
+	th.IsDemo, th.Provider, th.Status = false, ProviderClaude, StatusRunning
+	m := &Message{ID: "mock-reply", ThinkingLive: true}
+	th.Messages, th.runningMessage = []*Message{{ID: "mock-u", IsUser: true, Text: "Check mock status"}, m}, m
+	steered := ""
+	cancelled := false
+	th.RunHandle = agent.NewRunHandle(func() { cancelled = true }, make(chan struct{})).
+		WithSteer(func(prompt string, _ []string) bool {
+			steered = prompt
+			return true
+		})
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventBackgroundTasks, Tasks: []agent.BackgroundTask{{ID: "bg-1", Label: "worker"}}}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventText, Text: "Mock status reply."}, nil, false)
+	a.applyAgentEvent(th, m, agent.Event{Kind: agent.EventTurnCompleted}, nil, false)
+	a.Sync()
+	tester.Advance(time.Second)
+
+	if err := tester.Click(a.t("chat.retryResponse")); err != nil {
+		t.Fatalf("click retry: %v", err)
+	}
+	tester.Frame()
+	if cancelled {
+		t.Fatal("retry should steer without cancelling background tasks")
+	}
+	if steered != "Check mock status" {
+		t.Fatalf("expected retry to steer last prompt, got %q", steered)
+	}
+	if len(th.tasks) != 1 || len(th.Messages) != 4 {
+		t.Fatalf("expected background task preserved and follow-up appended: tasks=%d msgs=%d", len(th.tasks), len(th.Messages))
+	}
+}

@@ -1312,13 +1312,34 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				a.publishRemoteEvent("question.updated", map[string]string{"thread_id": th.ID})
 			case agent.EventApproval:
 				a.publishRemoteEvent("approval.requested", map[string]string{"thread_id": th.ID})
-			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError:
+			case agent.EventToolStart, agent.EventToolEnd, agent.EventToolDiscard, agent.EventPlan, agent.EventStatus, agent.EventError, agent.EventTurnCompleted:
 				a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 			}
 		}
 		a.syncAgentEvent(th, msg, ev.Kind)
 	}()
 	wasMonitoring := th.monitoringTasks()
+	// When a live provider stays attached after EventTurnCompleted to monitor
+	// background tasks or timers, a task completion or timer wakeup can trigger
+	// an autonomous follow-up turn without a user prompt. Start a fresh assistant
+	// message so the already-completed reply stays frozen and intact.
+	if th != nil && msg != nil && msg == th.runningMessage &&
+		!msg.ThinkingLive && msg.activityComplete && th.RunHandle != nil &&
+		startsAutonomousTurn(msg, ev) {
+		next := &Message{ID: a.nextID("msg-a"), CreatedAt: time.Now(), ThinkingLive: true}
+		th.Messages = append(th.Messages, next)
+		th.runningMessage = next
+		msg = next
+		now := time.Now()
+		th.StartedAt = now
+		th.Elapsed = "0m 00s"
+		th.lastActivity = now
+		if a.canSyncSignals() {
+			bumpSig(th.turnRev)
+			bumpSig(th.outputRev)
+		}
+		a.publishRemoteEvent("message.created", map[string]string{"thread_id": th.ID})
+	}
 	if !th.StartedAt.IsZero() {
 		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 	}
@@ -1750,7 +1771,11 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		th.updateTasks(msg, ev.Tasks)
 		a.publishRemoteEvent("thread.updated", map[string]string{"thread_id": th.ID})
 	case agent.EventTurnCompleted:
-		msg.completeActivity()
+		// Turn completion is decoupled from process/background-task lifetime:
+		// finish the assistant reply immediately so streaming reveal settles,
+		// elapsed duration freezes, and message actions appear while background
+		// tasks continue tracking until EventDone.
+		msg.completeTurn(th.StartedAt)
 		a.invalidateLocalImageChecks()
 
 	case agent.EventDone:
@@ -1765,26 +1790,8 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 			msg.handoff = nil
 		}
 		msg.finishStream()
-		if len(msg.PlanSteps) > 0 {
-			allDone := true
-			for _, st := range msg.PlanSteps {
-				if st.Status != "done" && st.Status != "skipped" {
-					allDone = false
-					break
-				}
-			}
-			if allDone {
-				msg.PlanOpen = false
-			}
-		}
-		if !th.StartedAt.IsZero() && msg.WorkDuration == "" {
-			sec := max(1, int(time.Since(th.StartedAt).Seconds()))
-			if sec >= 60 {
-				msg.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
-			} else {
-				msg.WorkDuration = fmt.Sprintf("%ds", sec)
-			}
-		}
+		msg.collapseCompletedPlan()
+		msg.settleDuration(th.StartedAt)
 		th.finishGoalTurn()
 		th.RunHandle = nil
 		th.runningMessage = nil
@@ -1924,12 +1931,89 @@ func (m *Message) clearAgentRequests() {
 	}
 }
 
-func (m *Message) finishOutput() {
+func (m *Message) hasToolID(id string) bool {
+	if m == nil || m.Tools == nil || id == "" {
+		return false
+	}
+	for _, it := range m.Tools.Items {
+		if it.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func startsAutonomousTurn(msg *Message, ev agent.Event) bool {
+	switch ev.Kind {
+	case agent.EventText:
+		return ev.Text != ""
+	case agent.EventThinking:
+		return strings.TrimSpace(ev.Text) != ""
+	case agent.EventToolStart, agent.EventToolEnd:
+		// Existing tool IDs belong to the completed turn (e.g., a background task exiting).
+		return ev.ToolID == "" || !msg.hasToolID(ev.ToolID)
+	case agent.EventApproval:
+		return true
+	case agent.EventQuestions:
+		return len(ev.Questions) > 0
+	case agent.EventPlan:
+		return len(ev.PlanSteps) > 0
+	default:
+		return false
+	}
+}
+
+func (m *Message) settleDuration(startedAt time.Time) {
+	if !startedAt.IsZero() && m.WorkDuration == "" {
+		sec := max(1, int(time.Since(startedAt).Seconds()))
+		if sec >= 60 {
+			m.WorkDuration = fmt.Sprintf("%dm %ds", sec/60, sec%60)
+		} else {
+			m.WorkDuration = fmt.Sprintf("%ds", sec)
+		}
+	}
+}
+
+func (m *Message) collapseCompletedPlan() {
+	if len(m.PlanSteps) == 0 {
+		return
+	}
+	for _, st := range m.PlanSteps {
+		if st.Status != "done" && st.Status != "skipped" {
+			return
+		}
+	}
+	m.PlanOpen = false
+}
+
+// completeTurn marks the reply complete once the provider emits EventTurnCompleted.
+// Still-running tool rows are intentionally left untouched here because some
+// providers (Codex, OpenCode) emit EventBackgroundTasks right after
+// EventTurnCompleted, and Thread.updateTasks clears them without marking them stopped.
+func (m *Message) completeTurn(startedAt time.Time) {
+	wasLive := m.ThinkingLive
 	m.textBlocks = nil
 	m.ThinkingLive = false
 	m.completeActivity()
-	m.WorkOpen = false
-	m.WorkLiveCollapsed = false
+	if wasLive {
+		m.WorkOpen = false
+		m.WorkLiveCollapsed = false
+	}
+	m.collapseCompletedPlan()
+	m.settleDuration(startedAt)
+}
+
+func (m *Message) finishOutput() {
+	wasLive := m.ThinkingLive
+	m.textBlocks = nil
+	m.ThinkingLive = false
+	m.completeActivity()
+	// Preserve WorkOpen if the user manually expanded the work log between
+	// EventTurnCompleted and EventDone.
+	if wasLive {
+		m.WorkOpen = false
+		m.WorkLiveCollapsed = false
+	}
 	if m.Tools == nil {
 		return
 	}
