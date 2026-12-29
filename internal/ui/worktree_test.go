@@ -51,9 +51,12 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 			if app.threadByID("empty") != nil || app.focusedPane().threadTabIndex("empty") >= 0 {
 				t.Fatal("empty missing worktree or its tab survived refresh")
 			}
-			if len(app.Threads) != 4 || app.threadByID("history") == nil || app.threadByID("busy") == nil ||
+			if len(app.Threads) != 3 || app.threadByID("history") == nil || app.threadByID("busy") == nil ||
 				app.activeTab().ThreadID != "draft" || app.activeTab().ComposerInput != "unfinished" {
-				t.Fatal("refresh lost a protected session or failed to import the live worktree")
+				t.Fatal("refresh lost a protected session or injected a placeholder thread")
+			}
+			if len(app.Repos[0].Worktrees) != 1 || app.Repos[0].Worktrees[0].Branch != "live" {
+				t.Fatalf("refresh failed to track live worktree on repo: %+v", app.Repos[0].Worktrees)
 			}
 			if !tester.HasExactText(tc.badge) || len(app.existingWorktreesForRepo("repo")) != 1 {
 				t.Fatal("missing worktrees should be labeled and excluded from new sessions")
@@ -72,7 +75,7 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 			app.refreshRepoWorktrees(app.Repos[0])
 			frameUntil(t, tester, "recovered worktree", func() bool { return !app.threadByID("history").worktreeMissing })
 			app.diffRefreshWG.Wait()
-			if len(app.Threads) != 4 || len(app.threadByID("history").Messages) != 1 {
+			if len(app.Threads) != 3 || len(app.threadByID("history").Messages) != 1 {
 				t.Fatalf("restoring the checkout duplicated or lost its history: %+v", app.existingWorktreesForRepo("repo"))
 			}
 			tester.Frame()
@@ -84,7 +87,7 @@ func TestRefreshMissingWorktrees(t *testing.T) {
 				t.Fatal(err)
 			}
 			frameUntil(t, tester, "removed worktree to disappear from sidebar", func() bool {
-				return len(app.Threads) == 3 && !tester.HasExactText("live")
+				return len(app.Threads) == 3 && len(app.Repos[0].Worktrees) == 1 && !tester.HasExactText("live")
 			})
 			app.diffRefreshWG.Wait()
 			runSyntheticGit(t, root, "show-ref", "--verify", "refs/heads/live")
@@ -456,5 +459,269 @@ func TestDeleteWorktreeReconcilesNestedWorktrees(t *testing.T) {
 	kept := app.threadByID("history-sub")
 	if kept == nil || !kept.worktreeMissing || len(kept.Messages) != 1 {
 		t.Fatalf("nested worktree with history should be preserved and marked missing, got %+v", kept)
+	}
+}
+
+func TestDeleteLastSessionKeepsWorktreeWithoutPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locale string
+		dark   bool
+	}{
+		{"light-en", "en", false},
+		{"dark-zh", "zh-Hans", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "project")
+			initSynthGitRepo(t, root, "main")
+			wtDir := filepath.Join(t.TempDir(), "alpha")
+			runSyntheticGit(t, root, "worktree", "add", "-b", "feat/alpha", wtDir, "main")
+
+			prefsPath := filepath.Join(t.TempDir(), "preferences.json")
+			app, tester := newHeadlessApp(tc.dark, tc.locale)
+			defer app.Close()
+			app.PrefsPath = prefsPath
+			app.Repos = []Repo{{ID: "repo-1", Name: "example/project", Path: root, BaseBranch: "main"}}
+			app.Threads = []*Thread{{
+				ID:           "th-alpha",
+				RepoID:       "repo-1",
+				Title:        "Investigate auth bug",
+				Branch:       "feat/alpha",
+				BaseBranch:   "main",
+				WorktreePath: wtDir,
+				Workspace:    WorkspaceWorktree,
+				Provider:     ProviderClaude,
+				ModelLabel:   "Claude Code",
+				Status:       StatusReady,
+				Messages:     []*Message{{ID: "m1", IsUser: true, Text: "Check login handler"}},
+			}}
+			app.resetChatPanes()
+			app.Sync()
+			tester.Frame()
+
+			// Delete the only session in feat/alpha via the 2-step sidebar quick-remove button.
+			rmLabel := app.tf("sidebar.removeSession", map[string]any{"title": "Investigate auth bug"})
+			if err := tester.Click(rmLabel); err != nil {
+				t.Fatalf("arm remove last session: %v", err)
+			}
+			if err := tester.Click(rmLabel); err != nil {
+				t.Fatalf("confirm remove last session: %v", err)
+			}
+			tester.Frame()
+
+			if len(app.Threads) != 0 {
+				t.Fatalf("expected 0 threads after deleting last session, got %d", len(app.Threads))
+			}
+			if !tester.HasExactText("alpha") {
+				t.Fatalf("worktree 'alpha' disappeared from sidebar after deleting its last session")
+			}
+			if tester.HasExactText("Claude Code") {
+				t.Fatalf("unexpected synthetic 'Claude Code' placeholder appeared after deleting last session")
+			}
+
+			// Refreshing the repository from disk must keep 'alpha' visible and MUST NOT
+			// inject a synthetic placeholder session.
+			if err := tester.Click(app.tf("sidebar.syncRepo", map[string]any{"name": "example/project"})); err != nil {
+				t.Fatalf("click syncRepo: %v", err)
+			}
+			frameUntil(t, tester, "repo sync completes", func() bool {
+				return len(app.Repos[0].Branches) > 0
+			})
+			tester.Frame()
+
+			if len(app.Threads) != 0 {
+				t.Fatalf("repo sync injected synthetic placeholder thread(s): %+v", app.Threads)
+			}
+			if !tester.HasExactText("alpha") {
+				t.Fatalf("worktree 'alpha' missing from sidebar after repo sync")
+			}
+			if tester.HasExactText("Claude Code") {
+				t.Fatalf("repo sync surfaced a fake 'Claude Code' placeholder session")
+			}
+
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "cove-empty-worktree-"+tc.name+".png"), tester.Image())
+			}
+
+			// Status filters (Waiting / Running) must hide 0-session worktrees and empty projects,
+			// while switching back to All shows 'alpha' again.
+			for _, filterKey := range []string{"sidebar.filterWaiting", "sidebar.filterRunning"} {
+				if err := tester.Click(app.t(filterKey)); err != nil {
+					t.Fatalf("click %s: %v", filterKey, err)
+				}
+				if tester.HasExactText("alpha") || tester.HasExactText("example/project") {
+					t.Fatalf("0-session worktree/project should be hidden under %s", filterKey)
+				}
+			}
+			if err := tester.Click(app.t("sidebar.filterAll")); err != nil {
+				t.Fatalf("click filterAll: %v", err)
+			}
+			if !tester.HasExactText("alpha") {
+				t.Fatalf("worktree 'alpha' did not reappear under All filter")
+			}
+
+			// Restart persistence: saving and reloading keeps the 0-session worktree without placeholders.
+			loaded, err := config.Load(prefsPath)
+			if err != nil {
+				t.Fatalf("config.Load: %v", err)
+			}
+			reloaded, reloadedTester := newHeadlessApp(tc.dark, tc.locale)
+			defer reloaded.Close()
+			reloaded.ApplyPreferences(prefsPath, loaded)
+			reloadedTester.Frame()
+			if len(reloaded.Threads) != 0 {
+				t.Fatalf("reloaded app unexpectedly has %d threads", len(reloaded.Threads))
+			}
+			if !reloadedTester.HasExactText("alpha") {
+				t.Fatalf("reloaded app lost 0-session worktree 'alpha'")
+			}
+
+			// Starting a new chat from the 0-session worktree works cleanly via its '+' button.
+			wantWtDir := wtDir
+			if canon, err := filepath.EvalSymlinks(wtDir); err == nil {
+				wantWtDir = canon
+			}
+			addLabel := app.tf("sidebar.newSessionInWorktree", map[string]any{"branch": "alpha"})
+			if err := tester.Click(addLabel); err != nil {
+				t.Fatalf("click new session in empty worktree: %v", err)
+			}
+			tab := app.activeTab()
+			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || tab.TargetWorktreePath != wantWtDir {
+				t.Fatalf("expected blank tab targeted at empty worktree %q, got %+v", wantWtDir, tab)
+			}
+			tab.NewPrompt = "Add unit tests"
+			app.createThreadInTab(app.focusedPane(), tab)
+			app.Sync()
+			tester.Frame()
+			if len(app.Threads) != 1 || app.Threads[0].WorktreePath != wantWtDir {
+				t.Fatalf("expected 1 new session attached to %q, got %+v", wantWtDir, app.Threads)
+			}
+			if !tester.HasText("Add unit tests") {
+				t.Fatalf("new session not rendered under worktree 'alpha'")
+			}
+
+			// Clicking the 0-session worktree header directly also opens a new session tab for it.
+			app.deleteSessionOnly(app.Threads[0].ID)
+			app.Sync()
+			tester.Frame()
+			if len(app.Threads) != 0 || !tester.HasExactText("alpha") {
+				t.Fatalf("expected 0 sessions with worktree 'alpha' still visible")
+			}
+			if err := tester.Click("alpha"); err != nil {
+				t.Fatalf("click empty worktree header: %v", err)
+			}
+			tab = app.activeTab()
+			if tab == nil || tab.NewSessionMode != NewSessionExistingWorktree || tab.TargetWorktreePath != wantWtDir {
+				t.Fatalf("clicking empty worktree header should target %q, got %+v", wantWtDir, tab)
+			}
+
+			// Delete the 0-session worktree itself via its trash action.
+			delAction := app.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": "alpha"})
+			if err := tester.Click(delAction); err != nil {
+				t.Fatalf("click delete empty worktree: %v", err)
+			}
+			frameUntil(t, tester, "empty worktree removal inspection", func() bool {
+				return app.ConfirmDelete.Open && !app.ConfirmDelete.Checking
+			})
+			if err := tester.Click(app.t("confirm.deleteAction")); err != nil {
+				t.Fatalf("confirm delete empty worktree: %v", err)
+			}
+			frameUntil(t, tester, "empty worktree removed", func() bool {
+				return !app.ConfirmDelete.Open && !app.ConfirmDelete.Removing && !tester.HasExactText("alpha")
+			})
+			if _, err := os.Stat(wtDir); !os.IsNotExist(err) {
+				t.Fatalf("expected worktree dir %q removed from disk, err=%v", wtDir, err)
+			}
+		})
+	}
+}
+
+func TestExternalWorktreeRemovalHidesEmptyWorktreeOnSync(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project")
+	initSynthGitRepo(t, root, "main")
+	wtDir := filepath.Join(t.TempDir(), "beta")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "feat/beta", wtDir, "main")
+
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.Repos = []Repo{{ID: "repo-1", Name: "example/project", Path: root, BaseBranch: "main"}}
+	app.Threads = nil
+	app.resetChatPanes()
+	app.syncRealRepoAsync(app.Repos[0])
+	frameUntil(t, tester, "discover empty worktree beta", func() bool {
+		return tester.HasExactText("beta")
+	})
+	if len(app.Threads) != 0 {
+		t.Fatalf("expected 0 threads after discovering worktree beta, got %d", len(app.Threads))
+	}
+
+	// Remove the worktree outside Cove via git and refresh.
+	runSyntheticGit(t, root, "worktree", "remove", wtDir)
+	app.syncRealRepoAsync(app.Repos[0])
+	frameUntil(t, tester, "remove beta on sync", func() bool {
+		return !tester.HasExactText("beta")
+	})
+	if len(app.Threads) != 0 {
+		t.Fatalf("expected 0 threads after removing worktree beta, got %d", len(app.Threads))
+	}
+}
+
+func TestUpgradeCleansLegacyPlaceholderThreadOnSync(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project")
+	initSynthGitRepo(t, root, "main")
+	legacyDir := filepath.Join(t.TempDir(), "legacy")
+	realDir := filepath.Join(t.TempDir(), "real")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "feat/legacy", legacyDir, "main")
+	runSyntheticGit(t, root, "worktree", "add", "-b", "feat/real", realDir, "main")
+
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	app.Repos = []Repo{{ID: "repo-1", Name: "example/project", Path: root, BaseBranch: "main"}}
+	app.Threads = []*Thread{
+		{
+			ID:           "th-real",
+			RepoID:       "repo-1",
+			Title:        "Real conversation",
+			Branch:       "feat/real",
+			BaseBranch:   "main",
+			WorktreePath: realDir,
+			Workspace:    WorkspaceWorktree,
+			Provider:     ProviderClaude,
+			ModelLabel:   "Claude Code",
+			Status:       StatusReady,
+			Messages:     []*Message{{ID: "m1", IsUser: true, Text: "Hello"}},
+		},
+		{
+			ID:           "th-placeholder",
+			RepoID:       "repo-1",
+			Title:        "feat/legacy",
+			Branch:       "feat/legacy",
+			BaseBranch:   "main",
+			WorktreePath: legacyDir,
+			Workspace:    WorkspaceWorktree,
+			Provider:     ProviderClaude,
+			ModelLabel:   "Claude Code",
+			Status:       StatusReady,
+		},
+	}
+	app.Panes = []*ChatPane{{ID: "pane-1", Tabs: []*ChatTab{{ID: "tab-1", ThreadID: "th-real"}}}}
+	app.ActiveThreadID = "th-real"
+	app.Sync()
+	tester.Frame()
+
+	app.syncRealRepoAsync(app.Repos[0])
+	frameUntil(t, tester, "legacy placeholder cleaned", func() bool {
+		return app.threadByID("th-placeholder") == nil
+	})
+	tester.Frame()
+
+	if app.threadByID("th-real") == nil {
+		t.Fatal("real session was unexpectedly removed")
+	}
+	if !tester.HasExactText("legacy") || !tester.HasExactText("real") {
+		t.Fatal("both worktrees should remain visible in sidebar")
+	}
+	if tester.HasExactText("Claude Code") {
+		t.Fatal("legacy placeholder label 'Claude Code' should no longer appear")
 	}
 }

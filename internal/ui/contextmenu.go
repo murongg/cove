@@ -349,7 +349,7 @@ func (a *App) renderConfirmDeleteModal(pal components.Palette) {
 						refreshButton = components.PrimaryButton
 					}
 					refreshButton(pal, a.t("confirm.worktreeRefresh"), nil).Key("refresh-del-wt").OnClick(func() {
-						a.inspectWorktreeRemoval(a.threadByID(state.ThreadID))
+						a.inspectConfirmDelete()
 						a.markOverlays()
 					})
 				}

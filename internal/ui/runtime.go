@@ -115,6 +115,11 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 	current.scanSeq++
 	seq := current.scanSeq
 	paths := make(map[string]string)
+	for _, wt := range current.Worktrees {
+		if path := expandHome(wt.Path); path != "" {
+			paths[path] = path
+		}
+	}
 	for _, th := range a.Threads {
 		if th.RepoID == repo.ID && th.isWorktree() && !th.IsDemo && !th.WorktreeCreating {
 			path := expandHome(th.WorktreePath)
@@ -182,30 +187,18 @@ func (a *App) syncRealRepoAsync(repo Repo) {
 			r.CurrentBranch, r.DetachedHead = info.CurrentBranch, info.DetachedHead
 			r.RemoteHost, r.RemoteSlug = info.RemoteHost, info.RemoteSlug
 			r.NonGit, r.SubRepos = !info.IsGit, subRels
-			if hasWorktrees && a.reconcileWorktrees(repo.ID, paths, wts) {
-				changed = true
-			}
-			for _, wt := range wts {
-				if a.hasWorktreePath(wt.Path) {
-					continue
+			if hasWorktrees {
+				if a.reconcileWorktrees(repo.ID, paths, wts) {
+					changed = true
 				}
-				models := a.enabledModels()
-				defModel := models[0]
-				th := &Thread{
-					ID:           a.nextID("th"),
-					RepoID:       repo.ID,
-					Title:        wt.Branch,
-					Branch:       wt.Branch,
-					BaseBranch:   r.BaseBranch,
-					WorktreePath: wt.Path,
-					Provider:     defModel.Provider,
-					ModelLabel:   defModel.Label,
-					Mode:         a.defaultModeFor(defModel.Provider),
-					Status:       StatusReady,
-					IsDemo:       false,
+				// Track discovered worktrees on Repo.Worktrees rather than
+				// synthesizing empty placeholder Threads that appear as fake
+				// "Claude Code" sessions in the sidebar.
+				if a.syncRepoWorktrees(repo.ID, paths, wts) {
+					changed = true
 				}
-				a.Threads = append(a.Threads, th)
-				a.refreshThreadDiffsAsync(th, nil, false)
+			} else if len(r.Worktrees) > 0 {
+				r.Worktrees = nil
 				changed = true
 			}
 			if changed {
@@ -232,6 +225,13 @@ func (a *App) refreshRepoWorktrees(repo Repo) {
 
 func (a *App) hasWorktreePath(p string) bool {
 	target := filepath.Clean(expandHome(p))
+	for _, r := range a.Repos {
+		for _, wt := range r.Worktrees {
+			if filepath.Clean(expandHome(wt.Path)) == target {
+				return true
+			}
+		}
+	}
 	for _, th := range a.Threads {
 		if filepath.Clean(expandHome(th.WorktreePath)) == target {
 			return true
@@ -929,6 +929,7 @@ func (a *App) createStandaloneWorktreeAsync(repo Repo, th *Thread, openInTUI boo
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.recordRepoWorktree(repo.ID, RepoWorktree{Path: finalWt, Branch: finalBranch, BaseBranch: th.BaseBranch})
 			a.track("worktree_created")
 			th.Title = th.shortBranch()
 			a.savePreferences()
@@ -999,6 +1000,7 @@ func (a *App) startRealWorktreeAndAgentWithImages(repo Repo, th *Thread, msg *Me
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.recordRepoWorktree(repo.ID, RepoWorktree{Path: finalWt, Branch: finalBranch, BaseBranch: th.BaseBranch})
 			a.track("worktree_created")
 			a.savePreferences()
 			a.launchAgentTurnWithImages(th, msg, prompt, images)

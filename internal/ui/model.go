@@ -77,6 +77,14 @@ const (
 	StatusReady
 )
 
+// RepoWorktree represents a linked Git (or multi-repo composite) worktree on
+// disk tracked under a Repo independently of whether it currently has sessions.
+type RepoWorktree struct {
+	Path       string
+	Branch     string
+	BaseBranch string
+}
+
 // Repo represents a registered local Git repository, multi-repo parent folder,
 // or plain non-Git directory.
 type Repo struct {
@@ -88,6 +96,7 @@ type Repo struct {
 	CurrentBranch  string
 	DetachedHead   bool
 	Branches       []string
+	Worktrees      []RepoWorktree
 	NonGit         bool     // True when Path is not itself a Git repository
 	SubRepos       []string // Slash-separated relative paths of child Git repos when NonGit is true
 	RemoteHost     string

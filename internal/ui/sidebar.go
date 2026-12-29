@@ -41,9 +41,42 @@ func worktreeGroupKey(th *Thread) string {
 }
 
 func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadID string) []*worktreeGroup {
+	return a.groupSidebarWorktrees(repo, threads, activeThreadID, 0, "")
+}
+
+func (a *App) groupSidebarWorktrees(repo Repo, threads []*Thread, activeThreadID string, statusFilter int, query string) []*worktreeGroup {
 	byKey := map[string]*worktreeGroup{}
 	var mainOrder []*worktreeGroup
 	var wtOrder []*worktreeGroup
+
+	// Seed linked worktrees from repo.Worktrees first under the default All
+	// filter so 0-session worktrees stay visible and preserve stable ordering
+	// when their last session is deleted or a new session is added.
+	if statusFilter == 0 {
+		for _, wt := range repo.Worktrees {
+			if strings.TrimSpace(wt.Path) == "" {
+				continue
+			}
+			key := normalizeWorktreeKey(repo.ID, wt.Path, wt.Branch)
+			if _, ok := byKey[key]; ok {
+				continue
+			}
+			shortBr := a.worktreeDisplayNameFor(repo, key, wt.Path, wt.Branch, false)
+			g := &worktreeGroup{
+				key:          key,
+				repo:         repo,
+				branch:       wt.Branch,
+				shortBranch:  shortBr,
+				baseBranch:   wt.BaseBranch,
+				worktreePath: wt.Path,
+				isMainRepo:   false,
+				isDemo:       repo.IsDemo,
+			}
+			byKey[key] = g
+			wtOrder = append(wtOrder, g)
+		}
+	}
+
 	for _, th := range threads {
 		key := worktreeGroupKey(th)
 		g, ok := byKey[key]
@@ -71,6 +104,21 @@ func (a *App) groupThreadsByWorktree(repo Repo, threads []*Thread, activeThreadI
 			g.containsActive = true
 		}
 	}
+
+	if query != "" && statusFilter == 0 {
+		// While searching, keep 0-session worktrees only when their branch or
+		// display name matches the query.
+		filtered := wtOrder[:0]
+		for _, g := range wtOrder {
+			if len(g.threads) > 0 ||
+				strings.Contains(strings.ToLower(g.branch), query) ||
+				strings.Contains(strings.ToLower(g.shortBranch), query) {
+				filtered = append(filtered, g)
+			}
+		}
+		wtOrder = filtered
+	}
+
 	return append(mainOrder, wtOrder...)
 }
 
@@ -523,7 +571,7 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 		}
 		for _, repo := range repos {
 			project := byRepo[repo.ID]
-			groups := a.groupThreadsByWorktree(repo, project.matched, activeID)
+			groups := a.groupSidebarWorktrees(repo, project.matched, activeID, statusFilter, q)
 			active := slices.ContainsFunc(groups, func(g *worktreeGroup) bool { return g.containsActive })
 			collapsed := q == "" && a.RepoCollapsed[repo.ID]
 			repoUnread := collapsed && slices.ContainsFunc(project.matched, func(th *Thread) bool { return th != nil && th.Unread })
@@ -553,12 +601,14 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 			}
 			for i, g := range groups {
 				snap.groupsByKey[g.key] = g
-				folded := q == "" && a.WorktreeCardCollapsed[g.key]
+				folded := q == "" && len(g.threads) > 0 && a.WorktreeCardCollapsed[g.key]
 				last := i == len(groups)-1
 				var firstThread *Thread
 				var wtAdded, wtDeleted int
+				wtMissing := false
 				if len(g.threads) > 0 {
 					firstThread = g.threads[0]
+					wtMissing = firstThread.worktreeMissing
 					for _, f := range firstThread.Files {
 						wtAdded += f.Added
 						wtDeleted += f.Deleted
@@ -574,12 +624,12 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 					deleted:      wtDeleted,
 					count:        len(g.threads),
 					thread:       firstThread,
-					missing:      firstThread.worktreeMissing,
+					missing:      wtMissing,
 					isMainRepo:   g.isMainRepo,
 					nonGit:       repo.NonGit,
 					subRepoCount: len(repo.SubRepos),
 					first:        i == 0,
-					last:         last && folded,
+					last:         last && (folded || len(g.threads) == 0),
 					repoActive:   active,
 					groupActive:  g.containsActive,
 					active:       g.containsActive,
@@ -587,12 +637,14 @@ func (a *App) buildSidebarRows(pal components.Palette) ([]sidebarRow, sidebarSna
 					searching:    q != "",
 					locale:       locale,
 				})
-				if folded {
+				if folded || len(g.threads) == 0 {
 					continue
 				}
 				for j, th := range g.threads {
 					end := j == len(g.threads)-1
-					showQuickRm := g.isMainRepo || th.worktreeMissing || len(g.threads) > 1
+					// Worktrees are tracked independently of sessions, so users can
+					// always delete even the last session without losing the worktree.
+					showQuickRm := true
 					rows = append(rows, sidebarRow{
 						key:         "sess-" + th.ID,
 						kind:        sidebarRowNestedSession,
@@ -1212,11 +1264,20 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 		a.WorktreeCardCollapsed[g.key] = !a.WorktreeCardCollapsed[g.key]
 		a.markSidebar()
 	}
-	target := g.threads[0]
-	if g.containsActive {
-		target = a.threadByID(activeThreadID)
+	var target *Thread
+	if len(g.threads) > 0 {
+		target = g.threads[0]
+		if g.containsActive {
+			if active := a.threadByID(activeThreadID); active != nil {
+				target = active
+			}
+		}
 	}
+	wtMissing := target != nil && target.worktreeMissing
 	shared := ui.NewMemo(func() bool {
+		if target == nil {
+			return false
+		}
 		a.sig.prRev.Get()
 		return a.prs.worktrees[threadWorktreeKey(target)] != nil
 	})
@@ -1243,7 +1304,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 		if g.isMainRepo {
 			wtTarget = &MoveSessionTarget{Kind: MoveTargetMainRepo, RepoID: g.repo.ID}
 			wtHint = a.tf("moveSession.dropMainRepo", map[string]any{"repo": g.repo.Name})
-		} else if !target.worktreeMissing {
+		} else if !wtMissing {
 			wtTarget = &MoveSessionTarget{
 				Kind:         MoveTargetExistingWorktree,
 				RepoID:       g.repo.ID,
@@ -1283,7 +1344,10 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 				}
 				a.selectThread(target.ID)
 				a.Sync()
+				return
 			}
+			// Clicking a 0-session worktree opens a blank chat pre-targeted at it.
+			a.openNewSessionInWorktree(g)
 		})
 		if wtTarget != nil {
 			dt := *wtTarget
@@ -1313,28 +1377,33 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 			})
 		}
 		hdrRow.Children(func() {
-			foldLabel := a.tf("sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})
-			if g.isMainRepo {
-				foldLabel = a.tf("sidebar.toggleMainRepo", map[string]any{"name": g.repo.Name})
+			if len(g.threads) > 0 {
+				foldLabel := a.tf("sidebar.toggleWorktree", map[string]any{"branch": g.shortBranch})
+				if g.isMainRepo {
+					foldLabel = a.tf("sidebar.toggleMainRepo", map[string]any{"name": g.repo.Name})
+				}
+				foldBtn := ui.ButtonBase().Key("wt-fold-"+g.key).
+					Label(foldLabel).
+					Style(
+						s.Width(16),
+						s.Height(16),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.NoShrink(true),
+						s.Hover(s.Background(pal.SurfaceActive)),
+						components.PressScale(0.9),
+						components.HoverTransition,
+					).
+					OnClick(toggleSessions)
+				foldBtn.Children(func() {
+					components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
+				})
+			} else {
+				// Preserve horizontal alignment with sibling worktree rows that have a fold chevron.
+				ui.Box().Key("wt-fold-spacer-"+g.key).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 			}
-			foldBtn := ui.ButtonBase().Key("wt-fold-"+g.key).
-				Label(foldLabel).
-				Style(
-					s.Width(16),
-					s.Height(16),
-					s.Radius(5),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.NoShrink(true),
-					s.Hover(s.Background(pal.SurfaceActive)),
-					components.PressScale(0.9),
-					components.HoverTransition,
-				).
-				OnClick(toggleSessions)
-			foldBtn.Children(func() {
-				components.AnimatedChevron(icons.chevronR, !cardCollapsed, 9.5, pal.TextMuted)
-			})
 
 			ui.Row().Key("wt-hdr-"+g.key).Style(
 				s.Grow(1),
@@ -1352,13 +1421,17 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 				if g.isMainRepo {
 					rowIcon = icons.folder
 				}
-				ui.DynamicOn(a.watchOverlap(target, "").Get, func(warning string) {
-					if warning != "" {
-						ui.Icon(icons.alertCircle).Tooltip(warning).Style(s.FontSize(12), s.TextColor(pal.Warning))
-					} else {
-						ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
-					}
-				})
+				if target != nil {
+					ui.DynamicOn(a.watchOverlap(target, "").Get, func(warning string) {
+						if warning != "" {
+							ui.Icon(icons.alertCircle).Tooltip(warning).Style(s.FontSize(12), s.TextColor(pal.Warning))
+						} else {
+							ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
+						}
+					})
+				} else {
+					ui.Icon(rowIcon).Style(s.FontSize(12), s.TextColor(branchCol))
+				}
 				ui.Show(unread, func() {
 					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true))
 				})
@@ -1372,7 +1445,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					}),
 					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 				)
-				if target.worktreeMissing {
+				if wtMissing {
 					components.Badge(pal.WarningBg, pal.Warning, a.t("sidebar.missingWorktree"))
 				} else if g.isMainRepo {
 					badgeLbl := a.t("sidebar.mainRepoBadge")
@@ -1386,15 +1459,17 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 			})
 
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.DynamicOn(func() *PRBadge {
-					a.sig.prRev.Get()
-					if shared.Get() {
-						return a.currentPR(target)
-					}
-					return nil
-				}, func(pr *PRBadge) {
-					a.renderSidebarPR(pal, "wt-", target, pr)
-				})
+				if target != nil {
+					ui.DynamicOn(func() *PRBadge {
+						a.sig.prRev.Get()
+						if shared.Get() {
+							return a.currentPR(target)
+						}
+						return nil
+					}, func(pr *PRBadge) {
+						a.renderSidebarPR(pal, "wt-", target, pr)
+					})
+				}
 				if cardCollapsed && len(g.threads) == 1 {
 					ui.Dynamic(func() { a.renderAggregateStatusIcon(pal, g.threads, g.shortBranch, false) })
 				} else if cardCollapsed {
@@ -1419,7 +1494,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					}
 				})
 				// Main repository checkouts must never show a destructive Delete Worktree button.
-				if !g.isMainRepo && !target.worktreeMissing {
+				if !g.isMainRepo && !wtMissing {
 					action := func(key, label string, icon *ui.SVG, click func()) {
 						btn := ui.ButtonBase().Key(key+g.key).Label(label).Style(
 							s.Width(18),
@@ -1451,11 +1526,11 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 						a.markOverlays()
 					})
 					action("wt-del-", a.tf("sidebar.deleteWorktreeAction", map[string]any{"branch": g.shortBranch}), icons.trash, func() {
-						a.requestDeleteWorktree(g.threads[0])
+						a.requestDeleteWorktreeGroup(g)
 						a.markOverlays()
 					})
 				}
-				if !searching {
+				if !searching && len(g.threads) > 0 {
 					labelKey := "sidebar.collapseWorktreeSessions"
 					if cardCollapsed {
 						labelKey = "sidebar.expandWorktreeSessions"
@@ -1468,7 +1543,7 @@ func (a *App) renderWorktreeHeader(pal components.Palette, g *worktreeGroup, act
 					sidebarDisclosureButton(pal, "wt-disclosure-"+g.key, label, cardCollapsed, toggleSessions)
 				}
 
-				if target.worktreeMissing {
+				if wtMissing {
 					return
 				}
 				addLabel := a.tf("sidebar.newSessionInWorktree", map[string]any{"branch": g.shortBranch})

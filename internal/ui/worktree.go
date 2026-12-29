@@ -11,12 +11,240 @@ import (
 	"cove/internal/git"
 )
 
+func cleanWorktreePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(expandHome(p))
+}
+
 func threadWorktreeKey(t *Thread) string {
 	return normalizeWorktreeKey(t.RepoID, t.WorktreePath, t.Branch)
 }
 
 func (a *App) isRemovingWorktree(t *Thread) bool {
 	return t.isWorktree() && a.removingWorktrees[threadWorktreeKey(t)]
+}
+
+// recordRepoWorktree registers or updates a linked worktree on repo.Worktrees
+// so it stays visible in the sidebar even when it has zero active sessions.
+func (a *App) recordRepoWorktree(repoID string, wt RepoWorktree) bool {
+	repo := a.repoByID(repoID)
+	target := cleanWorktreePath(wt.Path)
+	if repo == nil || target == "" {
+		return false
+	}
+	for i := range repo.Worktrees {
+		if cleanWorktreePath(repo.Worktrees[i].Path) != target {
+			continue
+		}
+		changed := false
+		if repo.Worktrees[i].Path != wt.Path {
+			repo.Worktrees[i].Path = wt.Path
+			changed = true
+		}
+		if wt.Branch != "" && repo.Worktrees[i].Branch != wt.Branch {
+			repo.Worktrees[i].Branch = wt.Branch
+			changed = true
+		}
+		if wt.BaseBranch != "" && repo.Worktrees[i].BaseBranch != wt.BaseBranch {
+			repo.Worktrees[i].BaseBranch = wt.BaseBranch
+			changed = true
+		}
+		return changed
+	}
+	if wt.BaseBranch == "" && !repo.NonGit {
+		wt.BaseBranch = repo.BaseBranch
+	}
+	repo.Worktrees = append([]RepoWorktree{wt}, repo.Worktrees...)
+	return true
+}
+
+func (a *App) removeRepoWorktree(repoID, wtPath string) bool {
+	repo := a.repoByID(repoID)
+	target := cleanWorktreePath(wtPath)
+	if repo == nil || target == "" || len(repo.Worktrees) == 0 {
+		return false
+	}
+	before := len(repo.Worktrees)
+	repo.Worktrees = slices.DeleteFunc(repo.Worktrees, func(wt RepoWorktree) bool {
+		return cleanWorktreePath(wt.Path) == target
+	})
+	return len(repo.Worktrees) != before
+}
+
+func (a *App) isThreadOpenInAnyTab(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	for _, pane := range a.Panes {
+		for _, tab := range pane.Tabs {
+			if tab.HostURL == "" && tab.ThreadID == threadID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isLegacyPlaceholderThread identifies synthetic empty placeholder threads
+// injected by older Cove versions during repo scans so they can be retired
+// cleanly on upgrade once the worktree itself is tracked on Repo.Worktrees.
+func (a *App) isLegacyPlaceholderThread(th *Thread) bool {
+	if th == nil || !th.isWorktree() || th.IsDemo || th.WorktreeCreating || th.worktreeMissing {
+		return false
+	}
+	if th.Branch == "" || th.Title != th.Branch || th.ModelID != "" {
+		return false
+	}
+	if a.keepWorktreeSession(th) || a.isThreadOpenInAnyTab(th.ID) {
+		return false
+	}
+	return true
+}
+
+// syncRepoWorktrees reconciles repo.Worktrees against the authoritative linked
+// worktree list returned by Git without creating synthetic placeholder threads.
+func (a *App) syncRepoWorktrees(repoID string, paths map[string]string, listed []git.WorktreeInfo) bool {
+	repo := a.repoByID(repoID)
+	if repo == nil {
+		return false
+	}
+	resolveAlias := func(raw string) string {
+		expanded := expandHome(raw)
+		if resolved, ok := paths[expanded]; ok && resolved != "" {
+			return cleanWorktreePath(resolved)
+		}
+		return cleanWorktreePath(raw)
+	}
+	existingBase := make(map[string]string, len(repo.Worktrees))
+	for _, wt := range repo.Worktrees {
+		if p := resolveAlias(wt.Path); p != "" && wt.BaseBranch != "" {
+			existingBase[p] = wt.BaseBranch
+		}
+	}
+	for _, th := range a.Threads {
+		if th.RepoID == repoID && th.isWorktree() && th.BaseBranch != "" {
+			if p := resolveAlias(th.WorktreePath); p != "" && existingBase[p] == "" {
+				existingBase[p] = th.BaseBranch
+			}
+		}
+	}
+
+	listedByClean := make(map[string]git.WorktreeInfo, len(listed))
+	listedOrder := make([]string, 0, len(listed))
+	for _, wt := range listed {
+		p := cleanWorktreePath(wt.Path)
+		if p == "" {
+			continue
+		}
+		if _, dup := listedByClean[p]; !dup {
+			listedOrder = append(listedOrder, p)
+		}
+		listedByClean[p] = wt
+	}
+
+	next := make([]RepoWorktree, 0, len(listedOrder))
+	added := make(map[string]bool, len(listedOrder))
+	makeEntry := func(wt git.WorktreeInfo, clean string) RepoWorktree {
+		base := existingBase[clean]
+		if base == "" && !repo.NonGit {
+			base = repo.BaseBranch
+		}
+		return RepoWorktree{Path: wt.Path, Branch: wt.Branch, BaseBranch: base}
+	}
+
+	// Keep previously tracked worktrees in their existing sidebar order so
+	// refreshing or deleting a session never causes rows to jump around.
+	for _, old := range repo.Worktrees {
+		p := resolveAlias(old.Path)
+		if p == "" || added[p] {
+			continue
+		}
+		if wt, ok := listedByClean[p]; ok {
+			oldKey := normalizeWorktreeKey(repoID, old.Path, old.Branch)
+			newKey := normalizeWorktreeKey(repoID, wt.Path, wt.Branch)
+			if oldKey != newKey {
+				if name := a.WorktreeNames[oldKey]; name != "" && a.WorktreeNames[newKey] == "" {
+					if a.WorktreeNames == nil {
+						a.WorktreeNames = make(map[string]string)
+					}
+					a.WorktreeNames[newKey] = name
+					delete(a.WorktreeNames, oldKey)
+				}
+				if a.WorktreeCardCollapsed[oldKey] {
+					if a.WorktreeCardCollapsed == nil {
+						a.WorktreeCardCollapsed = make(map[string]bool)
+					}
+					a.WorktreeCardCollapsed[newKey] = true
+					delete(a.WorktreeCardCollapsed, oldKey)
+				}
+			}
+			next = append(next, makeEntry(wt, p))
+			added[p] = true
+		} else if a.removingWorktrees[normalizeWorktreeKey(repoID, old.Path, old.Branch)] {
+			next = append(next, old)
+			added[p] = true
+		}
+	}
+	for _, p := range listedOrder {
+		if added[p] {
+			continue
+		}
+		next = append(next, makeEntry(listedByClean[p], p))
+		added[p] = true
+	}
+
+	changed := !slices.Equal(repo.Worktrees, next)
+	// Clean up sidebar metadata for worktrees removed outside Cove that no longer have sessions.
+	threadKeys := make(map[string]bool)
+	for _, th := range a.Threads {
+		if th.RepoID == repoID && th.isWorktree() {
+			threadKeys[threadWorktreeKey(th)] = true
+		}
+	}
+	for _, old := range repo.Worktrees {
+		p := resolveAlias(old.Path)
+		if added[p] {
+			continue
+		}
+		key := normalizeWorktreeKey(repoID, old.Path, old.Branch)
+		if !threadKeys[key] {
+			delete(a.WorktreeCardCollapsed, key)
+			delete(a.WorktreeNames, key)
+		}
+	}
+	repo.Worktrees = next
+
+	// Retire unused legacy synthetic placeholder threads for worktrees now
+	// represented directly in repo.Worktrees.
+	var removed map[*Thread]bool
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !a.isLegacyPlaceholderThread(th) {
+			continue
+		}
+		if !added[cleanWorktreePath(th.WorktreePath)] {
+			continue
+		}
+		if removed == nil {
+			removed = make(map[*Thread]bool)
+		}
+		removed[th] = true
+		a.cleanupThreadState(th.ID, th.WorktreePath)
+		if a.ActiveThreadID == th.ID {
+			a.ActiveThreadID = ""
+		}
+	}
+	if len(removed) > 0 {
+		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
+		a.threadsPrune = true
+		changed = true
+	}
+	if changed {
+		a.publishRemoteEvent("workspace.updated", nil)
+	}
+	return changed
 }
 
 func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed []git.WorktreeInfo) bool {
@@ -75,9 +303,36 @@ func (a *App) reconcileWorktrees(repoID string, paths map[string]string, listed 
 	}
 	if len(removed) > 0 {
 		a.Threads = slices.DeleteFunc(a.Threads, func(th *Thread) bool { return removed[th] })
-		a.publishRemoteEvent("workspace.updated", nil)
 	}
-	return changed || len(removed) > 0
+	// Drop repo.Worktrees entries explicitly reported missing in paths (e.g. nested worktrees).
+	if repo := a.repoByID(repoID); repo != nil && len(repo.Worktrees) > 0 {
+		before := len(repo.Worktrees)
+		repo.Worktrees = slices.DeleteFunc(repo.Worktrees, func(wt RepoWorktree) bool {
+			path := expandHome(wt.Path)
+			resolved, checked := paths[path]
+			if !checked || resolved != "" {
+				return false
+			}
+			key := normalizeWorktreeKey(repoID, wt.Path, wt.Branch)
+			if !slices.ContainsFunc(a.Threads, func(th *Thread) bool {
+				return th.RepoID == repoID && th.isWorktree() && threadWorktreeKey(th) == key
+			}) {
+				delete(a.WorktreeCardCollapsed, key)
+				delete(a.WorktreeNames, key)
+			}
+			return true
+		})
+		if len(repo.Worktrees) != before {
+			changed = true
+		}
+	}
+	if len(removed) > 0 || changed {
+		if len(removed) > 0 {
+			a.publishRemoteEvent("workspace.updated", nil)
+		}
+		return true
+	}
+	return false
 }
 
 func (a *App) keepWorktreeSession(th *Thread) bool {
@@ -101,7 +356,7 @@ func (a *App) keepWorktreeSession(th *Thread) bool {
 }
 
 func worktreeBase(t *Thread, repo *Repo) string {
-	if t.BaseBranch != "" {
+	if t != nil && t.BaseBranch != "" {
 		return t.BaseBranch
 	}
 	return repo.BaseBranch
@@ -111,15 +366,35 @@ func (a *App) inspectWorktreeRemoval(t *Thread) {
 	if t == nil || t.IsDemo {
 		return
 	}
+	a.inspectWorktreeRemovalTarget(t.RepoID, t.WorktreePath, t.BaseBranch, t.IsDemo)
+}
+
+func (a *App) inspectConfirmDelete() {
+	state := &a.ConfirmDelete
+	if state.RepoID != "" {
+		a.inspectWorktreeRemovalTarget(state.RepoID, state.WorktreePath, state.BaseBranch, state.IsDemo)
+		return
+	}
+	a.inspectWorktreeRemoval(a.threadByID(state.ThreadID))
+}
+
+func (a *App) inspectWorktreeRemovalTarget(repoID, wtPath, baseBranch string, isDemo bool) {
+	if isDemo {
+		return
+	}
 	state := &a.ConfirmDelete
 	state.Checking, state.Err = true, nil
 	state.Inspection = git.WorktreeRemoval{}
-	repo := a.repoByID(t.RepoID)
+	repo := a.repoByID(repoID)
 	if repo == nil {
 		state.Checking, state.Err = false, core.ErrRepoNotFound
 		return
 	}
-	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
+	base := baseBranch
+	if base == "" {
+		base = repo.BaseBranch
+	}
+	root := repo.Path
 	isMulti, subRepos := repo.isMultiRepo(), slices.Clone(repo.SubRepos)
 	request := a.nextID("delete")
 	state.request = request
@@ -129,9 +404,9 @@ func (a *App) inspectWorktreeRemoval(t *Thread) {
 			err        error
 		)
 		if isMulti {
-			inspection, err = git.InspectMultiRepoWorktreeRemoval(context.Background(), root, subRepos, path)
+			inspection, err = git.InspectMultiRepoWorktreeRemoval(context.Background(), root, subRepos, wtPath)
 		} else {
-			inspection, err = git.InspectWorktreeRemoval(context.Background(), root, path, base)
+			inspection, err = git.InspectWorktreeRemoval(context.Background(), root, wtPath, base)
 		}
 		a.runOnUI(func() {
 			if a.ConfirmDelete.request != request {
@@ -156,7 +431,7 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		done(git.WorktreeRemoval{}, core.ErrThreadNotFound)
 		return
 	}
-	if t.IsDemo || !t.isWorktree() {
+	if !t.isWorktree() {
 		remove := func() {
 			a.forgetWorktree(id)
 			done(git.WorktreeRemoval{}, nil)
@@ -166,12 +441,39 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		}
 		return
 	}
-	repo := a.repoByID(t.RepoID)
+	a.deleteWorktreeTarget(ctx, t.RepoID, t.ID, t.WorktreePath, t.Branch, t.BaseBranch, t.IsDemo, discardIgnored, done)
+}
+
+// deleteWorktreeTarget removes a linked Git worktree on disk (whether it has
+// active sessions or zero sessions) and forgets its UI/sidebar state.
+func (a *App) deleteWorktreeTarget(ctx context.Context, repoID, threadID, wtPath, branch, baseBranch string, isDemo, discardIgnored bool, done func(git.WorktreeRemoval, error)) {
+	if err := ctx.Err(); err != nil {
+		done(git.WorktreeRemoval{}, err)
+		return
+	}
+	if isDemo {
+		var siblings []*Thread
+		key := normalizeWorktreeKey(repoID, wtPath, branch)
+		for _, sibling := range a.Threads {
+			if sibling.isWorktree() && threadWorktreeKey(sibling) == key {
+				siblings = append(siblings, sibling)
+			}
+		}
+		remove := func() {
+			a.forgetWorktreeByKey(repoID, wtPath, branch, true)
+			done(git.WorktreeRemoval{}, nil)
+		}
+		if !a.stopBackgroundBefore(remove, siblings...) {
+			remove()
+		}
+		return
+	}
+	repo := a.repoByID(repoID)
 	if repo == nil {
 		done(git.WorktreeRemoval{}, core.ErrRepoNotFound)
 		return
 	}
-	key := threadWorktreeKey(t)
+	key := normalizeWorktreeKey(repoID, wtPath, branch)
 	if a.removingWorktrees[key] {
 		done(git.WorktreeRemoval{}, core.ErrWorktreeBusy)
 		return
@@ -189,9 +491,12 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		a.removingWorktrees = make(map[string]bool)
 	}
 	a.removingWorktrees[key] = true
-	repoID := t.RepoID
-	root, path, base := repo.Path, t.WorktreePath, worktreeBase(t, repo)
-	removedCanon := resolveExistingAncestor(path)
+	base := baseBranch
+	if base == "" {
+		base = repo.BaseBranch
+	}
+	root := repo.Path
+	removedCanon := resolveExistingAncestor(wtPath)
 	isMulti, subRepos := repo.isMultiRepo(), slices.Clone(repo.SubRepos)
 	go func() {
 		// Finish reconciling desktop state even if a remote caller disconnects.
@@ -202,29 +507,21 @@ func (a *App) deleteThreadByID(ctx context.Context, id string, discardIgnored bo
 		)
 		if isMulti {
 			if discardIgnored {
-				result, err = git.RemoveMultiRepoWorktreeIncludingIgnored(removeCtx, root, subRepos, path)
+				result, err = git.RemoveMultiRepoWorktreeIncludingIgnored(removeCtx, root, subRepos, wtPath)
 			} else {
-				result, err = git.RemoveMultiRepoWorktree(removeCtx, root, subRepos, path)
+				result, err = git.RemoveMultiRepoWorktree(removeCtx, root, subRepos, wtPath)
 			}
 		} else if discardIgnored {
-			result, err = git.RemoveWorktreeIncludingIgnored(removeCtx, root, path, base)
+			result, err = git.RemoveWorktreeIncludingIgnored(removeCtx, root, wtPath, base)
 		} else {
-			result, err = git.RemoveWorktree(removeCtx, root, path, base)
+			result, err = git.RemoveWorktree(removeCtx, root, wtPath, base)
 		}
 		a.runOnUI(func() {
 			delete(a.removingWorktrees, key)
-			// Keep sibling sessions and their history until Git removes the checkout.
-			if err == nil && a.threadByID(id) == nil {
-				for _, sibling := range a.Threads {
-					if sibling.isWorktree() && threadWorktreeKey(sibling) == key {
-						id = sibling.ID
-						break
-					}
-				}
-			}
 			if err == nil {
-				a.forgetWorktree(id)
-				if a.reconcileRemovedNestedWorktrees(repoID, path, removedCanon) {
+				_ = threadID
+				a.forgetWorktreeByKey(repoID, wtPath, branch, false)
+				if a.reconcileRemovedNestedWorktrees(repoID, wtPath, removedCanon) {
 					a.savePreferences()
 				}
 				if a.Win != nil {
@@ -248,16 +545,24 @@ func (a *App) reconcileRemovedNestedWorktrees(repoID, removedPath, removedCanon 
 		return false
 	}
 	nested := make(map[string]string)
-	for _, th := range a.Threads {
-		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating {
-			continue
-		}
-		wtPath := expandHome(th.WorktreePath)
+	checkNested := func(rawPath string) {
+		wtPath := expandHome(rawPath)
 		childClean := filepath.Clean(wtPath)
 		childCanon := resolveExistingAncestor(wtPath)
 		if isNestedWorktreePath(parentClean, childClean) ||
 			(removedCanon != "" && (isNestedWorktreePath(removedCanon, childClean) || isNestedWorktreePath(removedCanon, childCanon))) {
 			nested[wtPath] = ""
+		}
+	}
+	for _, th := range a.Threads {
+		if th.RepoID != repoID || !th.isWorktree() || th.IsDemo || th.WorktreeCreating {
+			continue
+		}
+		checkNested(th.WorktreePath)
+	}
+	if repo := a.repoByID(repoID); repo != nil && !repo.IsDemo {
+		for _, wt := range repo.Worktrees {
+			checkNested(wt.Path)
 		}
 	}
 	if len(nested) == 0 {
@@ -306,10 +611,11 @@ func (a *App) confirmWorktreeRemoval(discardIgnored bool) {
 		return
 	}
 	id, request := state.ThreadID, state.request
+	repoID, wtPath, branch, baseBranch, isDemo := state.RepoID, state.WorktreePath, state.Branch, state.BaseBranch, state.IsDemo
 	state.Removing = true
 	a.markOverlays()
-	a.deleteThreadByID(context.Background(), id, discardIgnored, func(result git.WorktreeRemoval, err error) {
-		if a.ConfirmDelete.ThreadID == id && a.ConfirmDelete.request == request {
+	finish := func(result git.WorktreeRemoval, err error) {
+		if a.ConfirmDelete.request == request && a.ConfirmDelete.ThreadID == id && a.ConfirmDelete.WorktreePath == wtPath {
 			a.ConfirmDelete.Removing = false
 			a.ConfirmDelete.Err = err
 			a.ConfirmDelete.Open = err != nil && a.ConfirmDelete.Open
@@ -318,7 +624,12 @@ func (a *App) confirmWorktreeRemoval(discardIgnored bool) {
 			a.toast(a.tf("confirm.worktreeBranchKept", map[string]any{"branch": result.Branch}))
 		}
 		a.Sync()
-	})
+	}
+	if repoID == "" && id != "" {
+		a.deleteThreadByID(context.Background(), id, discardIgnored, finish)
+		return
+	}
+	a.deleteWorktreeTarget(context.Background(), repoID, id, wtPath, branch, baseBranch, isDemo, discardIgnored, finish)
 }
 
 func (a *App) worktreeRemovalError(err error) string {

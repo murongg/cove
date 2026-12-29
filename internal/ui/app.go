@@ -586,12 +586,27 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				repairedIDs = true
 			}
 			seenRepoIDs[repoID] = true
+			var worktrees []RepoWorktree
+			if len(sr.Worktrees) > 0 {
+				worktrees = make([]RepoWorktree, 0, len(sr.Worktrees))
+				for _, sw := range sr.Worktrees {
+					if strings.TrimSpace(sw.Path) == "" {
+						continue
+					}
+					worktrees = append(worktrees, RepoWorktree{
+						Path:       sw.Path,
+						Branch:     sw.Branch,
+						BaseBranch: sw.BaseBranch,
+					})
+				}
+			}
 			a.Repos = append(a.Repos, Repo{
 				ID:             repoID,
 				Name:           sr.Name,
 				Path:           sr.Path,
 				BaseBranch:     base,
 				Branches:       branches,
+				Worktrees:      worktrees,
 				NonGit:         sr.NonGit,
 				SubRepos:       slices.Clone(sr.SubRepos),
 				RemoteHost:     sr.RemoteHost,
@@ -1325,11 +1340,41 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			}
 			sidebar.CollapsedRepos[r.ID] = true
 		}
+		var savedWorktrees []config.SavedWorktree
+		if len(r.Worktrees) > 0 {
+			savedWorktrees = make([]config.SavedWorktree, 0, len(r.Worktrees))
+			for _, wt := range r.Worktrees {
+				if strings.TrimSpace(wt.Path) == "" {
+					continue
+				}
+				savedWorktrees = append(savedWorktrees, config.SavedWorktree{
+					Path:       wt.Path,
+					Branch:     wt.Branch,
+					BaseBranch: wt.BaseBranch,
+				})
+				if len(a.WorktreeCardCollapsed) > 0 || len(a.WorktreeNames) > 0 {
+					key := normalizeWorktreeKey(r.ID, wt.Path, wt.Branch)
+					if name := a.WorktreeNames[key]; name != "" {
+						if sidebar.WorktreeNames == nil {
+							sidebar.WorktreeNames = make(map[string]string)
+						}
+						sidebar.WorktreeNames[key] = name
+					}
+					if a.WorktreeCardCollapsed[key] {
+						if sidebar.CollapsedWorktrees == nil {
+							sidebar.CollapsedWorktrees = make(map[string]bool)
+						}
+						sidebar.CollapsedWorktrees[key] = true
+					}
+				}
+			}
+		}
 		savedRepos = append(savedRepos, config.SavedRepo{
 			ID:             r.ID,
 			Name:           r.Name,
 			Path:           r.Path,
 			BaseBranch:     r.BaseBranch,
+			Worktrees:      savedWorktrees,
 			NonGit:         r.NonGit,
 			SubRepos:       slices.Clone(r.SubRepos),
 			RemoteHost:     r.RemoteHost,
@@ -3429,24 +3474,29 @@ type existingWorktreeOption struct {
 	IsDemo       bool
 }
 
-// worktreeDisplayName resolves the human-readable label for a worktree or main
-// repo checkout: custom user rename > short Git/jj branch > directory basename
-// (for detached linked worktrees) > repository name.
+// worktreeDisplayNameFor resolves the human-readable label for a worktree or
+// main repo checkout: custom user rename > short Git/jj branch > directory
+// basename (for detached linked worktrees) > repository name.
+func (a *App) worktreeDisplayNameFor(repo Repo, key, wtPath, branch string, isMainRepo bool) string {
+	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
+		return name
+	}
+	if short := strings.TrimSpace(shortBranchName(branch)); short != "" {
+		return short
+	}
+	if !isMainRepo && strings.TrimSpace(wtPath) != "" {
+		return filepath.Base(filepath.Clean(wtPath))
+	}
+	return repo.Name
+}
+
+// worktreeDisplayName resolves the human-readable label for a thread's
+// worktree or main repo checkout.
 func (a *App) worktreeDisplayName(repo Repo, th *Thread) string {
 	if th == nil {
 		return repo.Name
 	}
-	key := worktreeGroupKey(th)
-	if name := strings.TrimSpace(a.WorktreeNames[key]); name != "" {
-		return name
-	}
-	if short := strings.TrimSpace(th.shortBranch()); short != "" {
-		return short
-	}
-	if !th.isMainRepo() && th.WorktreePath != "" {
-		return filepath.Base(filepath.Clean(th.WorktreePath))
-	}
-	return repo.Name
+	return a.worktreeDisplayNameFor(repo, worktreeGroupKey(th), th.WorktreePath, th.Branch, th.isMainRepo())
 }
 
 // existingWorktreeTargetLabel resolves the display label for a blank tab's
@@ -3479,6 +3529,24 @@ func (a *App) existingWorktreesForRepo(repoID string) []existingWorktreeOption {
 	}
 	seen := map[string]bool{}
 	var out []existingWorktreeOption
+	for _, wt := range repo.Worktrees {
+		if strings.TrimSpace(wt.Path) == "" {
+			continue
+		}
+		key := normalizeWorktreeKey(repoID, wt.Path, wt.Branch)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, existingWorktreeOption{
+			RepoID:       repoID,
+			Branch:       wt.Branch,
+			ShortBranch:  a.worktreeDisplayNameFor(repo, key, wt.Path, wt.Branch, false),
+			BaseBranch:   wt.BaseBranch,
+			WorktreePath: wt.Path,
+			IsDemo:       repo.IsDemo,
+		})
+	}
 	for _, th := range a.Threads {
 		if th.RepoID != repoID || !th.isWorktree() || !th.hasWorkspaceDir() {
 			continue
@@ -3964,8 +4032,11 @@ func (a *App) simulateBackgroundHook() {
 type ConfirmDeleteState struct {
 	Open         bool
 	ThreadID     string
+	RepoID       string
 	Branch       string
+	BaseBranch   string
 	WorktreePath string
+	IsDemo       bool
 	Checking     bool
 	Removing     bool
 	Inspection   git.WorktreeRemoval
@@ -3978,16 +4049,35 @@ func (a *App) requestDeleteWorktree(t *Thread) {
 	if t == nil || !t.isWorktree() {
 		return
 	}
+	a.requestDeleteWorktreeTarget(t.RepoID, t.ID, t.Branch, t.BaseBranch, t.WorktreePath, t.IsDemo)
+}
+
+func (a *App) requestDeleteWorktreeGroup(g *worktreeGroup) {
+	// Never offer destructive worktree removal on a main repo checkout.
+	if g == nil || g.isMainRepo {
+		return
+	}
+	threadID := ""
+	if len(g.threads) > 0 {
+		threadID = g.threads[0].ID
+	}
+	a.requestDeleteWorktreeTarget(g.repo.ID, threadID, g.branch, g.baseBranch, g.worktreePath, g.isDemo)
+}
+
+func (a *App) requestDeleteWorktreeTarget(repoID, threadID, branch, baseBranch, wtPath string, isDemo bool) {
 	a.closeTabContextMenu()
 	a.closeModelPicker()
 	a.SimplePicker.Open = false
 	a.ConfirmDelete = ConfirmDeleteState{
 		Open:         true,
-		ThreadID:     t.ID,
-		Branch:       t.Branch,
-		WorktreePath: t.WorktreePath,
+		ThreadID:     threadID,
+		RepoID:       repoID,
+		Branch:       branch,
+		BaseBranch:   baseBranch,
+		WorktreePath: wtPath,
+		IsDemo:       isDemo,
 	}
-	a.inspectWorktreeRemoval(t)
+	a.inspectWorktreeRemovalTarget(repoID, wtPath, baseBranch, isDemo)
 }
 
 func (a *App) openCommitModal(t *Thread) {
@@ -4359,6 +4449,15 @@ func (a *App) deleteSessionOnly(id string) {
 	if a.stopBackgroundBefore(func() { a.deleteSessionOnly(id) }, t) {
 		return
 	}
+	// Keep the linked worktree registered on its Repo before removing the
+	// session so deleting the last session never hides an existing worktree.
+	if t.isWorktree() && !t.worktreeMissing && strings.TrimSpace(t.WorktreePath) != "" {
+		a.recordRepoWorktree(t.RepoID, RepoWorktree{
+			Path:       t.WorktreePath,
+			Branch:     t.Branch,
+			BaseBranch: t.BaseBranch,
+		})
+	}
 	a.closeBackgroundThread(t)
 	t.cancelTurn()
 	if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
@@ -4399,9 +4498,11 @@ func (a *App) forgetWorktree(id string) {
 		a.deleteSessionOnly(id)
 		return
 	}
-	targetKey := threadWorktreeKey(t)
-	isDemo := t.IsDemo
+	a.forgetWorktreeByKey(t.RepoID, t.WorktreePath, t.Branch, t.IsDemo)
+}
 
+func (a *App) forgetWorktreeByKey(repoID, wtPath, branch string, isDemo bool) {
+	targetKey := normalizeWorktreeKey(repoID, wtPath, branch)
 	siblings := slices.Collect(func(yield func(*Thread) bool) {
 		for _, thread := range a.Threads {
 			if thread.isWorktree() && threadWorktreeKey(thread) == targetKey && !yield(thread) {
@@ -4409,10 +4510,11 @@ func (a *App) forgetWorktree(id string) {
 			}
 		}
 	})
-	if a.stopBackgroundBefore(func() { a.forgetWorktree(id) }, siblings...) {
+	if a.stopBackgroundBefore(func() { a.forgetWorktreeByKey(repoID, wtPath, branch, isDemo) }, siblings...) {
 		return
 	}
-	// Deleting a worktree removes all sibling sessions sharing that worktree.
+	// Deleting a worktree removes all sibling sessions sharing that worktree
+	// as well as the tracked RepoWorktree entry.
 	var removedIDs []string
 	for _, th := range a.Threads {
 		if !th.isWorktree() || threadWorktreeKey(th) != targetKey {
@@ -4431,6 +4533,7 @@ func (a *App) forgetWorktree(id string) {
 		a.cleanupThreadState(th.ID, th.WorktreePath)
 		removedIDs = append(removedIDs, th.ID)
 	}
+	a.removeRepoWorktree(repoID, wtPath)
 	delete(a.WorktreeCardCollapsed, targetKey)
 	delete(a.WorktreeNames, targetKey)
 	a.Threads = slices.DeleteFunc(a.Threads, func(x *Thread) bool {
@@ -4448,7 +4551,11 @@ func (a *App) forgetWorktree(id string) {
 	if !isDemo {
 		a.threadsPrune = true
 		a.savePreferences()
-		a.publishRemoteEvent("workspace.updated", map[string]string{"thread_id": id})
+		payload := map[string]string{}
+		if len(removedIDs) > 0 {
+			payload["thread_id"] = removedIDs[0]
+		}
+		a.publishRemoteEvent("workspace.updated", payload)
 	}
 }
 

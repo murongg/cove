@@ -347,6 +347,15 @@ func (a *App) moveThread(th *Thread, target MoveSessionTarget) bool {
 	dirChanged := oldDir != newDir
 
 	if dirChanged {
+		// Preserve the outgoing linked worktree in repo.Worktrees so moving its
+		// last session away never hides a worktree that still exists on disk.
+		if snap.workspace == WorkspaceWorktree && !snap.worktreeMissing && strings.TrimSpace(snap.worktreePath) != "" {
+			a.recordRepoWorktree(snap.repoID, RepoWorktree{
+				Path:       snap.worktreePath,
+				Branch:     snap.branch,
+				BaseBranch: snap.baseBranch,
+			})
+		}
 		// Remember the outgoing directory's SessionID in memory so an accidental
 		// drop followed by dragging right back restores the native CLI session.
 		if th.SessionID != "" && oldDir != "" {
@@ -483,6 +492,7 @@ func (a *App) createWorktreeForMovedThreadAsync(repo Repo, th *Thread, rollback 
 			}
 			th.Branch = finalBranch
 			th.WorktreePath = finalWt
+			a.recordRepoWorktree(repo.ID, RepoWorktree{Path: finalWt, Branch: finalBranch, BaseBranch: th.BaseBranch})
 			a.track("worktree_created")
 			if a.WorktreeCardCollapsed == nil {
 				a.WorktreeCardCollapsed = make(map[string]bool)

@@ -10,20 +10,29 @@ import (
 	"time"
 )
 
+// SavedWorktree persists a linked Git (or multi-repo composite) worktree
+// tracked under a repository so empty worktrees remain visible across restarts.
+type SavedWorktree struct {
+	Path       string `json:"path"`
+	Branch     string `json:"branch,omitempty"`
+	BaseBranch string `json:"base_branch,omitempty"`
+}
+
 // SavedRepo persists a user-registered local repository or folder across launches.
 type SavedRepo struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Path           string   `json:"path"`
-	BaseBranch     string   `json:"base_branch,omitempty"`
-	NonGit         bool     `json:"non_git,omitempty"`
-	SubRepos       []string `json:"sub_repos,omitempty"`
-	RemoteHost     string   `json:"remote_host,omitempty"`
-	RemoteSlug     string   `json:"remote_slug,omitempty"`
-	AvatarPath     string   `json:"avatar_path,omitempty"`
-	Pinned         bool     `json:"pinned,omitempty"`
-	ExternalSource string   `json:"external_source,omitempty"`
-	ExternalID     string   `json:"external_id,omitempty"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Path           string          `json:"path"`
+	BaseBranch     string          `json:"base_branch,omitempty"`
+	Worktrees      []SavedWorktree `json:"worktrees,omitempty"`
+	NonGit         bool            `json:"non_git,omitempty"`
+	SubRepos       []string        `json:"sub_repos,omitempty"`
+	RemoteHost     string          `json:"remote_host,omitempty"`
+	RemoteSlug     string          `json:"remote_slug,omitempty"`
+	AvatarPath     string          `json:"avatar_path,omitempty"`
+	Pinned         bool            `json:"pinned,omitempty"`
+	ExternalSource string          `json:"external_source,omitempty"`
+	ExternalID     string          `json:"external_id,omitempty"`
 }
 
 // SavedToolItem persists one completed tool execution row in a chat turn.
