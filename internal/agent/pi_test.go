@@ -951,3 +951,217 @@ esac
 		t.Fatalf("FetchPiCommands = %+v, want %+v", cmds, want)
 	}
 }
+
+func TestPiSessionPersistenceOnInterruptedFirstTurn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell fixture")
+	}
+
+	t.Run("persisted-on-user-message-before-cancel-emits-session", func(t *testing.T) {
+		root := t.TempDir()
+		sessionFile := filepath.Join(root, "2026-01-01T00_00_00_000Z_pi-sess-1.jsonl")
+		bin := filepath.Join(root, "pi")
+		script := `#!/bin/sh
+set -eu
+IFS= read -r request
+case "$request" in
+  *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[]}}'; exit 0 ;;
+  *get_state*) printf '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-sess-1","sessionFile":"%s"}}\n' "$TEST_PI_SESSION_FILE" ;;
+  *) exit 1 ;;
+esac
+IFS= read -r _prompt
+printf '%s\n' '{"type":"session","id":"pi-sess-1"}' > "$TEST_PI_SESSION_FILE"
+printf '%s\n' '{"type":"message","message":{"role":"user","content":"first message"}}' >> "$TEST_PI_SESSION_FILE"
+printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"message_start","message":{"role":"user"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"user"}}'
+printf '%s\n' '{"type":"message_start","message":{"role":"assistant"}}'
+trap 'kill $pid 2>/dev/null || :; exit 0' TERM
+sleep 30 &
+pid=$!
+wait "$pid" || :
+`
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_PI_SESSION_FILE", sessionFile)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		sessionCh := make(chan string, 2)
+		doneCh := make(chan Event, 1)
+		h, err := startPi(ctx, bin, RunRequest{Provider: ProviderPi, WorktreePath: root, Prompt: "first message"}, func(ev Event) {
+			switch ev.Kind {
+			case EventSession:
+				sessionCh <- ev.SessionID
+			case EventDone:
+				doneCh <- ev
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Cancel()
+
+		select {
+		case sid := <-sessionCh:
+			if sid != "pi-sess-1" {
+				t.Fatalf("session ID = %q, want pi-sess-1", sid)
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for EventSession after user message persistence")
+		}
+		h.Cancel()
+		<-h.Done()
+		doneEv := <-doneCh
+		if doneEv.Outcome != TurnCancelled {
+			t.Fatalf("done outcome = %q, want %q", doneEv.Outcome, TurnCancelled)
+		}
+	})
+
+	t.Run("persisted-without-user-message-end-emits-session-on-finish", func(t *testing.T) {
+		root := t.TempDir()
+		sessionFile := filepath.Join(root, "2026-01-01T00_00_00_000Z_pi-sess-2.jsonl")
+		bin := filepath.Join(root, "pi")
+		script := `#!/bin/sh
+set -eu
+IFS= read -r request
+case "$request" in
+  *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[]}}'; exit 0 ;;
+  *get_state*) printf '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-sess-2","sessionFile":"%s"}}\n' "$TEST_PI_SESSION_FILE" ;;
+  *) exit 1 ;;
+esac
+IFS= read -r _prompt
+printf '%s\n' '{"type":"session","id":"pi-sess-2"}' > "$TEST_PI_SESSION_FILE"
+printf '%s\n' '{"type":"message","message":{"role":"user","content":"first message"}}' >> "$TEST_PI_SESSION_FILE"
+printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"working"}}'
+trap 'kill $pid 2>/dev/null || :; exit 0' TERM
+sleep 30 &
+pid=$!
+wait "$pid" || :
+`
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_PI_SESSION_FILE", sessionFile)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		thinkingCh := make(chan struct{}, 1)
+		var sessions []string
+		var doneEv Event
+		h, err := startPi(ctx, bin, RunRequest{Provider: ProviderPi, WorktreePath: root, Prompt: "first message"}, func(ev Event) {
+			switch ev.Kind {
+			case EventThinking:
+				select {
+				case thinkingCh <- struct{}{}:
+				default:
+				}
+			case EventSession:
+				sessions = append(sessions, ev.SessionID)
+			case EventDone:
+				doneEv = ev
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Cancel()
+
+		select {
+		case <-thinkingCh:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for thinking event")
+		}
+		h.Cancel()
+		<-h.Done()
+		if !slices.Equal(sessions, []string{"pi-sess-2"}) {
+			t.Fatalf("sessions = %q, want [pi-sess-2]", sessions)
+		}
+		if doneEv.Outcome != TurnCancelled {
+			t.Fatalf("done outcome = %q, want %q", doneEv.Outcome, TurnCancelled)
+		}
+	})
+
+	t.Run("older-pi-unflushed-session-file-not-emitted-on-cancel", func(t *testing.T) {
+		root := t.TempDir()
+		missingSessionFile := filepath.Join(root, "does-not-exist.jsonl")
+		bin := filepath.Join(root, "pi")
+		script := `#!/bin/sh
+set -eu
+IFS= read -r request
+case "$request" in
+  *get_commands*) printf '%s\n' '{"type":"response","command":"get_commands","success":true,"data":{"commands":[]}}'; exit 0 ;;
+  *get_state*) printf '{"type":"response","command":"get_state","success":true,"data":{"sessionId":"pi-old-unflushed","sessionFile":"%s"}}\n' "$TEST_PI_SESSION_FILE" ;;
+  *) exit 1 ;;
+esac
+IFS= read -r _prompt
+printf '%s\n' '{"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"message_start","message":{"role":"user"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"user"}}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"older pi"}}'
+trap 'kill $pid 2>/dev/null || :; exit 0' TERM
+sleep 30 &
+pid=$!
+wait "$pid" || :
+`
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_PI_SESSION_FILE", missingSessionFile)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		thinkingCh := make(chan struct{}, 1)
+		var sessions []string
+		var doneEv Event
+		h, err := startPi(ctx, bin, RunRequest{Provider: ProviderPi, WorktreePath: root, Prompt: "first message"}, func(ev Event) {
+			switch ev.Kind {
+			case EventThinking:
+				select {
+				case thinkingCh <- struct{}{}:
+				default:
+				}
+			case EventSession:
+				sessions = append(sessions, ev.SessionID)
+			case EventDone:
+				doneEv = ev
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Cancel()
+
+		select {
+		case <-thinkingCh:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for thinking event")
+		}
+		h.Cancel()
+		<-h.Done()
+		if len(sessions) != 0 {
+			t.Fatalf("expected no EventSession when sessionFile was never flushed, got %q", sessions)
+		}
+		if doneEv.Outcome != TurnCancelled {
+			t.Fatalf("done outcome = %q, want %q", doneEv.Outcome, TurnCancelled)
+		}
+	})
+
+	t.Run("wsl-host-path-translation", func(t *testing.T) {
+		cli := &wslCLI{distro: "Ubuntu"}
+		if got := cli.hostPath("/home/user/.pi/agent/sessions/s.jsonl"); got != `\\wsl.localhost\Ubuntu\home\user\.pi\agent\sessions\s.jsonl` {
+			t.Fatalf("hostPath = %q", got)
+		}
+		if got := cli.hostPath("relative/path.jsonl"); got != "" {
+			t.Fatalf("relative hostPath = %q, want empty", got)
+		}
+		if got := cli.hostPath("//already/unc"); got != "" {
+			t.Fatalf("UNC hostPath = %q, want empty", got)
+		}
+	})
+}

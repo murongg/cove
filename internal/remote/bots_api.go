@@ -1980,10 +1980,10 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				onDone(turnFailed)
 			})
 		}
-		finish := func() {
+		finish := func(cancelled bool) {
 			finishOnce.Do(func() {
 				elapsedMS := time.Since(startedAt).Milliseconds()
-				cancelled := ctx.Err() != nil
+				cancelled = cancelled || ctx.Err() != nil
 				var finalText string
 				onUpdate(func(m *bots.BotMessage) {
 					m.Streaming = false
@@ -2213,7 +2213,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 				if ev.Outcome != "" {
 					failed = true
 				}
-				finish()
+				finish(ev.Outcome == agent.TurnCancelled)
 			}
 		})
 		if startErr != nil {
@@ -2240,7 +2240,7 @@ func (h *botsHub) streamRemoteBotTurnWithDrain(
 			<-handle.Done()
 		}
 
-		finish()
+		finish(ctx.Err() != nil)
 		// Run sidecar sync and worker git status after handle.Done() (outside the
 		// event callback mutex) and before defer clears the active run slot.
 		h.mgr.SyncAllSidecars()

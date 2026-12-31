@@ -1224,6 +1224,12 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 				// A cancelled process can still deliver frames after a new turn starts.
 				if th.RunHandle == wrapperHandle {
 					a.applyAgentEventWithBaseline(th, targetMsg, ev, baseline)
+				} else if ev.Kind == agent.EventSession && ev.SessionID != "" &&
+					th.RunHandle == nil && th.StartedAt == startedAt &&
+					th.SessionID == "" && a.threadByID(th.ID) == th {
+					// Preserve a first-turn session ID flushed during cancellation shutdown
+					// so the follow-up turn resumes instead of starting a blank session.
+					a.setThreadSession(th, ev.SessionID)
 				} else if ev.Kind == agent.EventDone && th.RunHandle == nil &&
 					th.StartedAt == startedAt && a.threadByID(th.ID) == th {
 					a.refreshThreadDiffsWithBaselineAsync(th, targetMsg, baseline, false)

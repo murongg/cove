@@ -1472,6 +1472,16 @@ func (e *Engine) applyAgentEvent(threadID, assistantID string, ev agent.Event) {
 	e.mu.Lock()
 	run := e.activeRuns[threadID]
 	if run == nil || run.messageID != assistantID {
+		// Preserve a first-turn session ID flushed during cancellation shutdown
+		// when no newer turn has replaced the cancelled assistant message.
+		if ev.Kind == agent.EventSession && ev.SessionID != "" && run == nil {
+			if th := e.findThreadLocked(threadID); th != nil && th.SessionID == "" &&
+				len(th.Messages) > 0 && th.Messages[len(th.Messages)-1].ID == assistantID {
+				th.SessionID = ev.SessionID
+				th.Permissions = nil
+				e.persistLocked()
+			}
+		}
 		e.mu.Unlock()
 		return
 	}

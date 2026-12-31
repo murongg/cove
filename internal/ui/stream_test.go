@@ -352,6 +352,28 @@ func TestSupersededTurnEvents(t *testing.T) {
 	}
 }
 
+func TestCancelledFirstTurnStillCapturesLateSession(t *testing.T) {
+	a := &App{}
+	a.DisableLiveTerminal()
+	runner := make(streamRunner, 1)
+	a.Runner = runner
+	th := &Thread{ID: "th-pi-cancel", IsDemo: true}
+	a.Threads = []*Thread{th}
+	msg := &Message{}
+	a.launchAgentTurn(th, msg, "first prompt")
+	emit := runner.awaitStart(t)
+
+	a.stopThreadRun(th, msg)
+	if th.RunHandle != nil {
+		t.Fatal("expected stopThreadRun to clear RunHandle")
+	}
+	emit(agent.Event{Kind: agent.EventSession, SessionID: "pi-late-session"})
+	emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+	if th.SessionID != "pi-late-session" {
+		t.Fatalf("SessionID after cancelled turn 1 = %q, want pi-late-session", th.SessionID)
+	}
+}
+
 func TestToolCompletionUsesItsID(t *testing.T) {
 	a := &App{}
 	a.DisableLiveTerminal()

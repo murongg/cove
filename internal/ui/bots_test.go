@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -5238,5 +5239,119 @@ func TestBotComposersDropFilesFoldersAndSend(t *testing.T) {
 	}
 	if !foundNoteAtt {
 		t.Fatalf("expected attachment-only group message persisted in demo mode, got %+v", updatedGrp.Messages)
+	}
+}
+
+func TestBotInterruptedFirstTurnPersistsSessionAndShowsStopped(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.WaitBackgroundRuns()
+	a.InitBotsManager(mgr)
+	b, err := mgr.CreateBot(bots.CreateBotInput{Name: "PiBot", Provider: "pi", OwnerName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatID := b.Chats[0].ID
+	runKey := a.botRunKey(botViewChat, b.ID+":"+chatID)
+
+	var mu sync.Mutex
+	var reqs []agent.RunRequest
+	turn1Ready := make(chan struct{})
+	a.Runner = zcodeTestRunnerFunc(func(ctx context.Context, req agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		mu.Lock()
+		reqs = append(reqs, req)
+		turnNum := len(reqs)
+		mu.Unlock()
+
+		done := make(chan struct{})
+		cancelCh := make(chan struct{})
+		var cancelOnce sync.Once
+		cancelFn := func() { cancelOnce.Do(func() { close(cancelCh) }) }
+		go func() {
+			defer close(done)
+			if turnNum == 1 {
+				emit(agent.Event{Kind: agent.EventSession, SessionID: "pi-sess-turn1"})
+				close(turn1Ready)
+				select {
+				case <-cancelCh:
+				case <-ctx.Done():
+				}
+				emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+				return
+			}
+			emit(agent.Event{Kind: agent.EventText, Text: "Resumed reply"})
+			emit(agent.Event{Kind: agent.EventDone})
+		}()
+		return agent.NewRunHandle(cancelFn, done), nil
+	})
+
+	// Turn 1: fresh chat with no SessionID, stopped before any assistant text arrives.
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Remember the codeword amber")
+	select {
+	case <-turn1Ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to emit EventSession")
+	}
+	a.cancelBotRun(runKey)
+
+	frameUntil(t, tt, "cancelled turn 1 finalized", func() bool {
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		return len(msgs) >= 2 && !msgs[len(msgs)-1].Streaming && !a.isBotRunActive(runKey)
+	})
+
+	botAfterTurn1 := mgr.BotByID(b.ID)
+	lastMsg := botAfterTurn1.Chats[0].Messages[len(botAfterTurn1.Chats[0].Messages)-1]
+	if want := a.t("bots.runStopped"); lastMsg.Text != want {
+		t.Fatalf("cancelled empty assistant text = %q, want %q (not %q)", lastMsg.Text, want, a.t("bots.runEmptyOutput"))
+	}
+	if botAfterTurn1.Chats[0].SessionID != "pi-sess-turn1" {
+		t.Fatalf("chat SessionID after cancelled turn 1 = %q, want pi-sess-turn1", botAfterTurn1.Chats[0].SessionID)
+	}
+
+	// Turn 2: follow-up message must resume the saved Pi session ID rather than starting fresh.
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "What was the codeword?")
+	frameUntil(t, tt, "turn 2 completed", func() bool {
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		return len(msgs) >= 4 && !msgs[len(msgs)-1].Streaming && !a.isBotRunActive(runKey)
+	})
+
+	mu.Lock()
+	gotReqs := append([]agent.RunRequest(nil), reqs...)
+	mu.Unlock()
+	if len(gotReqs) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(gotReqs))
+	}
+	if gotReqs[0].SessionID != "" {
+		t.Fatalf("turn 1 SessionID = %q, want empty", gotReqs[0].SessionID)
+	}
+	if gotReqs[1].SessionID != "pi-sess-turn1" {
+		t.Fatalf("turn 2 SessionID = %q, want pi-sess-turn1", gotReqs[1].SessionID)
+	}
+	if strings.Contains(gotReqs[1].Prompt, "<bot_soul>") {
+		t.Fatalf("turn 2 unexpectedly re-injected Turn-1 prompt wrapper: %q", gotReqs[1].Prompt)
+	}
+
+	// Turn 3: provider reports TurnCancelled on its own (e.g. Pi agent_settled aborted=true)
+	// with empty assistant output and non-cancelled context -> still shows bots.runStopped.
+	a.Runner = zcodeTestRunnerFunc(func(_ context.Context, _ agent.RunRequest, emit func(agent.Event)) (*agent.RunHandle, error) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			emit(agent.Event{Kind: agent.EventDone, Outcome: agent.TurnCancelled})
+		}()
+		return agent.NewRunHandle(func() {}, done), nil
+	})
+	a.startBotChatTurn(mgr.BotByID(b.ID), chatID, "Abort on provider side")
+	frameUntil(t, tt, "turn 3 aborted finalized", func() bool {
+		msgs := mgr.BotByID(b.ID).Chats[0].Messages
+		return len(msgs) >= 6 && !msgs[len(msgs)-1].Streaming && !a.isBotRunActive(runKey)
+	})
+	abortedMsg := mgr.BotByID(b.ID).Chats[0].Messages[len(mgr.BotByID(b.ID).Chats[0].Messages)-1]
+	if want := a.t("bots.runStopped"); abortedMsg.Text != want {
+		t.Fatalf("provider-aborted empty assistant text = %q, want %q", abortedMsg.Text, want)
 	}
 }

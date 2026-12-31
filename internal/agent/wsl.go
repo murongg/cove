@@ -151,6 +151,13 @@ func (w *wslCLI) command(dir, binary string, args ...string) []string {
 	return append([]string{w.launcher, "--distribution", w.distro, "--cd", dir, "--exec", "/usr/bin/env", "PATH=" + w.pathEnv, binary}, args...)
 }
 
+func (w *wslCLI) hostPath(linuxPath string) string {
+	if w == nil || w.distro == "" || !strings.HasPrefix(linuxPath, "/") || strings.HasPrefix(linuxPath, "//") {
+		return ""
+	}
+	return `\\wsl.localhost\` + w.distro + strings.ReplaceAll(linuxPath, "/", `\`)
+}
+
 func (w *wslCLI) workDir(hostPath string) (string, error) {
 	path := strings.ReplaceAll(hostPath, `\`, "/")
 	server, rest, _ := strings.Cut(strings.TrimPrefix(path, "//"), "/")

@@ -4,21 +4,24 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 )
 
 type piStream struct {
-	sessionID string
-	usage     UsageStats
-	turnError string
-	aborted   bool
-	message   int
-	blocks    map[int]*piBlock
-	proposed  map[int]*piToolCall
-	retrying  bool
-	queued    bool
+	sessionID   string
+	sessionFile string
+	wsl         *wslRun
+	usage       UsageStats
+	turnError   string
+	aborted     bool
+	message     int
+	blocks      map[int]*piBlock
+	proposed    map[int]*piToolCall
+	retrying    bool
+	queued      bool
 }
 
 type piBlock struct {
@@ -117,6 +120,9 @@ func (p *piStream) parse(line string, emit func(Event)) {
 		p.aborted = false
 	case "message_start":
 		if e.Message.Role == "assistant" {
+			if p.sessionPersisted() {
+				p.emitSession(emit)
+			}
 			if p.retrying {
 				// An automatic retry replaces only the failed response, not prior turns.
 				for index, block := range p.blocks {
@@ -155,8 +161,13 @@ func (p *piStream) parse(line string, emit func(Event)) {
 			emit(Event{Kind: EventUsage, Usage: &usage})
 		}
 	case "message_end":
-		if e.Message.Role == "assistant" {
+		switch e.Message.Role {
+		case "assistant":
 			p.endMessage(e.Message, emit)
+		case "user":
+			if p.sessionPersisted() {
+				p.emitSession(emit)
+			}
 		}
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
 		for index, call := range p.proposed {
@@ -219,12 +230,40 @@ func (p *piStream) blockID(index int, kind EventKind) string {
 	return fmt.Sprintf("pi-%010d-%010d-%d", p.message, index, kind)
 }
 
-func (p *piStream) endMessage(m piMessage, emit func(Event)) {
-	if p.sessionID != "" {
-		// Older Pi versions don't create the session file until the first assistant message.
-		emit(Event{Kind: EventSession, SessionID: p.sessionID})
-		p.sessionID = ""
+func (p *piStream) emitSession(emit func(Event)) {
+	if p.sessionID == "" {
+		return
 	}
+	emit(Event{Kind: EventSession, SessionID: p.sessionID})
+	p.sessionID = ""
+}
+
+// sessionPersisted reports whether Pi has flushed its session JSONL file to
+// disk so Cove can safely save the session ID for `--session` resume even if
+// the turn is interrupted before the first assistant message_end. Older Pi
+// versions defer file creation until the first assistant message, so checking
+// the file avoids emitting an unresumable ID that would fail Turn 2.
+func (p *piStream) sessionPersisted() bool {
+	if p.sessionID == "" {
+		return false
+	}
+	path := strings.TrimSpace(p.sessionFile)
+	if path == "" {
+		return false
+	}
+	if p.wsl != nil && p.wsl.cli != nil {
+		path = p.wsl.cli.hostPath(path)
+		if path == "" {
+			return false
+		}
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
+}
+
+func (p *piStream) endMessage(m piMessage, emit func(Event)) {
+	// Older Pi versions don't create the session file until the first assistant message.
+	p.emitSession(emit)
 	// Correct existing blocks in place; later messages and tool rows keep their positions.
 	var content []piContent
 	if len(m.Content) > 0 && json.Unmarshal(m.Content, &content) == nil {
@@ -385,6 +424,11 @@ func (p *piStream) status(e piEvent, emit func(Event)) {
 }
 
 func (p *piStream) finish(done Event, emit func(Event)) {
+	// Emit the session ID before EventDone if Pi flushed its session file to
+	// disk before exiting (e.g., Turn 1 cancelled before assistant message_end).
+	if p.sessionPersisted() {
+		p.emitSession(emit)
+	}
 	p.discardProposed(emit)
 	if done.Outcome == "" {
 		if p.aborted {

@@ -741,13 +741,15 @@ func (a *App) runBotStream(
 				}
 			case agent.EventDone, agent.EventTurnCompleted:
 				finished = true
-				failed = failed || ev.Outcome != ""
+				cancelled := ev.Outcome == agent.TurnCancelled || ctx.Err() != nil
+				failed = failed || ev.Outcome != "" || cancelled
 				// Providers like Claude stream-json emit both EventTurnCompleted
 				// and EventDone; run persistence, <remember> extraction, and
 				// auto-distill scheduling once per turn so the second event
 				// never triggers a redundant distillation pass.
 				finishOnce.Do(func() {
 					emptyTxt := i18n.T(locale, "bots.runEmptyOutput")
+					stoppedTxt := i18n.T(locale, "bots.runStopped")
 					elapsedMS := time.Since(startedAt).Milliseconds()
 					var finalBotID, finalText string
 					onUpdate(func(m *bots.BotMessage) {
@@ -757,9 +759,12 @@ func (a *App) runBotStream(
 							m.ToolCalls[i].Done = true
 						}
 						if strings.TrimSpace(m.Text) == "" && !m.Failed {
-							if lastStatus != "" {
+							switch {
+							case cancelled:
+								m.Text = stoppedTxt
+							case lastStatus != "":
 								m.Text = lastStatus
-							} else {
+							default:
 								m.Text = emptyTxt
 							}
 						}
@@ -767,7 +772,7 @@ func (a *App) runBotStream(
 						finalText = m.Text
 					}, true)
 					if mgr := a.ensureBotsManager(); mgr != nil {
-						if finalBotID != "" && finalText != "" {
+						if !cancelled && finalBotID != "" && finalText != "" {
 							var cleaned string
 							cleaned, _ = mgr.ExtractAndSaveAutoMemories(finalBotID, finalText)
 							if cleaned != finalText && cleaned != "" {

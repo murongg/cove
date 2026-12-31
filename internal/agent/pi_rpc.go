@@ -41,7 +41,7 @@ func startPiRPC(ctx context.Context, bin string, req RunRequest, emit func(Event
 	}
 	defer reader.Close()
 	dialogs, cancel := context.WithCancel(ctx)
-	rpc := &piRPC{ctx: dialogs, stdin: writer, prompt: prompt}
+	rpc := &piRPC{ctx: dialogs, stdin: writer, prompt: prompt, stream: piStream{wsl: req.wsl}}
 	if req.RequireResume {
 		rpc.requiredSession = req.SessionID
 	}
@@ -83,6 +83,7 @@ func (p *piRPC) parse(line string, emit func(Event)) {
 		Error   string `json:"error"`
 		Data    struct {
 			SessionID   string `json:"sessionId"`
+			SessionFile string `json:"sessionFile"`
 			Disposition string `json:"disposition"`
 		} `json:"data"`
 		WillRetry bool `json:"willRetry"`
@@ -102,6 +103,7 @@ func (p *piRPC) parse(line string, emit func(Event)) {
 			p.stream.turnError = "Pi could not resume imported session"
 		} else if frame.Command == "get_state" && p.prompt != nil {
 			p.stream.sessionID = frame.Data.SessionID
+			p.stream.sessionFile = frame.Data.SessionFile
 			err := json.NewEncoder(p.stdin).Encode(p.prompt)
 			p.prompt = nil
 			if err == nil {
