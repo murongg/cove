@@ -87,6 +87,7 @@ type Manager struct {
 	onChange          func()
 	onDelivery        func(bot *Bot, chatID, title, body string)
 	onNeedsYou        func(bot *Bot, item BotItem)
+	onWorkerRemove    func(botID, workerID string)
 	distillBusy       map[string]bool
 	lastDistillAt     map[string]time.Time
 	distillStatus     map[string]DistillStatus
@@ -288,6 +289,23 @@ func (m *Manager) SetOnNeedsYou(fn func(bot *Bot, item BotItem)) {
 	m.mu.Unlock()
 }
 
+// SetOnWorkerRemove registers a callback fired after a BotWorker record is removed
+// so UI or remote runtimes can cancel any active run and clean up selection state.
+func (m *Manager) SetOnWorkerRemove(fn func(botID, workerID string)) {
+	m.mu.Lock()
+	m.onWorkerRemove = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyWorkerRemove(botID, workerID string) {
+	m.mu.RLock()
+	fn := m.onWorkerRemove
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(botID, workerID)
+	}
+}
+
 func (m *Manager) notifyDelivery(bot *Bot, chatID, title, body string) {
 	m.mu.RLock()
 	fn := m.onDelivery
@@ -354,6 +372,7 @@ func (m *Manager) reloadLocked() error {
 		return err
 	}
 	m.restoreStreams(loaded, reg.Groups)
+	m.reconcileWorkersInMemoryLocked(loaded)
 	m.collectDeliveries(loaded)
 	m.bots = loaded
 	m.goals = make(map[string]GoalBoard)
@@ -3285,6 +3304,194 @@ func (m *Manager) UpdateWorkerStatus(botID, workerID, status string, added, remo
 	err := m.store.SaveBot(bot)
 	m.endEdit()
 	if err == nil {
+		m.notifyChange()
+	}
+	return err
+}
+
+func (m *Manager) hasLocalWorkerStreamLocked(w BotWorker) bool {
+	if len(m.localStreams) == 0 {
+		return false
+	}
+	for _, msg := range w.Messages {
+		if _, ok := m.localStreams[msg.ID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileWorkersInMemoryLocked updates loaded worker statuses when a persisted
+// WorktreePath no longer exists on disk, skipping workers with active local streams.
+func (m *Manager) reconcileWorkersInMemoryLocked(loaded []*Bot) {
+	for _, b := range loaded {
+		for i := range b.Workers {
+			w := b.Workers[i]
+			if strings.TrimSpace(w.WorktreePath) == "" || m.hasLocalWorkerStreamLocked(w) {
+				continue
+			}
+			if w.Status != WorkerStatusMissing && w.WorktreeMissing() {
+				b.Workers[i].Status = WorkerStatusMissing
+			}
+		}
+	}
+}
+
+// ReconcileWorkers checks persisted worker worktree paths off the manager lock
+// and reconciles status to WorkerStatusMissing when a worktree directory no
+// longer exists on disk (or restores to "ready" if a previously missing path
+// reappears). Persists workers.json only when at least one status changes.
+func (m *Manager) ReconcileWorkers() bool {
+	type probe struct {
+		botID        string
+		workerID     string
+		worktreePath string
+		status       string
+	}
+	m.mu.RLock()
+	var probes []probe
+	for _, b := range m.bots {
+		for _, w := range b.Workers {
+			if strings.TrimSpace(w.WorktreePath) == "" || m.hasLocalWorkerStreamLocked(w) {
+				continue
+			}
+			probes = append(probes, probe{
+				botID:        b.ID,
+				workerID:     w.ID,
+				worktreePath: w.WorktreePath,
+				status:       w.Status,
+			})
+		}
+	}
+	m.mu.RUnlock()
+	if len(probes) == 0 {
+		return false
+	}
+
+	type statusChange struct {
+		botID        string
+		workerID     string
+		worktreePath string
+		nextStatus   string
+	}
+	var changes []statusChange
+	for _, p := range probes {
+		missing := (BotWorker{WorktreePath: p.worktreePath}).WorktreeMissing()
+		if missing && p.status != WorkerStatusMissing {
+			changes = append(changes, statusChange{
+				botID:        p.botID,
+				workerID:     p.workerID,
+				worktreePath: p.worktreePath,
+				nextStatus:   WorkerStatusMissing,
+			})
+		} else if !missing && p.status == WorkerStatusMissing {
+			changes = append(changes, statusChange{
+				botID:        p.botID,
+				workerID:     p.workerID,
+				worktreePath: p.worktreePath,
+				nextStatus:   "ready",
+			})
+		}
+	}
+	if len(changes) == 0 {
+		return false
+	}
+
+	if err := m.beginEdit(); err != nil {
+		return false
+	}
+	now := time.Now().UTC()
+	dirtyBots := make(map[string]*Bot)
+	updated := false
+	for _, ch := range changes {
+		b := m.findBotLocked(ch.botID)
+		if b == nil {
+			continue
+		}
+		for i := range b.Workers {
+			w := &b.Workers[i]
+			if w.ID != ch.workerID || w.WorktreePath != ch.worktreePath || m.hasLocalWorkerStreamLocked(*w) {
+				continue
+			}
+			if w.Status != ch.nextStatus {
+				w.Status = ch.nextStatus
+				w.UpdatedAt = now
+				dirtyBots[b.ID] = b
+				updated = true
+			}
+			break
+		}
+	}
+	if updated && !m.readOnlyRoot {
+		for _, b := range dirtyBots {
+			_ = m.store.SaveBotWorkers(b)
+		}
+	}
+	m.endEdit()
+	if updated {
+		m.notifyChange()
+	}
+	return updated
+}
+
+// RemoveWorker removes a worker record from botID and persists workers.json.
+// It never fails when WorktreePath is missing on disk and leaves any existing
+// worktree directory untouched. Unresolved approval/decision items tied solely
+// to the removed worker are closed so stale Needs-You badges do not linger.
+func (m *Manager) RemoveWorker(botID, workerID string) error {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("worker id is required")
+	}
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	idx := -1
+	for i := range bot.Workers {
+		if bot.Workers[i].ID == workerID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.endEdit()
+		return errors.New("worker not found")
+	}
+	resolvedBotID := bot.ID
+	prevWorkers := slices.Clone(bot.Workers)
+	prevItems := slices.Clone(bot.Items)
+	for _, msg := range bot.Workers[idx].Messages {
+		delete(m.localStreams, msg.ID)
+	}
+	bot.Workers = slices.Delete(bot.Workers, idx, idx+1)
+	itemsChanged := false
+	now := time.Now().UTC()
+	for i := range bot.Items {
+		if bot.Items[i].WorkerID == workerID && bot.Items[i].Status != ItemClosed {
+			bot.Items[i].Status = ItemClosed
+			if strings.TrimSpace(bot.Items[i].Resolved) == "" {
+				bot.Items[i].Resolved = "Worker removed"
+			}
+			bot.Items[i].UpdatedAt = now
+			itemsChanged = true
+		}
+	}
+	err := m.store.SaveBotWorkers(bot)
+	if err == nil && itemsChanged {
+		err = m.store.SaveBotItems(bot)
+	}
+	if err != nil {
+		bot.Workers = prevWorkers
+		bot.Items = prevItems
+	}
+	m.endEdit()
+	if err == nil {
+		m.notifyWorkerRemove(resolvedBotID, workerID)
 		m.notifyChange()
 	}
 	return err

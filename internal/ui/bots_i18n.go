@@ -5,6 +5,10 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/components"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // botPermissionLabel translates canonical persisted permission mode keys into the active locale.
@@ -24,6 +28,55 @@ func (a *App) botPermissionLabel(mode string) string {
 	default:
 		return a.t("bots.perm.ask")
 	}
+}
+
+func (a *App) botWorkerStatusLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case bots.WorkerStatusMissing:
+		return a.t("bots.workerStatus.missing")
+	case "running":
+		return a.t("bots.workerStatus.running")
+	case "waiting":
+		return a.t("bots.workerStatus.waiting")
+	case "error":
+		return a.t("bots.workerStatus.error")
+	case "queued":
+		return a.t("bots.workerStatus.queued")
+	default:
+		return a.t("bots.workerStatus.ready")
+	}
+}
+
+func botWorkerStatusColors(pal components.Palette, status string) (dot, bg, fg s.Color) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case bots.WorkerStatusMissing, "error":
+		return pal.Danger, pal.DangerBg, pal.Danger
+	case "waiting":
+		return pal.Warning, pal.WarningBg, pal.Warning
+	case "running":
+		return pal.Link, pal.SurfaceMuted, pal.Link
+	case "queued":
+		return pal.TextMuted, pal.SurfaceMuted, pal.TextSecondary
+	default:
+		return pal.Success, pal.SuccessBg, pal.Success
+	}
+}
+
+func (a *App) renderBotWorkerStatusPill(pal components.Palette, status string) {
+	_, bg, fg := botWorkerStatusColors(pal, status)
+	var icon *ui.SVG
+	spinning := false
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case bots.WorkerStatusMissing, "error":
+		icon = icons.alertCircle
+	case "running":
+		spinning = true
+	case "waiting":
+		icon = icons.hand
+	case "ready", "":
+		icon = icons.check
+	}
+	components.StatusPill(bg, fg, icon, spinning, a.botWorkerStatusLabel(status))
 }
 
 func (a *App) botItemKindLabel(kind bots.ItemKind) string {

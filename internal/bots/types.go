@@ -6,6 +6,9 @@
 package bots
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1105,6 +1108,10 @@ func (t *BotStreamTracker) anchorWorklogItem(item *BotWorklogItem, blockID strin
 	}
 }
 
+// WorkerStatusMissing marks a persisted BotWorker whose WorktreePath no longer
+// exists on disk so the UI and CLI do not misleadingly show it as waiting or ready.
+const WorkerStatusMissing = "missing"
+
 // BotWorker links an isolated Git worktree execution to a Bot and one of its chats.
 type BotWorker struct {
 	ID           string       `json:"id"`
@@ -1118,13 +1125,43 @@ type BotWorker struct {
 	WorktreePath string       `json:"worktree_path,omitempty"`
 	Title        string       `json:"title"`
 	AgentLabel   string       `json:"agent_label"`
-	Status       string       `json:"status"` // "running" | "waiting" | "ready" | "error"
+	Status       string       `json:"status"` // "running" | "waiting" | "ready" | "error" | "queued" | "missing"
 	Added        int          `json:"added,omitempty"`
 	Removed      int          `json:"removed,omitempty"`
 	FilesCount   int          `json:"files_count,omitempty"`
 	Summary      string       `json:"summary,omitempty"`
 	Messages     []BotMessage `json:"messages,omitempty"`
 	UpdatedAt    time.Time    `json:"updated_at"`
+}
+
+func expandWorkerPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+// WorktreeMissing reports whether w specifies a WorktreePath whose directory
+// no longer exists on disk. Workers without a WorktreePath return false.
+func (w BotWorker) WorktreeMissing() bool {
+	p := expandWorkerPath(w.WorktreePath)
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return err == nil && !info.IsDir()
 }
 
 // BotGroup is a multi-bot collaborative room with @mention or coordinator routing.

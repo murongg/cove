@@ -185,6 +185,9 @@ func (a *App) setActivePage(page string) {
 	if page == "agents" && a.Win != nil && !a.agentUpdateChecked {
 		a.CheckAgentUpdates(false)
 	}
+	if page == "bots" && a.bots != nil && a.bots.mgr != nil {
+		a.reconcileBotWorkersAsync()
+	}
 	a.Sync()
 }
 

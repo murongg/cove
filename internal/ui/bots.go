@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -65,6 +66,8 @@ type botsUIState struct {
 	questions map[string]*botQuestions
 	// Pending follow-up prompts waiting for an active bot chat, worker, or group turn to finish.
 	queues map[string][]QueuedMessage
+	// Prevents overlapping background worktree existence checks off the UI thread.
+	reconcilingWorkers atomic.Bool
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -396,6 +399,11 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 				a.markBots()
 			})
 		})
+		mgr.SetOnWorkerRemove(func(botID, workerID string) {
+			a.postOnUI(func() {
+				a.cleanupRemovedBotWorkerUI(botID, workerID)
+			})
+		})
 		mgr.SetOnDelivery(func(b *bots.Bot, chatID, title, body string) {
 			a.postOnUI(func() {
 				if b == nil {
@@ -692,11 +700,138 @@ func (a *App) openBotWorker(botID, workerID string) {
 	st.activeWkID = workerID
 	st.newMenuOpen = false
 	st.syncComposerDraft(st.currentComposerKey())
+	a.reconcileBotWorkersAsync()
 	if a.activePage != "bots" {
 		a.setActivePage("bots")
 	} else {
 		a.markBots()
 	}
+}
+
+// reconcileBotWorkersAsync verifies persisted worker worktree paths off the UI
+// frame so deleted directories never stay stuck in "waiting" without blocking rendering.
+func (a *App) reconcileBotWorkersAsync() {
+	if a.bots == nil || a.bots.mgr == nil {
+		return
+	}
+	st := a.bots
+	if !st.reconcilingWorkers.CompareAndSwap(false, true) {
+		return
+	}
+	mgr := st.mgr
+	go func() {
+		defer st.reconcilingWorkers.Store(false)
+		mgr.ReconcileWorkers()
+	}()
+}
+
+// cleanupRemovedBotWorkerUI clears run state, drafts, diff state, and active
+// selection after a worker is removed locally or via the ControlServer/CLI.
+func (a *App) cleanupRemovedBotWorkerUI(botID, workerID string) {
+	if a.bots == nil || workerID == "" {
+		return
+	}
+	st := a.bots
+	runKey := a.botRunKey(botViewWorker, workerID)
+	a.cancelBotRun(runKey)
+	a.clearBotQueue(runKey)
+	st.deleteComposerDraft("wk:" + botID + ":" + workerID)
+	if st.diffWorkerID == workerID {
+		st.diffWorkerID = ""
+		st.diffFiles = nil
+		st.diffLoading = false
+		st.diffSelected = 0
+	}
+	if st.moveWtWorkerID == workerID {
+		st.moveWtWorkerID = ""
+		if st.moveWtOpen != nil {
+			st.moveWtOpen.Set(false)
+		}
+	}
+	if st.viewKind == botViewWorker && st.activeBotID == botID && st.activeWkID == workerID {
+		var nextWorkerID, fallbackChatID string
+		if st.mgr != nil {
+			if b := st.mgr.BotByID(botID); b != nil {
+				if len(b.Workers) > 0 {
+					nextWorkerID = b.Workers[0].ID
+				}
+				if len(b.Chats) > 0 {
+					fallbackChatID = b.Chats[0].ID
+				}
+			}
+		}
+		if nextWorkerID != "" {
+			a.openBotWorker(botID, nextWorkerID)
+		} else {
+			st.activeWkID = ""
+			a.openBotChat(botID, fallbackChatID)
+		}
+	} else if st.activeWkID == workerID {
+		st.activeWkID = ""
+		a.markBots()
+	}
+}
+
+func (a *App) removeBotWorker(botID, workerID string) {
+	st := a.ensureBotsState()
+	mgr := a.ensureBotsManager()
+	if mgr == nil || botID == "" || workerID == "" {
+		return
+	}
+	var fallbackChatID string
+	var nextWorkerID string
+	if b := mgr.BotByID(botID); b != nil {
+		for _, w := range b.Workers {
+			if w.ID == workerID {
+				fallbackChatID = w.ChatID
+				break
+			}
+		}
+		for _, w := range b.Workers {
+			if w.ID != workerID && (fallbackChatID == "" || w.ChatID == fallbackChatID) {
+				nextWorkerID = w.ID
+				break
+			}
+		}
+		if fallbackChatID == "" && len(b.Chats) > 0 {
+			fallbackChatID = b.Chats[0].ID
+		}
+	}
+	runKey := a.botRunKey(botViewWorker, workerID)
+	a.cancelBotRun(runKey)
+	a.clearBotQueue(runKey)
+	if err := mgr.RemoveWorker(botID, workerID); err != nil {
+		a.showToast(err.Error())
+		return
+	}
+	st.deleteComposerDraft("wk:" + botID + ":" + workerID)
+	if st.diffWorkerID == workerID {
+		st.diffWorkerID = ""
+		st.diffFiles = nil
+		st.diffLoading = false
+		st.diffSelected = 0
+	}
+	if st.moveWtWorkerID == workerID {
+		st.moveWtWorkerID = ""
+		if st.moveWtOpen != nil {
+			st.moveWtOpen.Set(false)
+		}
+	}
+	if st.viewKind == botViewWorker && st.activeBotID == botID && st.activeWkID == workerID {
+		if nextWorkerID != "" {
+			a.openBotWorker(botID, nextWorkerID)
+		} else {
+			st.activeWkID = ""
+			a.openBotChat(botID, fallbackChatID)
+		}
+	} else {
+		if st.activeWkID == workerID {
+			st.activeWkID = ""
+		}
+		a.markBots()
+	}
+	a.markSidebar()
+	a.showToast(a.t("bots.toastWorkerRemoved"))
 }
 
 func (a *App) openBotGroup(groupID string) {
@@ -1364,27 +1499,48 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					}
 					wk := wkItem
 					wkActive := st.viewKind == botViewWorker && st.activeBotID == b.ID && st.activeWkID == wk.ID
-					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+					wkMissing := wk.Status == bots.WorkerStatusMissing
+					var wkBtn ui.Element
+					wkBtn = ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Group().Label(wk.Branch).Style(
 						s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 						components.HoverTransition,
 					).OnClick(func() { a.openBotWorker(b.ID, wk.ID) })
+					wkBtn.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress && ev.Button == 1 {
+							a.openBotContextMenu("worker", b.ID+"::"+wk.ID, wkBtn.Bounds())
+						}
+					})
 					if wkActive {
 						wkBtn.Style(s.Background(pal.SurfaceActive))
 					} else {
 						wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					wkBtn.Children(func() {
-						wkDot := pal.Success
-						if wk.Status == "waiting" {
-							wkDot = pal.Warning
-						} else if wk.Status == "running" {
-							wkDot = pal.Link
-						}
+						wkDot, wkBg, wkFg := botWorkerStatusColors(pal, wk.Status)
 						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-						ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-						if wk.Added > 0 {
+						branchColor := pal.TextSecondary
+						if wkMissing {
+							branchColor = pal.TextMuted
+						}
+						ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(branchColor), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						if wkMissing {
+							components.Badge(wkBg, wkFg, a.t("bots.workerMissingShort"))
+						} else if wk.Added > 0 {
 							ui.Text(fmt.Sprintf("+%d", wk.Added)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
 						}
+						rmBtn := ui.ButtonBase().Key("bot-wk-del-"+b.ID+"-"+wk.ID).Label(a.t("bots.removeWorker")+" "+wk.Branch).Tooltip(a.t("bots.removeWorker")).Style(
+							s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+							s.Cursor(s.CursorPointer), s.NoShrink(true), s.Hover(s.Background(pal.DangerBg)),
+							components.HoverTransition,
+						).OnClick(func() {
+							a.removeBotWorker(b.ID, wk.ID)
+						})
+						if !wkActive && !wkMissing {
+							rmBtn.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)))
+						}
+						rmBtn.Children(func() {
+							ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+						})
 					})
 				}
 			}
@@ -1509,7 +1665,7 @@ func (a *App) snapshotBotAssistantBody(b *bots.Bot, m bots.BotMessage, workdir s
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
 			if wk.ID == m.WorkerRef {
-				snap.workerStat = fmt.Sprintf("%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Added, wk.Removed)
+				snap.workerStat = fmt.Sprintf("%s:%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Status, wk.Added, wk.Removed)
 				break
 			}
 		}
@@ -1636,7 +1792,7 @@ func (a *App) snapshotBotMessage(b *bots.Bot, m bots.BotMessage) botMsgSnapshot 
 	if b != nil && m.WorkerRef != "" {
 		for _, wk := range b.Workers {
 			if wk.ID == m.WorkerRef {
-				snap.workerStat = fmt.Sprintf("%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Added, wk.Removed)
+				snap.workerStat = fmt.Sprintf("%s:%s:%s:%d:%d", wk.RepoName, wk.Branch, wk.Status, wk.Added, wk.Removed)
 				break
 			}
 		}
@@ -2432,7 +2588,11 @@ func (a *App) renderBotAssistantTail(pal components.Palette, b *bots.Bot, m bots
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
-						ui.Text(fmt.Sprintf("+%d -%d", w.Added, w.Removed)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
+						if w.Status == bots.WorkerStatusMissing {
+							a.renderBotWorkerStatusPill(pal, w.Status)
+						} else {
+							ui.Text(fmt.Sprintf("+%d -%d", w.Added, w.Removed)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
+						}
 					})
 				})
 			})
@@ -3193,6 +3353,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			title:          curWk.Title,
 			repoName:       curWk.RepoName,
 			branch:         curWk.Branch,
+			status:         curWk.Status,
 		}
 	}, func(k botWorkerSubheaderKey) {
 		if !k.present {
@@ -3206,17 +3367,23 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			s.Width(s.Fill), s.Height(46), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-				components.GhostButton(pal, "← "+k.ownerChatTitle, nil, pal.TextSecondary, false).Key("wk-back-chat").OnClick(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+				components.GhostButton(pal, "← "+k.ownerChatTitle, nil, pal.TextSecondary, false).Key("wk-back-chat").Style(s.NoShrink(true)).OnClick(func() {
 					a.openBotChat(curBot.ID, curWk.ChatID)
 				})
-				ui.Text(k.title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+				ui.Text(k.title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				components.Badge(pal.SurfaceMuted, pal.TextSecondary, k.repoName+" · "+k.branch)
+				a.renderBotWorkerStatusPill(pal, k.status)
 				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("wk-hdr-move").OnClick(func() {
 					a.openMoveWorktreeModal(curBot.ID, curWk.ID)
 				})
+				components.IconButton(pal, a.t("bots.removeWorker"), icons.trash, false).
+					Key("wk-hdr-remove").
+					Tooltip(a.t("bots.removeWorker")).
+					OnClick(func() {
+						a.removeBotWorker(curBot.ID, curWk.ID)
+					})
 			})
 		})
 	})
@@ -3244,18 +3411,36 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 					return botWorkerBannerKey{locale: locale}
 				}
 				return botWorkerBannerKey{
-					locale:     locale,
-					present:    true,
-					botName:    curBot.Name,
-					branch:     curWk.Branch,
-					agentLabel: curWk.AgentLabel,
-					summary:    curWk.Summary,
+					locale:       locale,
+					present:      true,
+					botName:      curBot.Name,
+					branch:       curWk.Branch,
+					agentLabel:   curWk.AgentLabel,
+					summary:      curWk.Summary,
+					status:       curWk.Status,
+					worktreePath: curWk.WorktreePath,
 				}
 			}, func(k botWorkerBannerKey) {
 				if !k.present {
 					return
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					if k.status == bots.WorkerStatusMissing {
+						ui.Box().Style(
+							s.Width(s.Fill), s.Padding(10, 12), s.Radius(10),
+							s.Background(pal.DangerBg), s.BorderWidth(1), s.BorderColor(pal.Border),
+						).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+									ui.Icon(icons.alertCircle).Style(s.FontSize(14), s.TextColor(pal.Danger), s.NoShrink(true))
+									ui.Text(a.tf("bots.workerMissingBanner", map[string]any{"path": k.worktreePath})).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0))
+								})
+								components.SecondaryButton(pal, a.t("bots.removeWorker"), icons.trash).Key("wk-banner-remove").Style(s.NoShrink(true)).OnClick(func() {
+									a.removeBotWorker(botID, workerID)
+								})
+							})
+						})
+					}
 					components.Inset(pal).Style(s.Padding(9, 12)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 							ui.Text(a.tf("bots.workerBanner", map[string]any{"bot": k.botName, "branch": k.branch})).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
@@ -4248,6 +4433,8 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
 						}
 					})
+				} else {
+					_ = mgr.UpdateWorkerStatus(botRef.ID, workerRef.ID, bots.WorkerStatusMissing, 0, 0, 0)
 				}
 			}(b, wk, repoPath, plannedWTPath, branch, baseBranch, prompt, a.RunSetupScript)
 		}

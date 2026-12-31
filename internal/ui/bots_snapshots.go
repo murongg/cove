@@ -112,15 +112,18 @@ type botWorkerSubheaderKey struct {
 	title          string
 	repoName       string
 	branch         string
+	status         string
 }
 
 type botWorkerBannerKey struct {
-	locale     string
-	present    bool
-	botName    string
-	branch     string
-	agentLabel string
-	summary    string
+	locale       string
+	present      bool
+	botName      string
+	branch       string
+	agentLabel   string
+	summary      string
+	status       string
+	worktreePath string
 }
 
 type botWorkerToolbarKey struct {
@@ -184,6 +187,7 @@ type remoteBotWorkerSubheaderKey struct {
 	present  bool
 	repoName string
 	branch   string
+	status   string
 }
 
 func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int) string {

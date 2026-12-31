@@ -214,6 +214,10 @@ func (h Host) CancelBotWorker(ctx context.Context, botID, workerID string) error
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/workers/"+url.PathEscape(workerID)+"/cancel", struct{}{}, nil)
 }
 
+func (h Host) RemoveBotWorker(ctx context.Context, botID, workerID string) error {
+	return h.doMethod(ctx, http.MethodDelete, botPath(botID)+"/workers/"+url.PathEscape(workerID), nil, nil)
+}
+
 func (h Host) ResolveBotItem(ctx context.Context, botID, itemID, decision string) error {
 	return h.doMethod(ctx, http.MethodPost, botPath(botID)+"/items/"+url.PathEscape(itemID)+"/resolve", map[string]string{"decision": decision}, nil)
 }

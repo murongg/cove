@@ -489,6 +489,7 @@ func (s *Server) registerBotsRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bots/{id}/chats/{chatID}/cancel", s.requireAuth(s.handleCancelBotChat))
 
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers", s.requireAuth(s.handleDispatchBotWorker))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/workers/{workerID}", s.requireAuth(s.handleDeleteBotWorker))
 	mux.HandleFunc("GET /api/v1/bots/{id}/workers/{workerID}/diff", s.requireAuth(s.handleBotWorkerDiff))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/messages", s.requireAuth(s.handleSendBotWorkerMessage))
 	mux.HandleFunc("POST /api/v1/bots/{id}/workers/{workerID}/cancel", s.requireAuth(s.handleCancelBotWorker))
@@ -555,6 +556,7 @@ func (s *Server) handleBotsSnapshot(w http.ResponseWriter, r *http.Request, _ Pa
 	bh.mu.Lock()
 	modes := maps.Clone(bh.modes)
 	bh.mu.Unlock()
+	bh.mgr.ReconcileWorkers()
 	botsList := bh.mgr.Bots()
 	var connStatus map[string]string
 	if cs := bh.mgr.Connectors(); cs != nil {
@@ -1285,6 +1287,22 @@ func (s *Server) handleCancelBotWorker(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": bh.cancelRunAny(r.Context(), s.engine, "wk:"+r.PathValue("workerID"))})
+}
+
+func (s *Server) handleDeleteBotWorker(w http.ResponseWriter, r *http.Request, _ PairedDevice) {
+	bh := s.requireBots(w)
+	if bh == nil {
+		return
+	}
+	botID := r.PathValue("id")
+	workerID := r.PathValue("workerID")
+	if err := bh.mgr.RemoveWorker(botID, workerID); err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	bh.cancelRunAny(r.Context(), s.engine, "wk:"+workerID)
+	bh.clearQueue("wk:" + workerID)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": workerID})
 }
 
 func isBotDenyKeyword(decision string) bool {

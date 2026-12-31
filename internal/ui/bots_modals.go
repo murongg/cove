@@ -1404,6 +1404,21 @@ func (a *App) renderBotsContextMenuPopover(pal components.Palette, st *botsUISta
 						a.deleteBotChat(botID, chatID)
 					})
 				}
+			case "worker":
+				parts := strings.SplitN(st.ctxMenuID, "::", 2)
+				if len(parts) != 2 {
+					return
+				}
+				botID, workerID := parts[0], parts[1]
+				components.MenuItem(pal, "worker-ctx-move", icons.branch, a.t("bots.moveToChat"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					a.openMoveWorktreeModal(botID, workerID)
+				})
+				components.MenuDivider(pal)
+				components.MenuItem(pal, "worker-ctx-delete", icons.trash, a.t("bots.removeWorker"), "", nil).OnClick(func() {
+					a.closeBotContextMenu()
+					a.removeBotWorker(botID, workerID)
+				})
 			case "group":
 				g := mgr.GroupByID(st.ctxMenuID)
 				if g == nil {

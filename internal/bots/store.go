@@ -712,7 +712,7 @@ func RenderManagedAgentsMD(bot *Bot, homeDir string) string {
 	b.WriteString("  - `cove bot item list | reassign --id <id> --to <bot-slug|me>`\n")
 	b.WriteString("- Isolated git worktree coding workers:\n")
 	b.WriteString("  - `cove bot worker create [--repo <name>] --prompt \"...\"`\n")
-	b.WriteString("  - `cove bot worker list`\n")
+	b.WriteString("  - `cove bot worker list | rm --id <id>`\n")
 	b.WriteString("- Connectors & MCP tools:\n")
 	b.WriteString("  - `cove bot connectors`\n")
 	b.WriteString("  - `cove bot connectors --offer <github|vercel|linear|notion|slack|...> [--reason \"...\"]` (shows an inline Connect card in chat when a service is not connected yet)\n")

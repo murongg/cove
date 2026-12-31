@@ -1072,7 +1072,8 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 									}
 									wk := wkItem
 									wkActive := rb.viewKind == botViewWorker && rb.activeBotID == b.ID && rb.activeWkID == wk.ID
-									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+									wkMissing := wk.Status == bots.WorkerStatusMissing
+									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Group().Label(wk.Branch).Style(
 										s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 									).OnClick(func() {
 										rb.selectWorker(b.ID, wk.ID)
@@ -1085,12 +1086,26 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 										wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 									}
 									wkBtn.Children(func() {
-										wkDot := pal.Success
-										if wk.Status == "running" {
-											wkDot = pal.Link
-										}
+										wkDot, wkBg, wkFg := botWorkerStatusColors(pal, wk.Status)
 										ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-										ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+										branchColor := pal.TextSecondary
+										if wkMissing {
+											branchColor = pal.TextMuted
+										}
+										ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(branchColor), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+										if wkMissing {
+											components.Badge(wkBg, wkFg, a.t("bots.workerMissingShort"))
+										}
+										rmBtn := ui.ButtonBase().Key("rb-wk-del-"+b.ID+"-"+wk.ID).Label(a.t("bots.removeWorker")+" "+wk.Branch).Tooltip(a.t("bots.removeWorker")).Style(
+											s.Width(20), s.Height(20), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+											s.Cursor(s.CursorPointer), s.NoShrink(true), s.Hover(s.Background(pal.DangerBg)),
+										).OnClick(func() {
+											r.removeRemoteBotWorker(rb, b.ID, wk.ID)
+										})
+										if !wkActive && !wkMissing {
+											rmBtn.Style(s.Opacity(0), s.GroupHover(s.Opacity(1)))
+										}
+										rmBtn.Children(func() { ui.Icon(icons.closeX).Style(s.FontSize(11), s.TextColor(pal.TextMuted)) })
 									})
 								}
 							}
@@ -1693,6 +1708,49 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 	})
 }
 
+func (r *remoteWorkspace) removeRemoteBotWorker(rb *remoteBotsState, botID, workerID string) {
+	a := r.app
+	var fallbackChatID, nextWorkerID string
+	if b := rb.botByID(botID); b != nil {
+		for _, w := range b.Workers {
+			if w.ID == workerID {
+				fallbackChatID = w.ChatID
+				break
+			}
+		}
+		for _, w := range b.Workers {
+			if w.ID != workerID && (fallbackChatID == "" || w.ChatID == fallbackChatID) {
+				nextWorkerID = w.ID
+				break
+			}
+		}
+		if fallbackChatID == "" && len(b.Chats) > 0 {
+			fallbackChatID = b.Chats[0].ID
+		}
+	}
+	r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+		return h.RemoveBotWorker(ctx, botID, workerID)
+	}, func() {
+		rb.deleteComposerDraft("wk:" + botID + ":" + workerID)
+		if rb.diffWorkerID == workerID {
+			rb.diffWorkerID = ""
+			rb.diffFiles = nil
+			rb.diffLoading = false
+		}
+		if rb.viewKind == botViewWorker && rb.activeBotID == botID && rb.activeWkID == workerID {
+			if nextWorkerID != "" {
+				rb.selectWorker(botID, nextWorkerID)
+			} else {
+				rb.activeWkID = ""
+				rb.selectChat(botID, fallbackChatID)
+			}
+		} else if rb.activeWkID == workerID {
+			rb.activeWkID = ""
+		}
+		a.showToast(a.t("bots.toastWorkerRemoved"))
+	})
+}
+
 func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb *remoteBotsState, botID, workerID string) {
 	a := r.app
 	scrollKey := "wk:" + workerID
@@ -1721,6 +1779,7 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 			present:  true,
 			repoName: wk.RepoName,
 			branch:   wk.Branch,
+			status:   wk.Status,
 		}
 	}, func(k remoteBotWorkerSubheaderKey) {
 		if !k.present {
@@ -1728,17 +1787,26 @@ func (r *remoteWorkspace) renderRemoteBotWorkerStage(pal components.Palette, rb 
 		}
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Icon(icons.branch).Style(s.FontSize(14), s.TextColor(pal.TextSecondary))
-				ui.Text(k.repoName+" · "+k.branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text))
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+				ui.Icon(icons.branch).Style(s.FontSize(14), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+				ui.Text(k.repoName+" · "+k.branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			})
-			components.SecondaryButton(pal, a.t("bots.insp.diff"), icons.fileDiff).Key("rb-wk-open-diff").OnClick(func() {
-				rb.inspectorOpen = true
-				rb.inspectorTab.Set(botInspDiff)
-				r.loadRemoteBotDiff(botID, workerID)
-				bumpSig(rb.rev)
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				a.renderBotWorkerStatusPill(pal, k.status)
+				components.SecondaryButton(pal, a.t("bots.insp.diff"), icons.fileDiff).Key("rb-wk-open-diff").OnClick(func() {
+					rb.inspectorOpen = true
+					rb.inspectorTab.Set(botInspDiff)
+					r.loadRemoteBotDiff(botID, workerID)
+					bumpSig(rb.rev)
+				})
+				components.IconButton(pal, a.t("bots.removeWorker"), icons.trash, false).
+					Key("rb-wk-remove").
+					Tooltip(a.t("bots.removeWorker")).
+					OnClick(func() {
+						r.removeRemoteBotWorker(rb, botID, workerID)
+					})
 			})
 		})
 	})

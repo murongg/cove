@@ -1043,7 +1043,7 @@ func (c *botCLIClient) runBotItem(args []string, stdout, stderr io.Writer) error
 
 func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: cove bot worker <create|list> [options]")
+		return errors.New("usage: cove bot worker <create|list|rm> [options]")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -1060,19 +1060,17 @@ func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) err
 			return err
 		}
 		var list []BotWorker
-		if c.useAPI() {
-			err = c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/workers", nil, &list)
-		} else {
-			mgr, mErr := c.openLocalManager()
-			if mErr != nil {
-				return mErr
-			}
+		err = c.withAPIOrLocal(func() error {
+			return c.doAPI(http.MethodGet, "/v1/bots/"+url.PathEscape(botKey)+"/workers", nil, &list)
+		}, func(mgr *Manager) error {
+			mgr.ReconcileWorkers()
 			b := mgr.BotByID(botKey)
 			if b == nil {
 				return errors.New("bot not found")
 			}
 			list = b.Workers
-		}
+			return nil
+		})
 		if err != nil {
 			return err
 		}
@@ -1126,6 +1124,50 @@ func (c *botCLIClient) runBotWorker(args []string, stdout, stderr io.Writer) err
 			return writePrettyJSON(stdout, wk)
 		}
 		fmt.Fprintf(stdout, "Dispatched worker %s (%s · %s): %s\n", wk.ID, wk.RepoName, wk.Branch, wk.Title)
+		return nil
+
+	case "rm", "remove", "delete", "del":
+		fs := flag.NewFlagSet("bot worker rm", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		botFlag := fs.String("bot", "", "Bot ID or slug")
+		idFlag := fs.String("id", "", "Worker ID")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		// Allow a leading positional worker ID before flags (e.g. `cove bot worker rm wk-123 --json`).
+		var positionalID string
+		parseArgs := rest
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			positionalID = strings.TrimSpace(rest[0])
+			parseArgs = rest[1:]
+		}
+		if err := fs.Parse(parseArgs); err != nil {
+			return err
+		}
+		botKey, err := c.resolveBot(*botFlag)
+		if err != nil {
+			return err
+		}
+		workerID := strings.TrimSpace(*idFlag)
+		if workerID == "" {
+			workerID = positionalID
+		}
+		if workerID == "" && fs.NArg() > 0 {
+			workerID = strings.TrimSpace(fs.Arg(0))
+		}
+		if workerID == "" {
+			return errors.New("--id or worker ID argument is required")
+		}
+		err = c.withAPIOrLocal(func() error {
+			return c.doAPI(http.MethodDelete, "/v1/bots/"+url.PathEscape(botKey)+"/workers/"+url.PathEscape(workerID), nil, nil)
+		}, func(mgr *Manager) error {
+			return mgr.RemoveWorker(botKey, workerID)
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writePrettyJSON(stdout, map[string]any{"deleted": workerID})
+		}
+		fmt.Fprintf(stdout, "Removed worker %s\n", workerID)
 		return nil
 
 	default:

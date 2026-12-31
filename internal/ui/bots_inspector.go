@@ -1103,30 +1103,42 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					added, deleted, count := w.Added, w.Removed, w.FilesCount
-					if st.diffWorkerID == w.ID && len(st.diffFiles) > 0 {
-						added, deleted, count = 0, 0, len(st.diffFiles)
-						for _, f := range st.diffFiles {
-							added += f.Added
-							deleted += f.Deleted
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+						ui.Text(w.RepoName+" · "+w.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+						if w.Status == bots.WorkerStatusMissing {
+							a.renderBotWorkerStatusPill(pal, w.Status)
 						}
+					})
+					if w.Status != bots.WorkerStatusMissing {
+						added, deleted, count := w.Added, w.Removed, w.FilesCount
+						if st.diffWorkerID == w.ID && len(st.diffFiles) > 0 {
+							added, deleted, count = 0, 0, len(st.diffFiles)
+							for _, f := range st.diffFiles {
+								added += f.Added
+								deleted += f.Deleted
+							}
+						}
+						ui.Text(fmt.Sprintf("+%d -%d (%d)", added, deleted, count)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success))
 					}
-					ui.Text(fmt.Sprintf("+%d -%d (%d)", added, deleted, count)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success))
 				})
 				components.GhostButton(pal, a.t("bots.diff.refresh"), icons.refresh, pal.TextSecondary, false).Key("insp-diff-refresh").OnClick(func() {
 					a.refreshBotWorkerDiffsAsync(b, w)
 				})
 			})
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.pullRequest).Key("insp-diff-push").OnClick(func() {
-					a.pushBotWorkerPRAsync(b, w, false)
-				})
+				if w.Status != bots.WorkerStatusMissing {
+					components.PrimaryButton(pal, a.t("bots.diff.pushPR"), icons.pullRequest).Key("insp-diff-push").OnClick(func() {
+						a.pushBotWorkerPRAsync(b, w, false)
+					})
+				}
 				components.SecondaryButton(pal, a.t("bots.moveToChat"), nil).Key("insp-diff-move").OnClick(func() {
 					a.openMoveWorktreeModal(b.ID, w.ID)
 				})
 				components.GhostButton(pal, a.t("bots.stepIn"), nil, pal.TextSecondary, false).Key("insp-diff-step").OnClick(func() {
 					a.openBotWorker(b.ID, w.ID)
+				})
+				components.GhostButton(pal, a.t("bots.removeWorker"), icons.trash, pal.Danger, false).Key("insp-diff-remove").OnClick(func() {
+					a.removeBotWorker(b.ID, w.ID)
 				})
 			})
 		})
@@ -1152,10 +1164,14 @@ func (a *App) renderBotInspDiff(pal components.Palette, b *bots.Bot) {
 	if len(files) == 0 {
 		components.Inset(pal).Style(s.Padding(12)).Children(func() {
 			ui.Column().Style(s.Gap(6)).Children(func() {
-				if w.Summary != "" {
-					ui.Text(w.Summary).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+				if w.Status == bots.WorkerStatusMissing {
+					ui.Text(a.t("bots.workerMissingDiff")).Style(s.FontSize(12), s.TextColor(pal.Danger))
+				} else {
+					if w.Summary != "" {
+						ui.Text(w.Summary).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
+					}
+					ui.Text(a.t("bots.diff.clean")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 				}
-				ui.Text(a.t("bots.diff.clean")).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 			})
 		})
 		return

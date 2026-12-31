@@ -326,7 +326,7 @@ func (cs *ControlServer) handleBotRoute(w http.ResponseWriter, r *http.Request) 
 	case "items":
 		cs.handleItems(w, r, botKey, sub, action)
 	case "workers":
-		cs.handleWorkers(w, r, botKey)
+		cs.handleWorkers(w, r, botKey, sub)
 	case "connectors":
 		cs.handleConnectors(w, r, botKey, sub)
 	case "tools":
@@ -592,9 +592,10 @@ func (cs *ControlServer) handleItems(w http.ResponseWriter, r *http.Request, bot
 	}
 }
 
-func (cs *ControlServer) handleWorkers(w http.ResponseWriter, r *http.Request, botKey string) {
-	switch r.Method {
-	case http.MethodGet:
+func (cs *ControlServer) handleWorkers(w http.ResponseWriter, r *http.Request, botKey, workerID string) {
+	switch {
+	case r.Method == http.MethodGet && workerID == "":
+		cs.mgr.ReconcileWorkers()
 		b := cs.mgr.BotByID(botKey)
 		if b == nil {
 			writeControlError(w, http.StatusNotFound, "bot not found")
@@ -602,7 +603,7 @@ func (cs *ControlServer) handleWorkers(w http.ResponseWriter, r *http.Request, b
 		}
 		writeControlJSON(w, http.StatusOK, b.Workers)
 
-	case http.MethodPost:
+	case r.Method == http.MethodPost && workerID == "":
 		var req struct {
 			ChatID string `json:"chat_id"`
 			Repo   string `json:"repo"`
@@ -618,6 +619,13 @@ func (cs *ControlServer) handleWorkers(w http.ResponseWriter, r *http.Request, b
 			return
 		}
 		writeControlJSON(w, http.StatusCreated, wk)
+
+	case r.Method == http.MethodDelete && workerID != "":
+		if err := cs.mgr.RemoveWorker(botKey, workerID); err != nil {
+			writeControlError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]any{"deleted": workerID})
 
 	default:
 		writeControlError(w, http.StatusMethodNotAllowed, "method not allowed")
