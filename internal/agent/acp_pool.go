@@ -430,13 +430,7 @@ func (w *acpPersistentWorker) callRPCWithSend(ctx context.Context, method string
 		failure = fmt.Errorf("%s exited before replying to %s", w.label, method)
 	}
 	cleanup()
-	// The last response can already be queued when the prompt completes or stdout closes.
-	select {
-	case resp := <-ch:
-		return resp, nil
-	default:
-		return acpMessage{}, failure
-	}
+	return rpcReplyOrError(ch, failure)
 }
 
 func (w *acpPersistentWorker) resetIdleTimer(d time.Duration, onExpire func()) {

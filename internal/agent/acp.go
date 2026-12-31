@@ -313,6 +313,20 @@ type acpPendingPerm struct {
 	ch        chan string
 }
 
+// EOF or turn cancellation can race an already queued reply. Prefer that
+// reply without waiting for a new one after shutdown.
+func rpcReplyOrError[T any](ch <-chan T, err error) (T, error) {
+	select {
+	case reply, ok := <-ch:
+		if ok {
+			return reply, nil
+		}
+	default:
+	}
+	var zero T
+	return zero, err
+}
+
 func normalizeRPCID(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
@@ -510,10 +524,10 @@ func startACP(
 			return acpMessage{}, callCtx.Err()
 		case err := <-stdoutFault:
 			cleanup()
-			return acpMessage{}, err
+			return rpcReplyOrError(ch, err)
 		case <-stdoutEOF:
 			cleanup()
-			return acpMessage{}, fmt.Errorf("%s exited before replying to %s", cfg.Label, method)
+			return rpcReplyOrError(ch, fmt.Errorf("%s exited before replying to %s", cfg.Label, method))
 		}
 	}
 

@@ -193,7 +193,7 @@ func loadACPSessionTranscriptWithProcess(
 			_ = cmd.kill()
 		})
 	}
-	readDone := make(chan error, 1)
+	var readErr error
 	readFinished := make(chan struct{})
 	defer func() {
 		_ = stdin.Close()
@@ -283,11 +283,7 @@ func loadACPSessionTranscriptWithProcess(
 			line = line[:0]
 			skipping = false
 			if rErr != nil {
-				if errors.Is(rErr, io.EOF) {
-					readDone <- nil
-				} else {
-					readDone <- rErr
-				}
+				readErr = rErr
 				return
 			}
 		}
@@ -315,11 +311,12 @@ func loadACPSessionTranscriptWithProcess(
 		select {
 		case rep := <-ch:
 			return rep.result, rep.err
-		case rErr := <-readDone:
-			if rErr != nil {
-				return nil, rErr
+		case <-readFinished:
+			rep, err := rpcReplyOrError(ch, readErr)
+			if err != nil {
+				return nil, err
 			}
-			return nil, io.EOF
+			return rep.result, rep.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

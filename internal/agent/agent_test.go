@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,17 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRPCReplyAtEOF(t *testing.T) {
+	replies := make(chan string, 1)
+	replies <- "mock reply"
+	if got, err := rpcReplyOrError(replies, io.EOF); got != "mock reply" || err != nil {
+		t.Fatalf("queued reply lost at EOF: %q, %v", got, err)
+	}
+	if _, err := rpcReplyOrError(replies, io.EOF); err != io.EOF {
+		t.Fatalf("missing reply should preserve EOF, got %v", err)
+	}
+}
 
 func TestParseClaudeStream(t *testing.T) {
 	lines := []string{

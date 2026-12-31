@@ -254,7 +254,7 @@ func startZCodeAppServerWithArgs(
 			rpcMu.Lock()
 			delete(pendingRPC, id)
 			rpcMu.Unlock()
-			return zcodeRPCMessage{}, io.EOF
+			return rpcReplyOrError(ch, io.EOF)
 		case <-callCtx.Done():
 			rpcMu.Lock()
 			delete(pendingRPC, id)

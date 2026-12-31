@@ -311,19 +311,18 @@ func startCodexAppServerWithArgs(
 			return codexRPCMessage{}, err
 		}
 
+		var failure error
 		select {
 		case resp := <-ch:
 			return resp, nil
 		case <-callCtx.Done():
-			cleanup()
-			return codexRPCMessage{}, callCtx.Err()
-		case err := <-stdoutFault:
-			cleanup()
-			return codexRPCMessage{}, err
+			failure = callCtx.Err()
+		case failure = <-stdoutFault:
 		case <-stdoutEOF:
-			cleanup()
-			return codexRPCMessage{}, fmt.Errorf("codex app-server exited before replying to %s", method)
+			failure = fmt.Errorf("codex app-server exited before replying to %s", method)
 		}
+		cleanup()
+		return rpcReplyOrError(ch, failure)
 	}
 
 	terminals.rpc = callRPC
