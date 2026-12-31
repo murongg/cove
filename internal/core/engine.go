@@ -40,15 +40,16 @@ type Notifier interface {
 
 // Options configures a headless Cove Engine instance.
 type Options struct {
-	Journal       RunJournal
-	PrefsPath     string
-	HostName      string
-	TailscaleHost string
-	Version       string
-	HookPort      string
-	Runner        agent.Runner
-	Notifier      Notifier
-	CreatePRFunc  func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	Journal           RunJournal
+	PrefsPath         string
+	HostName          string
+	TailscaleHost     string
+	Version           string
+	HookPort          string
+	Runner            agent.Runner
+	Notifier          Notifier
+	CreatePRFunc      func(ctx context.Context, worktreePath, baseBranch, title, body string) (PRResult, error)
+	EnableModelProbes bool
 }
 
 type queuedMessage struct {
@@ -96,6 +97,8 @@ type Engine struct {
 	closeCtx          context.Context
 	closeCancel       context.CancelFunc
 	bgWG              sync.WaitGroup
+	modelCacheMu      sync.RWMutex
+	modelCache        map[agent.Provider][]agent.ModelChoice
 }
 
 // NewEngine loads persisted Cove preferences/threads, optionally starts the
@@ -173,6 +176,9 @@ func NewEngine(opts Options) (*Engine, error) {
 		defer e.bgWG.Done()
 		e.RefreshAllThreadDiffs(e.closeCtx)
 	}()
+	if opts.EnableModelProbes {
+		e.RefreshModelCatalogs()
+	}
 
 	hookPort := strings.TrimSpace(opts.HookPort)
 	if hookPort == "" {
@@ -296,9 +302,10 @@ func (e *Engine) RegisterRepo(ctx context.Context, dir string) (Repo, error) {
 
 // Snapshot returns a consistent copy of all repos, threads, pending/recent approvals, and current event seq.
 func (e *Engine) Snapshot() Snapshot {
-	// WSL CLI discovery may need to start a distribution. Keep it outside the
-	// engine lock so a snapshot cannot stall active turns and approvals.
+	// WSL CLI discovery and local config reads run outside the engine lock so a
+	// snapshot cannot stall active turns and approvals.
 	cliMap := agent.DetectCLIs()
+	discoveredModels := e.discoverProviderModels(e.repoDirsSnapshot())
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
@@ -314,7 +321,7 @@ func (e *Engine) Snapshot() Snapshot {
 	return Snapshot{
 		Host:      e.host,
 		Repos:     repos,
-		Agents:    e.agentCatalogLocked(cliMap),
+		Agents:    e.agentCatalogLocked(cliMap, discoveredModels),
 		Threads:   threads,
 		Approvals: approvals,
 		EventSeq:  e.bus.Seq(),
@@ -428,7 +435,7 @@ func isGitDir(path string) bool {
 	return err == nil
 }
 
-func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) []AgentInfo {
+func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus, discoveredModels map[agent.Provider][]agent.ModelChoice) []AgentInfo {
 	enabledSet := map[string]bool{}
 	for _, id := range e.prefs.EnabledAgents {
 		enabledSet[strings.ToLower(strings.TrimSpace(id))] = true
@@ -467,6 +474,10 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 		if e.prefs.DefaultModels != nil {
 			defModel = e.prefs.DefaultModels[idStr]
 		}
+		choices := discoveredModels[d.id]
+		if len(choices) == 0 {
+			choices = agent.DefaultModels(d.id)
+		}
 		out = append(out, AgentInfo{
 			ID:           idStr,
 			Name:         d.name,
@@ -474,7 +485,7 @@ func (e *Engine) agentCatalogLocked(cliMap map[agent.Provider]agent.CLIStatus) [
 			Enabled:      enabled,
 			Installed:    installed,
 			DefaultModel: defModel,
-			Models:       ConvertAgentModelsLocalized(agent.DefaultModels(d.id), func(key string) string { return i18n.T(e.prefs.Locale, key) }),
+			Models:       ConvertAgentModelsLocalized(choices, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 			Permissions:  ConvertPermissionChoices(d.id, func(key string) string { return i18n.T(e.prefs.Locale, key) }),
 		})
 	}

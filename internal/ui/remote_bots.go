@@ -11,12 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/components"
 	"cove/internal/core"
 	"cove/internal/remote"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -44,25 +47,26 @@ type remoteBotsState struct {
 	inspectorTab  *ui.Signal[int]
 	memoryFileTab *ui.Signal[int]
 
-	composerDraft    *ui.Signal[string]
-	composerDraftKey string
-	composerDrafts   map[string]string
-	soulDraft        botFileDraft
-	hbDraft          botFileDraft
-	newUserDraft     *ui.Signal[string]
-	memory           botMemoryState
-	tidyBusy         bool
-	distillDismissed map[string]time.Time
-	scrollStates     map[string]*ui.ScrollState
-	transcriptHold   func()
-	forceScroll      map[string]bool
-	expandedWorklog  map[string]bool
-	diffWorkerID     string
-	diffFiles        []*DiffFile
-	diffSelected     int
-	diffLayout       *ui.Signal[int]
-	diffLoading      bool
-	diffRequestSeq   int
+	composerDraft       *ui.Signal[string]
+	composerDraftKey    string
+	composerDrafts      map[string]string
+	composerAttachments map[string][]Attachment
+	soulDraft           botFileDraft
+	hbDraft             botFileDraft
+	newUserDraft        *ui.Signal[string]
+	memory              botMemoryState
+	tidyBusy            bool
+	distillDismissed    map[string]time.Time
+	scrollStates        map[string]*ui.ScrollState
+	transcriptHold      func()
+	forceScroll         map[string]bool
+	expandedWorklog     map[string]bool
+	diffWorkerID        string
+	diffFiles           []*DiffFile
+	diffSelected        int
+	diffLayout          *ui.Signal[int]
+	diffLoading         bool
+	diffRequestSeq      int
 
 	// Remote modals & floating popovers
 	createOpen         *ui.Signal[bool]
@@ -72,6 +76,9 @@ type remoteBotsState struct {
 	createName         *ui.Signal[string]
 	createPurpose      *ui.Signal[string]
 	createProv         string
+	createModel        string
+	createEffort       string
+	createServiceTier  string
 	createProvPick     bool
 	createProvAnchor   ui.Rect
 	createLinkedRepos  map[string]bool
@@ -112,47 +119,48 @@ type remoteBotsState struct {
 func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 	if r.bots == nil {
 		r.bots = &remoteBotsState{
-			rev:               ui.NewSignal(0),
-			searchQuery:       ui.NewSignal(""),
-			filterSeg:         ui.NewSignal(0),
-			inspectorOpen:     true,
-			inspectorTab:      ui.NewSignal(botInspHome),
-			memoryFileTab:     ui.NewSignal(botMemSoul),
-			composerDraft:     ui.NewSignal(""),
-			newUserDraft:      ui.NewSignal(""),
-			scrollStates:      map[string]*ui.ScrollState{},
-			forceScroll:       map[string]bool{},
-			expandedWorklog:   map[string]bool{},
-			diffLayout:        ui.NewSignal(0),
-			createOpen:        ui.NewSignal(false),
-			createAvatar:      "penguin",
-			createName:        ui.NewSignal(""),
-			createPurpose:     ui.NewSignal(""),
-			createProv:        "",
-			createLinkedRepos: map[string]bool{},
-			autoOpen:          ui.NewSignal(false),
-			autoMode:          "weekdays",
-			autoEventSource:   bots.EventGitHubReviewRequested,
-			autoEventFilter:   ui.NewSignal(""),
-			autoTitle:         ui.NewSignal(""),
-			autoTime:          ui.NewSignal("09:00"),
-			autoCron:          ui.NewSignal("0 9 * * 1-5"),
-			autoOnceBy:        ui.NewSignal("+30m"),
-			autoPrecheck:      ui.NewSignal(""),
-			autoSilentWhenOK:  ui.NewSignal(false),
-			autoPrompt:        ui.NewSignal(""),
-			groupOpen:         ui.NewSignal(false),
-			groupName:         ui.NewSignal(""),
-			groupMembers:      map[string]bool{},
-			connOpen:          ui.NewSignal(false),
-			connKind:          bots.ConnectorMCP,
-			connURL:           ui.NewSignal(""),
-			connCmd:           ui.NewSignal(""),
-			connArgs:          ui.NewSignal(""),
-			connToken:         ui.NewSignal(""),
-			connMode:          ui.NewSignal(0),
-			connName:          ui.NewSignal(""),
-			connSearch:        ui.NewSignal(""),
+			rev:                 ui.NewSignal(0),
+			searchQuery:         ui.NewSignal(""),
+			filterSeg:           ui.NewSignal(0),
+			inspectorOpen:       true,
+			inspectorTab:        ui.NewSignal(botInspHome),
+			memoryFileTab:       ui.NewSignal(botMemSoul),
+			composerDraft:       ui.NewSignal(""),
+			composerAttachments: map[string][]Attachment{},
+			newUserDraft:        ui.NewSignal(""),
+			scrollStates:        map[string]*ui.ScrollState{},
+			forceScroll:         map[string]bool{},
+			expandedWorklog:     map[string]bool{},
+			diffLayout:          ui.NewSignal(0),
+			createOpen:          ui.NewSignal(false),
+			createAvatar:        "penguin",
+			createName:          ui.NewSignal(""),
+			createPurpose:       ui.NewSignal(""),
+			createProv:          "",
+			createLinkedRepos:   map[string]bool{},
+			autoOpen:            ui.NewSignal(false),
+			autoMode:            "weekdays",
+			autoEventSource:     bots.EventGitHubReviewRequested,
+			autoEventFilter:     ui.NewSignal(""),
+			autoTitle:           ui.NewSignal(""),
+			autoTime:            ui.NewSignal("09:00"),
+			autoCron:            ui.NewSignal("0 9 * * 1-5"),
+			autoOnceBy:          ui.NewSignal("+30m"),
+			autoPrecheck:        ui.NewSignal(""),
+			autoSilentWhenOK:    ui.NewSignal(false),
+			autoPrompt:          ui.NewSignal(""),
+			groupOpen:           ui.NewSignal(false),
+			groupName:           ui.NewSignal(""),
+			groupMembers:        map[string]bool{},
+			connOpen:            ui.NewSignal(false),
+			connKind:            bots.ConnectorMCP,
+			connURL:             ui.NewSignal(""),
+			connCmd:             ui.NewSignal(""),
+			connArgs:            ui.NewSignal(""),
+			connToken:           ui.NewSignal(""),
+			connMode:            ui.NewSignal(0),
+			connName:            ui.NewSignal(""),
+			connSearch:          ui.NewSignal(""),
 		}
 	}
 	return r.bots
@@ -815,11 +823,173 @@ func (r *remoteWorkspace) syncRemoteBotCreateProvider() {
 			return
 		}
 	}
+	rb.createModel = ""
+	rb.createEffort = ""
+	rb.createServiceTier = ""
 	if len(agents) > 0 {
 		rb.createProv = string(agents[0].Provider)
 	} else {
 		rb.createProv = ""
 	}
+}
+
+func (r *remoteWorkspace) remoteBotModelsForProvider(prov Provider) []agent.ModelChoice {
+	if prov == "" {
+		return nil
+	}
+	if catalog, known := r.remoteBotAgentCatalog(); known {
+		for _, ag := range catalog {
+			if strings.TrimSpace(ag.ID) == "" {
+				continue
+			}
+			if Provider(parseBotProvider(ag.ID)) == prov {
+				if list := modelChoicesFromRemote(prov, ag.Models); len(list) > 0 {
+					return list
+				}
+				break
+			}
+		}
+	}
+	return agent.DefaultModels(agent.Provider(prov))
+}
+
+func (r *remoteWorkspace) remoteBotAgentModelDisplay(prov Provider, modelID, effort string) string {
+	a := r.app
+	if prov == "" {
+		return a.t("bots.agentDefault")
+	}
+	name := providerDisplayName(prov)
+	if strings.TrimSpace(modelID) == "" {
+		return name
+	}
+	baseLbl, effLbl := a.modelDisplayLabelFromChoices(r.remoteBotModelsForProvider(prov), modelID, effort)
+	if effLbl != "" {
+		return name + " · " + baseLbl + " · " + effLbl
+	}
+	if baseLbl != "" {
+		return name + " · " + baseLbl
+	}
+	return name + " · " + modelID
+}
+
+func (r *remoteWorkspace) remoteBotModelOnlyDisplay(prov Provider, modelID, effort string) string {
+	a := r.app
+	if strings.TrimSpace(modelID) == "" {
+		return a.t("model.default")
+	}
+	baseLbl, effLbl := a.modelDisplayLabelFromChoices(r.remoteBotModelsForProvider(prov), modelID, effort)
+	if baseLbl == "" {
+		baseLbl = modelID
+	}
+	if effLbl != "" {
+		return baseLbl + " · " + effLbl
+	}
+	return baseLbl
+}
+
+func (r *remoteWorkspace) remoteBotAutoResetLabel(mode string) string {
+	a := r.app
+	switch mode {
+	case bots.AutoResetIdle4h:
+		return a.t("bots.autoResetIdle4h")
+	case bots.AutoResetIdle12h:
+		return a.t("bots.autoResetIdle12h")
+	case bots.AutoResetDaily:
+		return a.t("bots.autoResetDaily")
+	default:
+		return ""
+	}
+}
+
+func (r *remoteWorkspace) commitRemoteBotAttachments(scrollKey string, prepared []Attachment) int {
+	rb := r.ensureBots()
+	if scrollKey == "" || len(prepared) == 0 {
+		return 0
+	}
+	if rb.composerAttachments == nil {
+		rb.composerAttachments = map[string][]Attachment{}
+	}
+	added := 0
+	for _, att := range prepared {
+		if att.IsDir || att.Path == "" {
+			continue
+		}
+		if slices.ContainsFunc(rb.composerAttachments[scrollKey], func(existing Attachment) bool { return existing.Path == att.Path }) {
+			continue
+		}
+		if att.ID == "" {
+			att.ID = r.app.nextID("rbatt")
+		}
+		rb.composerAttachments[scrollKey] = append(rb.composerAttachments[scrollKey], att)
+		added++
+	}
+	return added
+}
+
+func (r *remoteWorkspace) addRemoteBotAttachmentPaths(scrollKey string, paths []string) {
+	if scrollKey == "" || len(paths) == 0 {
+		return
+	}
+	a := r.app
+	if a.Win != nil {
+		copied := slices.Clone(paths)
+		go func() {
+			prepared := prepareAttachmentsFromPaths(copied)
+			if len(prepared) == 0 {
+				return
+			}
+			a.postOnUI(func() {
+				if r.commitRemoteBotAttachments(scrollKey, prepared) > 0 {
+					bumpSig(r.ensureBots().rev)
+				}
+			})
+		}()
+		return
+	}
+	if r.commitRemoteBotAttachments(scrollKey, prepareAttachmentsFromPaths(paths)) > 0 {
+		bumpSig(r.ensureBots().rev)
+	}
+}
+
+func (r *remoteWorkspace) handleRemoteBotComposerPaste(c *ui.Context, scrollKey, text string) bool {
+	if c == nil || scrollKey == "" {
+		return false
+	}
+	a := r.app
+	data := c.Clipboard().Data(transfer.FileList, transfer.URIList, transfer.PNG)
+	if files, err := data.Files(); err == nil && len(files) > 0 {
+		r.addRemoteBotAttachmentPaths(scrollKey, files)
+		return true
+	}
+	if pngBytes, err := data.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || isLikelyImageURL(trimmed) {
+			if a.Win != nil {
+				dir := a.attachmentsCacheDir()
+				attID := a.nextID("rbimg")
+				payload := slices.Clone(pngBytes)
+				go func() {
+					att, ok := preparePastedPNG(dir, attID, payload)
+					if !ok {
+						return
+					}
+					a.postOnUI(func() {
+						if r.commitRemoteBotAttachments(scrollKey, []Attachment{att}) > 0 {
+							bumpSig(r.ensureBots().rev)
+						}
+					})
+				}()
+				return true
+			}
+			if att, ok := preparePastedPNG(a.attachmentsCacheDir(), a.nextID("rbimg"), pngBytes); ok {
+				if r.commitRemoteBotAttachments(scrollKey, []Attachment{att}) > 0 {
+					bumpSig(r.ensureBots().rev)
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *remoteWorkspace) openCreateBot() {
@@ -831,6 +1001,9 @@ func (r *remoteWorkspace) openCreateBot() {
 	rb.createRepoPick = false
 	clear(rb.createLinkedRepos)
 	rb.createProv = ""
+	rb.createModel = ""
+	rb.createEffort = ""
+	rb.createServiceTier = ""
 	r.syncRemoteBotCreateProvider()
 	rb.createOpen.Set(true)
 	bumpSig(rb.rev)
@@ -1492,8 +1665,22 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 		return b, nil
 	}
 
+	patchBotModel := func(prov, model, effort, serviceTier string) {
+		p, m, e, t := prov, model, effort, serviceTier
+		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+			_, err := h.PatchBot(ctx, botID, remote.BotPatchInput{
+				Provider:    &p,
+				Model:       &m,
+				Effort:      &e,
+				ServiceTier: &t,
+			})
+			return err
+		}, nil)
+	}
+
 	ui.DynamicOn(func() remoteBotChatSubheaderKey {
 		rb.rev.Get()
+		a.sig.modelPickerOpen.Get()
 		return r.remoteBotChatSubheaderKey(rb, botID, chatID, a.sig.locale.Get())
 	}, func(k remoteBotChatSubheaderKey) {
 		if !k.present {
@@ -1504,22 +1691,45 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 			return
 		}
 		ui.Row().Style(
-			s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+			s.Width(s.Fill), s.Height(46), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
-				a.renderBotAvatar(pal, b.Avatar, 24, nil)
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(80), s.Grow(1), s.Overflow(s.Clip)).Children(func() {
+				a.renderBotAvatar(pal, b.Avatar, 26, nil)
 				ui.Text(b.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.NoShrink(true))
 				if ch != nil {
-					components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatTitleLabel(ch.Title))
+					chatBadge := a.botChatTitleLabel(ch.Title)
+					if ch.Origin != "" && !strings.EqualFold(ch.Origin, "Cove") && !strings.EqualFold(ch.Origin, "Home") {
+						chatBadge = a.botChatOriginLabel(ch.Origin) + " · " + chatBadge
+					}
+					components.Badge(pal.SurfaceMuted, pal.TextSecondary, chatBadge)
 				}
 			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				components.Badge(pal.SurfaceMuted, pal.TextSecondary, b.Provider)
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+				botProv := Provider(parseBotProvider(b.Provider))
+				modelMeta := r.remoteBotAgentModelDisplay(botProv, b.Model, b.Effort)
+				var agentBtn ui.Element
+				agentBtn = ui.ButtonBase().Key("rb-subhdr-agent").Label(modelMeta).Style(
+					s.MinWidth(0),
+					s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
+					s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+				).OnClick(func() {
+					a.openRemoteBotModelPicker(r.host.URL, "remote-bot", b.ID, botProv, agentBtn.Bounds(), patchBotModel)
+				})
+				agentBtn.Children(func() {
+					renderProviderIcon(botProv, 13, pal)
+					ui.Text(modelMeta).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true), s.MinWidth(0))
+					ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.TextMuted), s.NoShrink(true))
+				})
 				var hdrPermBtn ui.Element
+				permBg, permFg := pal.WarningBg, pal.Warning
+				if strings.EqualFold(b.PermissionMode, "Full access") {
+					permBg, permFg = pal.DangerBg, pal.Danger
+				}
 				hdrPermBtn = ui.ButtonBase().Key("rb-hdr-perm").Label(a.botPermissionLabel(b.PermissionMode)).Style(
-					s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(pal.WarningBg),
-					s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer),
+					s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(permBg),
+					s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true),
 				).OnClick(func() {
 					if rb.permPickBotID == b.ID {
 						rb.permPickBotID = ""
@@ -1530,8 +1740,20 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 					bumpSig(rb.rev)
 				})
 				hdrPermBtn.Children(func() {
-					ui.Text(a.botPermissionLabel(b.PermissionMode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.Warning), s.SingleLine(true))
-					ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(pal.Warning), s.NoShrink(true))
+					ui.Text(a.botPermissionLabel(b.PermissionMode)).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(permFg), s.SingleLine(true))
+					ui.Icon(icons.chevronD).Style(s.FontSize(10), s.TextColor(permFg), s.NoShrink(true))
+				})
+				components.IconButton(pal, a.t("bots.newChat"), icons.plus, false).Key("rb-subhdr-new-chat").Tooltip(a.t("bots.newChat")).OnClick(func() {
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						created, err := h.CreateBotChat(ctx, b.ID, "")
+						if err == nil {
+							r.post(ctx, func() {
+								rb.selectChat(b.ID, created.ID)
+								bumpSig(rb.rev)
+							})
+						}
+						return err
+					}, nil)
 				})
 				components.IconButton(pal, a.t("bots.resetContext"), icons.refresh, false).Key("rb-reset-ctx").Tooltip(a.t("bots.resetContext")).OnClick(func() {
 					if ch == nil {
@@ -1542,8 +1764,37 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 						return h.ResetBotChat(ctx, b.ID, ch.ID)
 					}, func() { a.showToast(a.t("bots.toastContextReset")) })
 				})
+				if k.canDeleteChat && ch != nil {
+					delChatID := ch.ID
+					components.IconButton(pal, a.t("bots.deleteChat"), icons.trash, false).Key("rb-subhdr-del-chat").Tooltip(a.t("bots.deleteChat")).OnClick(func() {
+						r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+							return h.DeleteBotChat(ctx, b.ID, delChatID)
+						}, func() {
+							rb.deleteComposerDraft("chat:" + b.ID + ":" + delChatID)
+							if len(b.Chats) > 0 {
+								rb.selectChat(b.ID, b.Chats[0].ID)
+							}
+							a.showToast(a.t("bots.toastChatDeleted"))
+						})
+					})
+				}
 			})
 		})
+
+		if b.Paused {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(8, 16), s.Background(pal.WarningBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+			).Children(func() {
+				ui.Text(a.t("bots.pausedBanner")).Style(s.FontSize(12), s.TextColor(pal.Warning), s.Grow(1), s.MinWidth(0))
+				components.SecondaryButton(pal, a.t("bots.resume"), icons.resume).Key("rb-resume-banner").OnClick(func() {
+					r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+						_, err := h.ToggleBotPause(ctx, b.ID)
+						return err
+					}, nil)
+				})
+			})
+		}
 
 		curChatID := chatID
 		if ch != nil {
@@ -1579,29 +1830,31 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 	})
 
 	chatRunKey := "chat:" + botID + ":" + chatID
-	sendMsg := func() {
+	sendWithMode := func(steer bool) {
 		txt := strings.TrimSpace(rb.composerDraft.Peek())
-		if txt == "" {
+		pendingAtts := cloneAttachments(rb.composerAttachments[scrollKey])
+		if txt == "" && len(pendingAtts) == 0 {
 			return
 		}
 		rb.clearComposerDraft(scrollKey)
+		delete(rb.composerAttachments, scrollKey)
 		rb.forceScroll[scrollKey] = true
+		bumpSig(rb.rev)
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-			return h.SendBotChatMessage(ctx, botID, chatID, txt)
+			var uploads []core.AttachmentUpload
+			for _, att := range pendingAtts {
+				if data, err := readAttachmentBytes(att.Path); err == nil && len(data) > 0 {
+					uploads = append(uploads, core.AttachmentUpload{Name: att.Name, Data: data})
+				}
+			}
+			return h.SendBotChatMessageWithAttachments(ctx, botID, chatID, txt, steer, uploads)
 		}, nil)
 	}
-	steerMsg := func() {
-		txt := strings.TrimSpace(rb.composerDraft.Peek())
-		if txt == "" {
-			return
-		}
-		rb.clearComposerDraft(scrollKey)
-		rb.forceScroll[scrollKey] = true
-		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-			return h.SteerBotChatMessage(ctx, botID, chatID, txt)
-		}, nil)
-	}
+	sendMsg := func() { sendWithMode(false) }
+	steerMsg := func() { sendWithMode(true) }
 
+	c := ui.Current()
+	dragOverSig := ui.NewSignal(false)
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 20, 16, 20), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Gap(8)).Children(func() {
 			ui.DynamicOn(func() string {
@@ -1610,8 +1863,44 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 			}, func(_ string) {
 				r.renderRemoteBotQueueStrip(pal, rb, chatRunKey, rb.isRunActive(chatRunKey))
 			})
-			components.ComposerSurface(pal).Children(func() {
+			surface := components.ComposerSurface(pal).
+				Style(s.Dynamic(func() s.Attr {
+					if dragOverSig.Get() {
+						return s.Of(s.BorderWidth(1.5), s.BorderColor(pal.PrimaryBg))
+					}
+					return s.Attr{}
+				})).
+				OnFileDrop(func(dropped []string) {
+					dragOverSig.Set(false)
+					if len(dropped) > 0 {
+						r.addRemoteBotAttachmentPaths(scrollKey, dropped)
+					}
+				}).
+				OnFileDragOver(func(over bool) {
+					dragOverSig.Set(over)
+				})
+			surface.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8)).Children(func() {
+					a.renderComposerDropBanner(pal, dragOverSig)
+					ui.Dynamic(func() {
+						rb.rev.Get()
+						atts := rb.composerAttachments[scrollKey]
+						if len(atts) == 0 {
+							return
+						}
+						ui.Row().Key("rb-comp-att-"+botID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+							for i, att := range atts {
+								idx := i
+								components.RemovableChip(pal, fmt.Sprintf("rb-att-%s-%d", botID, i), att.Name, icons.closeX).OnClick(func() {
+									cur := rb.composerAttachments[scrollKey]
+									if idx >= 0 && idx < len(cur) {
+										rb.composerAttachments[scrollKey] = append(cur[:idx], cur[idx+1:]...)
+										bumpSig(rb.rev)
+									}
+								})
+							}
+						})
+					})
 					area := ui.TextAreaBase(rb.composerDraft)
 					area.Placeholder(func() string {
 						rb.rev.Get()
@@ -1627,6 +1916,9 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 						return a.tf("bots.composerPlaceholder", map[string]any{"name": name})
 					}).
 						Lines(2, 5).
+						OnPaste(func(text string) bool {
+							return r.handleRemoteBotComposerPaste(c, scrollKey, text)
+						}).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key != ui.KeyEnter {
 								return false
@@ -1649,27 +1941,133 @@ func (r *remoteWorkspace) renderRemoteBotChatStage(pal components.Palette, rb *r
 						Key("rb-composer-input").
 						Style(components.ComposerInputStyle(pal))
 
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						ui.DynamicOn(a.sig.locale.Get, func(_ string) {
-							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).Key("rb-quick-wk").Tooltip(a.t("bots.quickWorker")).OnClick(func() {
-									cur := strings.TrimSpace(rb.composerDraft.Peek())
-									if cur == "" {
-										rb.composerDraft.Set("/worker ")
-										return
-									}
-									rb.clearComposerDraft(scrollKey)
-									r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
-										_, err := h.DispatchBotWorker(ctx, botID, remote.BotWorkerInput{ChatID: chatID, Prompt: cur})
-										return err
-									}, nil)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.DynamicOn(func() remoteBotChatToolbarKey {
+							rb.rev.Get()
+							a.sig.modelPickerOpen.Get()
+							return r.remoteBotChatToolbarKey(rb, botID, scrollKey, a.sig.locale.Get())
+						}, func(k remoteBotChatToolbarKey) {
+							if !k.present {
+								return
+							}
+							curBot, _ := lookup()
+							if curBot == nil {
+								return
+							}
+							// Left controls aligned with local Bot composer:
+							// Agent/Model picker, Permission mode, Attach, Quick Worker, Quick Schedule, Idle Auto-Reset badge, Host tag.
+							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true), s.MinWidth(0), s.Grow(1)).Children(func() {
+								botProv := Provider(parseBotProvider(curBot.Provider))
+								modelLbl := r.remoteBotAgentModelDisplay(botProv, curBot.Model, curBot.Effort)
+								modelWrap := ui.Box().Key("rb-comp-mdl-" + curBot.ID)
+								modelWrap.Children(func() {
+									brandGhostButton(pal, modelLbl+" ▾", botProv, k.modelActive).
+										Key("rb-comp-mdl-btn-" + curBot.ID).
+										OnClick(func() {
+											anchor := modelWrap.Bounds()
+											if top := surface.Bounds().Y; top >= 240 {
+												anchor.Y = top
+											}
+											a.openRemoteBotModelPicker(r.host.URL, "remote-bot", curBot.ID, botProv, anchor, patchBotModel)
+										})
 								})
-								ui.Text(a.tf("bots.remote.runningOn", map[string]any{"host": r.hostLabel()})).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
+
+								permLbl := a.botPermissionLabel(curBot.PermissionMode)
+								permCol := pal.TextMuted
+								if strings.EqualFold(curBot.PermissionMode, "Full access") {
+									permCol = pal.Danger
+								}
+								permWrap := ui.Box().Key("rb-comp-perm-wrap-" + curBot.ID)
+								permWrap.Children(func() {
+									components.GhostButton(pal, permLbl+" ▾", icons.shield, permCol, k.permActive).
+										Key("rb-comp-perm-" + curBot.ID).
+										OnClick(func() {
+											if rb.permPickBotID == curBot.ID {
+												rb.permPickBotID = ""
+											} else {
+												rb.permPickBotID = curBot.ID
+												anchor := permWrap.Bounds()
+												if top := surface.Bounds().Y; top >= 240 {
+													anchor.Y = top
+												}
+												rb.permPickAnchor = anchor
+											}
+											bumpSig(rb.rev)
+										})
+								})
+
+								components.IconButton(pal, a.t("chat.attachFiles"), icons.paperclip, k.attCount > 0).
+									Key("rb-comp-attach").
+									Tooltip(a.t("chat.attachFiles")).
+									OnClick(func() {
+										if a.Win == nil {
+											return
+										}
+										go func() {
+											paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.Win, Title: a.t("chat.attachFiles"), Multiple: true})
+											if err != nil || len(paths) == 0 {
+												return
+											}
+											prepared := prepareAttachmentsFromPaths(paths)
+											if len(prepared) == 0 {
+												return
+											}
+											a.postOnUI(func() {
+												if r.commitRemoteBotAttachments(scrollKey, prepared) > 0 {
+													bumpSig(rb.rev)
+												}
+											})
+										}()
+									})
+
+								components.IconButton(pal, a.t("bots.quickWorker"), icons.branch, false).
+									Key("rb-quick-wk").
+									Tooltip(a.t("bots.quickWorker")).
+									OnClick(func() {
+										cur := strings.TrimSpace(rb.composerDraft.Peek())
+										if cur == "" {
+											rb.composerDraft.Set("/worker " + a.t("bots.quickWorkerPrompt"))
+											return
+										}
+										rb.clearComposerDraft(scrollKey)
+										r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error {
+											_, err := h.DispatchBotWorker(ctx, botID, remote.BotWorkerInput{ChatID: chatID, Prompt: cur})
+											return err
+										}, nil)
+									})
+
+								components.IconButton(pal, a.t("bots.quickSchedule"), icons.schedule, false).
+									Key("rb-quick-sched").
+									Tooltip(a.t("bots.quickSchedule")).
+									OnClick(func() {
+										rb.composerDraft.Set(a.t("bots.quickSchedulePrompt"))
+									})
+
+								if autoLbl := r.remoteBotAutoResetLabel(curBot.AutoResetMode); autoLbl != "" {
+									ui.ButtonBase().Key("rb-comp-autoreset").Label(a.t("bots.autoResetTitle")+" · "+autoLbl).
+										Tooltip(a.t("bots.autoResetTitle")).
+										Style(
+											s.Padding(3, 8), s.Radius(components.RadiusPill), s.Background(pal.SurfaceMuted),
+											s.Align(s.Center), s.Gap(4), s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(pal.SurfaceHover)), components.HoverTransition,
+										).
+										OnClick(func() {
+											rb.inspectorOpen = true
+											rb.inspectorTab.Set(botInspMemory)
+											bumpSig(rb.rev)
+										}).
+										Children(func() {
+											ui.Icon(icons.refresh).Style(s.FontSize(10.5), s.TextColor(pal.TextMuted), s.NoShrink(true))
+											ui.Text(autoLbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextSecondary), s.SingleLine(true))
+										})
+								}
+
+								ui.Text(a.tf("bots.remote.runningOn", map[string]any{"host": k.hostLabel})).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 							})
 						})
 						ui.DynamicOn(func() botComposerCTAKey {
 							rb.rev.Get()
-							hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != ""
+							hasDraft := strings.TrimSpace(rb.composerDraft.Get()) != "" || len(rb.composerAttachments[scrollKey]) > 0
 							return a.snapshotBotComposerCTA(a.sig.locale.Get(), rb.isRunActive(chatRunKey), hasDraft)
 						}, func(k botComposerCTAKey) {
 							a.renderBotComposerCTA(
@@ -2623,6 +3021,9 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 					Avatar:       rb.createAvatar,
 					Purpose:      strings.TrimSpace(rb.createPurpose.Peek()),
 					Provider:     rb.createProv,
+					Model:        rb.createModel,
+					Effort:       rb.createEffort,
+					ServiceTier:  rb.createServiceTier,
 					AllowedRepos: allowed,
 					WelcomeText:  a.tf("bots.welcomeMessage", map[string]any{"name": name}),
 					OwnerName:    "Owner",
@@ -2754,6 +3155,42 @@ func (r *remoteWorkspace) renderRemoteCreateBotModal(pal components.Palette, rb 
 						})
 					})
 				})
+
+				// Remote Model selector row (supports remote host's discovered models + custom model ID input)
+				if rb.createProv != "" {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						ui.Text(a.t("model.pickerTitle")).Style(s.FontSize(11), s.TextColor(pal.TextSecondary))
+						createProv := Provider(parseBotProvider(rb.createProv))
+						mdlLabel := r.remoteBotModelOnlyDisplay(createProv, rb.createModel, rb.createEffort)
+						var mdlBtn ui.Element
+						mdlBtn = ui.ButtonBase().Key("rb-cr-mdl-dd").Label(mdlLabel).Style(
+							s.Width(s.Fill), s.Height(36), s.Padding(0, 11), s.Radius(10),
+							s.Background(pal.Surface), s.BorderWidth(1), s.BorderColor(pal.Border),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Cursor(s.CursorPointer),
+							s.Hover(s.BorderColor(pal.BorderStrong)), components.HoverTransition,
+						).OnClick(func() {
+							rb.createAvatarPick = false
+							rb.createProvPick = false
+							rb.createRepoPick = false
+							a.openRemoteBotModelPicker(r.host.URL, "remote-create-model", "", createProv, mdlBtn.Bounds(), func(prov, model, effort, tier string) {
+								if prov != "" {
+									rb.createProv = prov
+								}
+								rb.createModel = model
+								rb.createEffort = effort
+								rb.createServiceTier = tier
+								bumpSig(rb.rev)
+							})
+						})
+						mdlBtn.Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+								renderProviderIcon(createProv, 14, pal)
+								ui.Text(mdlLabel).Style(s.FontSize(12), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+							})
+							ui.Icon(icons.chevronD).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.NoShrink(true))
+						})
+					})
+				}
 
 				// "+ Link to project" pill + linked remote repo chips (opens floating popover)
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
@@ -2917,7 +3354,12 @@ func (r *remoteWorkspace) renderRemoteCreateProvPopover(pal components.Palette, 
 									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 									s.Cursor(s.CursorPointer), components.HoverTransition,
 								).OnClick(func() {
-									rb.createProv = pv
+									if rb.createProv != pv {
+										rb.createProv = pv
+										rb.createModel = ""
+										rb.createEffort = ""
+										rb.createServiceTier = ""
+									}
 									rb.createProvPick = false
 									bumpSig(rb.rev)
 								})

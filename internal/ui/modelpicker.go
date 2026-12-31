@@ -28,6 +28,8 @@ type ModelPickerState struct {
 	DistillCurMdl  string
 	DistillFollow  bool
 	DistillOnPick  func(prov, model string)
+	RemoteHostURL  string
+	RemoteOnPick   func(prov, model, effort, serviceTier string)
 	PaneID         string
 	TabID          string
 	IsBlankTab     bool
@@ -809,6 +811,10 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 		agents := a.botSelectableAgents()
 		curProv = a.preferredAgent(agents).Provider
 	}
+	remoteHostURL := ""
+	if rw := a.remoteWorkspace(); rw != nil && a.activePage == "bots" {
+		remoteHostURL = rw.host.URL
+	}
 	a.ModelPicker = ModelPickerState{
 		Open:           true,
 		ForBots:        true,
@@ -823,9 +829,44 @@ func (a *App) openBotDistillModelPicker(b *bots.Bot, anchor ui.Rect, onPick func
 		DistillCurMdl:  dm,
 		DistillFollow:  follow,
 		DistillOnPick:  onPick,
+		RemoteHostURL:  remoteHostURL,
 	}
 	a.refreshWorkspaceModelsAsync(curProv, "")
 	a.markOverlays()
+}
+
+func (a *App) openRemoteBotModelPicker(hostURL, target, botID string, curProv Provider, anchor ui.Rect, onPick func(prov, model, effort, serviceTier string)) {
+	a.closeTabContextMenu()
+	a.closeQuotaPopover()
+	a.SimplePicker.Open = false
+	if a.bots != nil {
+		a.bots.newMenuOpen = false
+		a.bots.ctxMenuKind = ""
+	}
+	if a.ModelPicker.Open && a.ModelPicker.ForBots && a.ModelPicker.BotTarget == target && a.ModelPicker.BotID == botID && a.ModelPicker.RemoteHostURL == hostURL {
+		a.closeModelPicker()
+		return
+	}
+	if curProv == "" {
+		if rw := a.remoteSession(hostURL); rw != nil {
+			if agents, _ := rw.remoteBotSelectableAgents(); len(agents) > 0 {
+				curProv = agents[0].Provider
+			}
+		}
+	}
+	a.ModelPicker = ModelPickerState{
+		Open:          true,
+		ForBots:       true,
+		BotTarget:     target,
+		BotID:         botID,
+		Provider:      curProv,
+		Anchor:        anchor,
+		SubmenuIdx:    -1,
+		RemoteHostURL: hostURL,
+		RemoteOnPick:  onPick,
+	}
+	a.markOverlays()
+	a.markBots()
 }
 
 func (a *App) openBotModelPicker(target, botID string, curProv Provider, anchor ui.Rect) {
@@ -1540,15 +1581,27 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 // both the New Bot modal and the Bot chat subheader.
 func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBounds ui.Rect) {
 	st := a.ensureBotsState()
+	remoteSess := a.remoteSession(a.ModelPicker.RemoteHostURL)
 	isRemoteCreate := a.ModelPicker.BotTarget == "create" && st.createHostURL != ""
+	isRemoteHost := remoteSess != nil
 	var agents []modelOption
 	agentsKnown := true
 	if isRemoteCreate {
 		agents, agentsKnown = a.createBotSelectableAgents(st)
+	} else if isRemoteHost {
+		if remoteSess.bots != nil {
+			remoteSess.bots.rev.Get()
+		}
+		agents, agentsKnown = remoteSess.remoteBotSelectableAgents()
 	} else {
 		agents = a.botSelectableAgents()
 	}
 	showAgents := len(agents) > 1
+	if a.ModelPicker.BotTarget == "remote-create-model" {
+		// Creating a remote bot picks the provider in its own Agent dropdown;
+		// the Model button opens the single-column model picker for that provider.
+		showAgents = false
+	}
 	cardW := float32(318)
 	if showAgents {
 		cardW = 486
@@ -1560,6 +1613,14 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 				return "", "", "", ""
 			}
 			return a.ModelPicker.DistillCurProv, a.ModelPicker.DistillCurMdl, "", ""
+		}
+		if isRemoteHost && a.ModelPicker.BotTarget == "remote-bot" && remoteSess.bots != nil {
+			if b := remoteSess.bots.botByID(a.ModelPicker.BotID); b != nil {
+				return Provider(parseBotProvider(b.Provider)), b.Model, b.Effort, b.ServiceTier
+			}
+		}
+		if isRemoteHost && a.ModelPicker.BotTarget == "remote-create-model" && remoteSess.bots != nil {
+			return Provider(parseBotProvider(remoteSess.bots.createProv)), remoteSess.bots.createModel, remoteSess.bots.createEffort, remoteSess.bots.createServiceTier
 		}
 		if a.ModelPicker.BotTarget == "bot" {
 			if mgr := a.ensureBotsManager(); mgr != nil {
@@ -1592,6 +1653,12 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			} else {
 				tier = ""
 			}
+		}
+		if cb := a.ModelPicker.RemoteOnPick; cb != nil {
+			a.closeModelPicker()
+			cb(string(prov), modelID, effort, tier)
+			a.markBots()
+			return
 		}
 		if a.ModelPicker.BotTarget == "bot" {
 			if mgr := a.ensureBotsManager(); mgr != nil && a.ModelPicker.BotID != "" {
@@ -1654,6 +1721,22 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 			choices := a.createBotModelsForProvider(st, prov)
 			if len(choices) == 0 {
 				choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
+			}
+			return prov, choices
+		}
+		if isRemoteHost {
+			choices := remoteSess.remoteBotModelsForProvider(prov)
+			if len(choices) == 0 {
+				choices = []agent.ModelChoice{{ID: "", Label: a.t("model.default")}}
+			}
+			if a.ModelPicker.BotTarget == "distill" {
+				flat := make([]agent.ModelChoice, len(choices))
+				copy(flat, choices)
+				for i := range flat {
+					flat[i].Efforts = nil
+					flat[i].DefaultEffort = ""
+				}
+				choices = flat
 			}
 			return prov, choices
 		}
@@ -1733,7 +1816,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 								ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(viewingProv)})).
 									Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 							})
-							if !isRemoteCreate && viewingProv != "" && viewingProv != ProviderClaude {
+							if !isRemoteCreate && !isRemoteHost && viewingProv != "" && viewingProv != ProviderClaude {
 								refBtn := ui.ButtonBase().Key("bot-refresh-models-"+string(viewingProv)).
 									Label(a.t("newWorktree.refreshModels")).
 									Style(
@@ -1822,7 +1905,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 											OnClick(func() {
 												a.ModelPicker.Provider = o.Provider
 												a.ModelPicker.SubmenuIdx = -1
-												if !isRemoteCreate {
+												if !isRemoteCreate && !isRemoteHost {
 													a.refreshWorkspaceModelsAsync(o.Provider, "")
 												}
 												a.markOverlays()

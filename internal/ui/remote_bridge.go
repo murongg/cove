@@ -927,14 +927,26 @@ func (d *desktopRemoteAdapter) Bus() *core.EventBus {
 }
 
 func (d *desktopRemoteAdapter) Snapshot() core.Snapshot {
+	var repoDirs []string
+	_ = d.app.runOnUISync(context.Background(), false, func() {
+		for _, r := range d.app.Repos {
+			if !r.IsDemo && strings.TrimSpace(r.Path) != "" {
+				repoDirs = append(repoDirs, expandHome(r.Path))
+			}
+		}
+	})
+	// Read fast local config files (Claude settings.json, Codex models_cache.json,
+	// repo .claude/settings.json, etc.) off the UI thread so remote clients always
+	// see configured custom models even before desktop finishes background probes.
+	fastModels := core.DiscoverAllFastModels(repoDirs)
 	var snap core.Snapshot
 	_ = d.app.runOnUISync(context.Background(), false, func() {
-		snap = d.buildSnapshotLocked(false)
+		snap = d.buildSnapshotLocked(false, fastModels)
 	})
 	return snap
 }
 
-func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Snapshot {
+func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool, fastModels map[agent.Provider][]agent.ModelChoice) core.Snapshot {
 	a := d.app
 	hostName := strings.TrimSpace(a.WorkspaceName)
 	if hostName == "" || hostName == "Cove Workspace" {
@@ -981,15 +993,32 @@ func (d *desktopRemoteAdapter) buildSnapshotLocked(includeMessages bool) core.Sn
 		if len(a.EnabledAgents) > 0 {
 			enabled = a.EnabledAgents[m.Provider]
 		}
+		prov := agent.Provider(m.Provider)
+		choices := a.modelsForProvider(m.Provider)
+		if fast := fastModels[prov]; len(fast) > 0 {
+			// When desktop has not probed a live catalog yet, prefer fast config-file
+			// models directly (preserving Claude availableModels allowlists instead of
+			// re-adding excluded built-in defaults). Otherwise merge fast models ahead
+			// of desktop's cached catalog so speed tiers and custom settings both survive.
+			if catalog := a.modelCatalogs[modelCatalogKey{m.Provider, ""}]; catalog != nil && len(catalog.models) > 0 {
+				choices = core.MergeModelChoices(fast, choices)
+			} else {
+				choices = fast
+			}
+		}
+		defModel := m.Label
+		if dm := strings.TrimSpace(a.DefaultModels[m.Provider]); dm != "" {
+			defModel = dm
+		}
 		agents = append(agents, core.AgentInfo{
 			ID:           string(m.Provider),
 			Name:         m.Name,
 			Label:        m.Label,
 			Enabled:      enabled,
 			Installed:    installed,
-			DefaultModel: m.Label,
-			Models:       core.ConvertAgentModelsLocalized(a.modelsForProvider(m.Provider), a.t),
-			Permissions:  core.ConvertPermissionChoices(agent.Provider(m.Provider), a.t),
+			DefaultModel: defModel,
+			Models:       core.ConvertAgentModelsLocalized(choices, a.t),
+			Permissions:  core.ConvertPermissionChoices(prov, a.t),
 		})
 	}
 

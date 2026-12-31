@@ -12,15 +12,17 @@ import (
 	"cove/internal/agent"
 	"cove/internal/bots"
 	"cove/internal/chatquote"
+	"cove/internal/core"
 )
 
 // BotQueuedMessage is a pending prompt waiting for an active remote Bot chat,
 // worker, or group turn to finish.
 type BotQueuedMessage struct {
-	ID        string    `json:"id"`
-	Text      string    `json:"text"`
-	Sender    string    `json:"sender,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
+	ID          string                  `json:"id"`
+	Text        string                  `json:"text"`
+	Sender      string                  `json:"sender,omitempty"`
+	CreatedAt   time.Time               `json:"created_at,omitempty"`
+	Attachments []core.StagedAttachment `json:"-"`
 }
 
 // BotQueueActionInput mutates a remote Bot queue lane.
@@ -52,16 +54,21 @@ func (h *botsHub) isGroupActive(groupID string) bool {
 }
 
 func (h *botsHub) enqueue(key, text, sender string) (BotQueuedMessage, int) {
+	return h.enqueueWithAttachments(key, text, sender, nil)
+}
+
+func (h *botsHub) enqueueWithAttachments(key, text, sender string, attachments []core.StagedAttachment) (BotQueuedMessage, int) {
 	h.mu.Lock()
 	if h.queues == nil {
 		h.queues = map[string][]BotQueuedMessage{}
 	}
 	h.nextQueueID++
 	qm := BotQueuedMessage{
-		ID:        fmt.Sprintf("rbqm-%d", h.nextQueueID),
-		Text:      text,
-		Sender:    sender,
-		CreatedAt: time.Now().UTC(),
+		ID:          fmt.Sprintf("rbqm-%d", h.nextQueueID),
+		Text:        text,
+		Sender:      sender,
+		CreatedAt:   time.Now().UTC(),
+		Attachments: slices.Clone(attachments),
 	}
 	h.queues[key] = append(h.queues[key], qm)
 	pos := len(h.queues[key])
@@ -186,10 +193,21 @@ func (h *botsHub) snapshotQueues() map[string][]BotQueuedMessage {
 }
 
 func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.BotMessage, error) {
+	return h.startChatTurnWithAttachments(b, chatID, sender, text, nil)
+}
+
+func (h *botsHub) startChatTurnWithAttachments(b *bots.Bot, chatID, sender, text string, attachments []core.StagedAttachment) (bots.BotMessage, error) {
+	var attNames []string
+	for _, att := range attachments {
+		if att.Name != "" {
+			attNames = append(attNames, att.Name)
+		}
+	}
 	if _, err := h.mgr.AppendChatMessage(b.ID, chatID, bots.BotMessage{
-		Kind:   "user",
-		Sender: sender,
-		Text:   text,
+		Kind:        "user",
+		Sender:      sender,
+		Text:        text,
+		Attachments: attNames,
 	}); err != nil {
 		return bots.BotMessage{}, err
 	}
@@ -228,7 +246,7 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 	workDir := h.mgr.Store().BotDir(b.Slug)
 	_ = os.MkdirAll(workDir, 0o700)
 	prov := parseResidentBotProvider(b.Provider)
-	prompt := text
+	prompt, images, files := core.AttachmentPrompt(text, attachments)
 	if sessionID == "" {
 		prompt = buildRemoteBotFirstTurnPrompt(b, prompt, handover)
 	}
@@ -236,6 +254,8 @@ func (h *botsHub) startChatTurn(b *bots.Bot, chatID, sender, text string) (bots.
 		Provider:               prov,
 		WorktreePath:           workDir,
 		Prompt:                 prompt,
+		Images:                 images,
+		Files:                  files,
 		SessionID:              sessionID,
 		SessionCacheGeneration: generation,
 		Model:                  h.resolveModel(b, prov),
@@ -292,7 +312,7 @@ func (h *botsHub) drainChatQueue(botID, chatID string) {
 	if sender == "" {
 		sender = "Owner · Remote"
 	}
-	_, _ = h.startChatTurn(b, chatID, sender, next.Text)
+	_, _ = h.startChatTurnWithAttachments(b, chatID, sender, next.Text, next.Attachments)
 }
 
 func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotMessage, error) {

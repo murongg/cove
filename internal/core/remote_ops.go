@@ -616,8 +616,9 @@ func (e *Engine) UpdateHostSettings(_ context.Context, in HostSettingsUpdate) (H
 // HostAgents returns detailed agent CLI installation and configuration status on the host.
 func (e *Engine) HostAgents(ctx context.Context) ([]HostAgentStatus, error) {
 	cliMap := agent.DetectCLIs()
+	discoveredModels := e.discoverProviderModels(e.repoDirsSnapshot())
 	e.mu.RLock()
-	catalog := e.agentCatalogLocked(cliMap)
+	catalog := e.agentCatalogLocked(cliMap, discoveredModels)
 	e.mu.RUnlock()
 
 	updater := agent.NewCLIUpdater()
@@ -735,7 +736,7 @@ func CollectHostQuotas(ctx context.Context, targets []HostQuotaTarget, read func
 func (e *Engine) HostQuota(ctx context.Context) ([]HostQuotaEntry, error) {
 	cliMap := agent.DetectCLIs()
 	e.mu.RLock()
-	catalog := e.agentCatalogLocked(cliMap)
+	catalog := e.agentCatalogLocked(cliMap, nil)
 	e.mu.RUnlock()
 	targets := make([]HostQuotaTarget, 0, 4)
 	for _, info := range catalog {

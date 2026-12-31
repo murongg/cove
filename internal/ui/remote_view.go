@@ -3,6 +3,7 @@ package coveui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -54,12 +55,20 @@ func (r *remoteWorkspace) renderRemoteTabBody(p components.Palette, pane *ChatPa
 		if next := r.provider.Get(); next != provider {
 			provider = next
 			r.model.Set("")
+			r.effortSig().Set("")
+			r.permModeSig().Set("")
 		}
 	})
 
 	paneCol := ui.Column().Key(keyPrefix).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Center), s.Background(p.Background))
 	size := paneCol.Size()
-	compact := func() bool { return size.Get().Width < 480 }
+	// Memoize the compact breakpoint so 1px window resizes or initial 0->width layout
+	// measurements do not rebuild composer buttons unless crossing the 480px threshold.
+	compactMemo := ui.NewMemo(func() bool {
+		w := size.Get().Width
+		return w > 0 && w < 480
+	})
+	compact := compactMemo.Get
 
 	paneCol.Children(func() {
 		// Connection / error / multi-client soft-control conflict banner.
@@ -454,10 +463,13 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 	draft := r.draft(id)
 	modelMenuOpen := ui.NewSignal(false)
 	modeMenuOpen := ui.NewSignal(false)
+	repoMenuOpen := ui.NewSignal(false)
+	branchMenuOpen := ui.NewSignal(false)
+	wtMenuOpen := ui.NewSignal(false)
 	slashRev := ui.NewSignal(0)
 	var area *ui.TextAreaElement
 
-	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Padding(8, 16, 18, 16), s.NoShrink(true), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MaxWidth(784), s.Padding(8, 22, 16, 22), s.NoShrink(true), s.Gap(6)).Children(func() {
 		// Slash command autocomplete popup when typing "/" at cursor on an active remote thread.
 		if id != "" {
 			ui.Dynamic(func() {
@@ -574,15 +586,31 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 		surface.Children(func() {
 			a.renderComposerDropBanner(p, dragOverSig)
 			area = ui.TextAreaBase(draft).Placeholder(func() string {
+				_ = a.sig.locale.Get()
 				if id != "" {
+					r.content.Get()
+					if th := r.details[id]; th != nil && th.Status == "running" {
+						return a.t("chat.composerPlaceholderRunning")
+					}
 					return a.t("chat.composerPlaceholderQuick")
 				}
+				r.catalog.Get()
+				activeRepo := r.activeSelectedRepo()
 				switch NewSessionMode(r.mode.Get()) {
 				case NewSessionWorktree:
 					return a.t("blank.placeholder")
 				case NewSessionExistingWorktree:
-					return a.t("blank.placeholderExisting")
+					if wt := r.selectedWorktreeLabel(activeRepo); wt != "" {
+						return a.tf("blank.placeholderExisting", map[string]any{"branch": wt})
+					}
+					return a.t("blank.placeholder")
 				case NewSessionMainRepo:
+					if activeRepo != nil {
+						if activeRepo.NonGit {
+							return a.tf("blank.placeholderFolder", map[string]any{"folder": activeRepo.Name})
+						}
+						return a.tf("blank.placeholderMainRepo", map[string]any{"repo": activeRepo.Name})
+					}
 					return a.t("chat.composerPlaceholderMainRepo")
 				default:
 					return a.t("blank.placeholderQuick")
@@ -629,42 +657,139 @@ func (r *remoteWorkspace) composer(p components.Palette, keyPrefix string, tab *
 			})
 			area.Key(keyPrefix + "-composer-" + id).Style(components.ComposerInputStyle(p))
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-				r.composerTools(p, keyPrefix, tab, id, compact, modelMenuOpen, modeMenuOpen)
-				ui.Dynamic(func() {
-					r.content.Get()
-					title := a.t("chat.send")
-					if id == "" {
-						title = a.t("blank.startShort")
-					} else if th := r.details[id]; th != nil && th.Status == "running" {
-						title = a.t("chat.queue")
-					}
-					components.PrimaryButton(p, title, icons.send).Key(keyPrefix + "-send-" + id).Disabled(func() bool {
-						if r.disabled() {
-							return true
-						}
-						if strings.TrimSpace(draft.Get()) == "" && len(r.attachments[id]) == 0 {
-							return true
-						}
-						if id != "" {
-							return r.details[id] == nil
-						}
-						r.repo.Get()
-						r.provider.Get()
-						r.mode.Get()
-						r.selectedWorktree.Get()
-						_, ok := r.creation()
-						return !ok
-					}).OnClick(func() { r.send(id) })
-				})
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				if id == "" {
+					r.newChatComposerTools(p, keyPrefix, compact, repoMenuOpen, branchMenuOpen, wtMenuOpen, modelMenuOpen, modeMenuOpen)
+				} else {
+					r.composerTools(p, keyPrefix, tab, id, compact, modelMenuOpen, modeMenuOpen)
+				}
+				r.composerCTA(p, keyPrefix, id, draft, compact)
 			})
 		})
 
-		// Inline model selector modal/drawer for active remote thread.
-		if id != "" {
+		// Modals anchored to composer toolbar pills.
+		if id == "" {
+			r.newChatRepoPickerModal(p, keyPrefix, repoMenuOpen)
+			r.newChatBranchPickerModal(p, keyPrefix, branchMenuOpen)
+			r.newChatWorktreePickerModal(p, keyPrefix, wtMenuOpen)
+			r.newChatAgentModelPickerModal(p, keyPrefix, modelMenuOpen)
+			r.newChatModePickerModal(p, keyPrefix, modeMenuOpen)
+		} else {
 			r.modelPickerModal(p, keyPrefix, id, modelMenuOpen)
 			r.modePickerModal(p, keyPrefix, id, modeMenuOpen)
 		}
+	})
+}
+
+func (r *remoteWorkspace) activeSelectedRepo() *core.Repo {
+	sel := r.repo.Get()
+	for i := range r.snapshot.Repos {
+		if repoLabel(r.snapshot.Repos[i]) == sel {
+			rp := r.snapshot.Repos[i]
+			return &rp
+		}
+	}
+	if len(r.snapshot.Repos) > 0 {
+		rp := r.snapshot.Repos[0]
+		return &rp
+	}
+	return nil
+}
+
+func (r *remoteWorkspace) selectedWorktreeLabel(repo *core.Repo) string {
+	wtPath := strings.TrimSpace(r.selectedWorktree.Get())
+	if wtPath == "" {
+		return ""
+	}
+	if repo != nil {
+		for _, wt := range r.worktrees[repo.ID] {
+			if wt.Path == wtPath && strings.TrimSpace(wt.Branch) != "" {
+				return wt.Branch
+			}
+		}
+	}
+	return filepath.Base(wtPath)
+}
+
+func (r *remoteWorkspace) composerCTA(p components.Palette, keyPrefix, id string, draft *ui.Signal[string], compact func() bool) {
+	a := r.app
+	ui.Dynamic(func() {
+		r.content.Get()
+		r.status.Get()
+		_ = a.sig.locale.Get()
+		hasDraft := strings.TrimSpace(draft.Get()) != "" || len(r.attachments[id]) > 0
+		isNarrow := compact()
+
+		if id != "" {
+			th := r.details[id]
+			isRunning := th != nil && th.Status == "running"
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				if isRunning && hasDraft {
+					components.PrimaryButton(p, a.t("chat.queue"), icons.send).Key(keyPrefix + "-queue-" + id).Disabled(func() bool {
+						return r.disabled() || r.details[id] == nil
+					}).OnClick(func() { r.send(id) })
+					components.IconButton(p, a.t("chat.stop"), icons.stopSquare, false).Key(keyPrefix + "-stop-icon-" + id).Disabled(r.disabled).OnClick(func() {
+						h := r.host
+						r.write(func(ctx context.Context) error { return h.Cancel(ctx, id) }, nil)
+					})
+					return
+				}
+				if isRunning {
+					components.PrimaryButton(p, a.t("chat.stop"), icons.stopSquare).Key(keyPrefix + "-stop-cta-" + id).Disabled(r.disabled).OnClick(func() {
+						h := r.host
+						r.write(func(ctx context.Context) error { return h.Cancel(ctx, id) }, nil)
+					})
+					return
+				}
+				if !isNarrow {
+					components.Keycap(p, "↵", false)
+				}
+				components.PrimaryButton(p, a.t("chat.send"), icons.send).Key(keyPrefix + "-send-" + id).Disabled(func() bool {
+					return r.disabled() || !hasDraft || r.details[id] == nil
+				}).OnClick(func() { r.send(id) })
+			})
+			return
+		}
+
+		// Remote New Chat launch CTA matching local chat.go mode-aware labels.
+		r.catalog.Get()
+		r.repo.Get()
+		r.provider.Get()
+		r.selectedWorktree.Get()
+		curMode := NewSessionMode(r.mode.Get())
+		activeRepo := r.activeSelectedRepo()
+		startLabel := a.t("blank.startWorktree")
+		switch curMode {
+		case NewSessionExistingWorktree:
+			if lbl := r.selectedWorktreeLabel(activeRepo); lbl != "" {
+				startLabel = a.tf("blank.startSessionInWorktree", map[string]any{"branch": truncateRunes(lbl, 14)})
+			} else {
+				startLabel = a.t("blank.startShort")
+			}
+		case NewSessionMainRepo:
+			if activeRepo != nil && activeRepo.NonGit {
+				startLabel = a.t("blank.startFolder")
+			} else {
+				startLabel = a.t("blank.startMainRepo")
+			}
+		case NewSessionQuick:
+			startLabel = a.t("blank.startQuickChat")
+		}
+		if isNarrow || len(a.Panes) > 1 {
+			startLabel = a.t("blank.startShort")
+		}
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			if !isNarrow && len(a.Panes) == 1 {
+				components.Keycap(p, "↵", false)
+			}
+			components.PrimaryButton(p, startLabel, icons.send).Key(keyPrefix + "-send-" + id).Disabled(func() bool {
+				if r.disabled() || !hasDraft {
+					return true
+				}
+				_, ok := r.creation()
+				return !ok
+			}).OnClick(func() { r.send(id) })
+		})
 	})
 }
 
@@ -762,12 +887,168 @@ func (r *remoteWorkspace) handleComposerPaste(c *ui.Context, id, text string) bo
 	return false
 }
 
+func (r *remoteWorkspace) newChatComposerTools(
+	p components.Palette,
+	keyPrefix string,
+	compact func() bool,
+	repoMenuOpen, branchMenuOpen, wtMenuOpen, modelMenuOpen, modeMenuOpen *ui.Signal[bool],
+) {
+	a := r.app
+	ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			r.worktreeRev.Get()
+			_ = a.sig.locale.Get()
+			curMode := NewSessionMode(r.mode.Get())
+			activeRepo := r.activeSelectedRepo()
+			isCompact := compact() || len(a.Panes) > 1
+
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Align(s.Center)).Children(func() {
+				repoDisplay := a.t("picker.selectRepo")
+				if activeRepo != nil {
+					repoDisplay = firstNonEmpty(activeRepo.Name, filepath.Base(activeRepo.Path))
+					if isCompact {
+						if parts := strings.Split(repoDisplay, "/"); len(parts) > 1 {
+							repoDisplay = parts[len(parts)-1]
+						}
+					}
+				}
+
+				switch curMode {
+				case NewSessionQuick:
+					ui.Row().Key(keyPrefix+"-quick-pill").
+						Style(s.Padding(4, 9), s.Gap(5), s.Radius(components.RadiusControl), s.Background(p.SurfaceMuted), s.Align(s.Center)).
+						Children(func() {
+							ui.Icon(icons.chatIcon).Style(s.FontSize(11), s.TextColor(p.TextMuted))
+							ui.Text(a.t("blank.quickChatPill")).Style(s.FontSize(11), s.TextColor(p.TextSecondary), s.SingleLine(true))
+						})
+
+				case NewSessionMainRepo:
+					components.GhostButton(p, repoDisplay+" ▾", icons.folder, p.TextMuted, repoMenuOpen.Get()).
+						Key(keyPrefix + "-new-repo-btn").
+						Disabled(len(r.snapshot.Repos) == 0).
+						OnClick(func() { repoMenuOpen.Set(true) })
+					if activeRepo != nil {
+						var pillText string
+						switch {
+						case activeRepo.IsMultiRepo():
+							pillText = a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(activeRepo.SubRepos)})
+						case activeRepo.NonGit:
+							pillText = a.t("blank.folderPill")
+						default:
+							if br := strings.TrimSpace(activeRepo.BaseBranch); br != "" {
+								pillText = a.tf("blank.mainDirPill", map[string]any{"branch": br})
+							} else {
+								pillText = a.t("blank.mainDirOnlyPill")
+							}
+						}
+						ui.Row().Key(keyPrefix+"-maindir-pill").
+							Style(s.Padding(4, 9), s.Gap(5), s.Radius(components.RadiusControl), s.Background(p.SurfaceMuted), s.Align(s.Center)).
+							Children(func() {
+								ui.Icon(icons.folder).Style(s.FontSize(11), s.TextColor(p.TextMuted))
+								ui.Text(pillText).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.Text), s.SingleLine(true))
+							})
+					}
+
+				case NewSessionExistingWorktree:
+					components.GhostButton(p, repoDisplay+" ▾", icons.folder, p.TextMuted, repoMenuOpen.Get()).
+						Key(keyPrefix + "-new-repo-btn").
+						Disabled(len(r.snapshot.Repos) == 0).
+						OnClick(func() { repoMenuOpen.Set(true) })
+					wtLabel := a.t("blank.noExistingWorktrees")
+					if lbl := r.selectedWorktreeLabel(activeRepo); lbl != "" {
+						wtLabel = truncateRunes(lbl, 18)
+					}
+					components.GhostButton(p, wtLabel+" ▾", icons.branch, p.TextMuted, wtMenuOpen.Get()).
+						Key(keyPrefix + "-new-wt-btn").
+						Disabled(activeRepo == nil || !activeRepo.SupportsWorktrees()).
+						OnClick(func() {
+							if activeRepo != nil {
+								r.loadWorktrees(activeRepo.ID)
+							}
+							wtMenuOpen.Set(true)
+						})
+
+				default: // NewSessionWorktree
+					components.GhostButton(p, repoDisplay+" ▾", icons.folder, p.TextMuted, repoMenuOpen.Get()).
+						Key(keyPrefix + "-new-repo-btn").
+						Disabled(len(r.snapshot.Repos) == 0).
+						OnClick(func() { repoMenuOpen.Set(true) })
+					if activeRepo != nil && activeRepo.IsMultiRepo() {
+						ui.Row().Key(keyPrefix+"-multirepo-pill").
+							Style(s.Padding(4, 9), s.Gap(5), s.Radius(components.RadiusControl), s.Background(p.SurfaceMuted), s.Align(s.Center)).
+							Children(func() {
+								ui.Icon(icons.branch).Style(s.FontSize(11), s.TextColor(p.TextMuted))
+								ui.Text(a.tf("sidebar.multiRepoBadge", map[string]any{"count": len(activeRepo.SubRepos)})).
+									Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.Text), s.SingleLine(true))
+							})
+					} else if activeRepo != nil && !activeRepo.SupportsWorktrees() {
+						ui.Row().Key(keyPrefix+"-nogit-pill").
+							Style(s.Padding(4, 9), s.Gap(5), s.Radius(components.RadiusControl), s.Background(p.SurfaceMuted), s.Align(s.Center)).
+							Children(func() {
+								ui.Icon(icons.folder).Style(s.FontSize(11), s.TextColor(p.TextMuted))
+								ui.Text(a.t("blank.folderPill")).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.Text), s.SingleLine(true))
+							})
+					} else {
+						brDisplay := strings.TrimSpace(r.branch.Get())
+						if brDisplay == "" && activeRepo != nil {
+							brDisplay = strings.TrimSpace(activeRepo.BaseBranch)
+						}
+						if brDisplay == "" {
+							brDisplay = a.t("picker.selectBranch")
+						}
+						components.GhostButton(p, brDisplay+" ▾", icons.branch, p.TextMuted, branchMenuOpen.Get()).
+							Key(keyPrefix + "-new-br-btn").
+							Tooltip(a.t("picker.selectBranch")).
+							Disabled(activeRepo == nil).
+							OnClick(func() { branchMenuOpen.Set(true) })
+					}
+				}
+
+				provID := r.provider.Get()
+				if provID == "" {
+					ui.Text(a.t("hosts.noAgent")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					return
+				}
+				mdlLbl := r.remoteModelDisplayLabel(provID, r.model.Get(), r.effortSig().Get(), isCompact)
+				brandGhostButton(p, mdlLbl+" ▾", Provider(provID), modelMenuOpen.Get()).
+					Key(keyPrefix + "-new-mdl-btn").
+					OnClick(func() { modelMenuOpen.Set(true) })
+
+				if !isCompact {
+					prov := agent.Provider(provID)
+					curPerm := agent.NormalizePermissionMode(prov, core.ParsePermissionMode(r.permModeSig().Get()))
+					if strings.TrimSpace(r.permModeSig().Get()) == "" {
+						curPerm = agent.DefaultPermissionMode(prov)
+					}
+					modeLbl, danger := a.composerMode(Provider(provID), curPerm, "", "")
+					for _, ch := range r.remotePermissionChoices(provID, nil) {
+						if ch.ID == curPerm && strings.TrimSpace(ch.Label) != "" {
+							modeLbl = ch.Label
+							break
+						}
+					}
+					modeCol := p.TextMuted
+					if danger {
+						modeCol = p.Danger
+					}
+					components.GhostButton(p, modeLbl+" ▾", icons.shield, modeCol, modeMenuOpen.Get()).
+						Key(keyPrefix + "-new-mode-btn").
+						OnClick(func() { modeMenuOpen.Set(true) })
+				}
+			})
+		})
+	})
+}
+
 func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, tab *ChatTab, id string, compact func() bool, modelMenuOpen, modeMenuOpen *ui.Signal[bool]) {
 	a := r.app
-	ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MinWidth(0), s.Grow(1), s.Height(30)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-			// Attach files (multipart upload to remote host).
-			components.IconButton(p, a.t("chat.attachFiles"), icons.paperclip, false).Key(keyPrefix + "-attach").Disabled(func() bool { return r.disabled() || id == "" }).OnClick(func() {
+	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+		// Attach files (multipart upload to remote host).
+		ui.Dynamic(func() {
+			r.content.Get()
+			hasAtt := len(r.attachments[id]) > 0
+			components.IconButton(p, a.t("chat.attachFiles"), icons.paperclip, hasAtt).Key(keyPrefix + "-attach").Disabled(func() bool { return r.disabled() || id == "" }).OnClick(func() {
 				if a.Win == nil {
 					return
 				}
@@ -787,55 +1068,183 @@ func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, 
 					})
 				}()
 			})
+		})
 
-			// Remote Terminal Tray toggle.
-			toggleTerm := func() {
-				if tab == nil || id == "" {
-					return
-				}
-				tab.ShowTray = !tab.ShowTray
-				tab.ensureShowTraySig().Set(tab.ShowTray)
-				if tab.ShowTray {
-					a.track("terminal_opened")
-					r.ensureTerminal(id, "shell", false)
-				}
-			}
-			ui.Show(compact, func() {
-				components.IconButton(p, a.t("chat.terminal"), icons.terminal, tab != nil && tab.ShowTray).Key(keyPrefix + "-term-sm").Disabled(func() bool { return id == "" }).OnClick(toggleTerm)
-			}, func() {
-				components.GhostButton(p, a.t("chat.terminal"), icons.terminal, p.TextSecondary, tab != nil && tab.ShowTray).Key(keyPrefix + "-term").Disabled(func() bool { return id == "" }).OnClick(toggleTerm)
-			})
-
-			if id == "" {
+		// Remote Terminal Tray toggle.
+		toggleTerm := func() {
+			if tab == nil || id == "" {
 				return
 			}
-			ui.Dynamic(func() {
-				r.content.Get()
-				th := r.details[id]
-				if th == nil {
-					return
-				}
-				provider := Provider(th.Provider)
-				label := th.Model
-				if label == "" {
-					label = th.Provider
-				}
-				brandGhostButton(p, label+" ▾", provider, false).Key(keyPrefix + "-model-btn").Disabled(r.disabled).OnClick(func() {
-					modelMenuOpen.Set(true)
-				})
-				modeLabel, _ := a.composerMode(provider, th.PermissionMode, "", "")
-				for _, choice := range th.Permissions {
-					if choice.ID == th.PermissionMode {
+			tab.ShowTray = !tab.ShowTray
+			tab.ensureShowTraySig().Set(tab.ShowTray)
+			if tab.ShowTray {
+				a.track("terminal_opened")
+				r.ensureTerminal(id, "shell", false)
+			}
+		}
+		ui.Show(compact, func() {
+			components.IconButton(p, a.t("chat.terminal"), icons.terminal, tab != nil && tab.ShowTray).Key(keyPrefix + "-term-sm").Disabled(func() bool { return id == "" }).OnClick(toggleTerm)
+		}, func() {
+			components.GhostButton(p, a.t("chat.terminal"), icons.terminal, p.TextMuted, tab != nil && tab.ShowTray).Key(keyPrefix + "-term").Disabled(func() bool { return id == "" }).OnClick(toggleTerm)
+		})
+
+		if id == "" {
+			return
+		}
+		ui.Dynamic(func() {
+			r.content.Get()
+			_ = a.sig.locale.Get()
+			th := r.details[id]
+			if th == nil {
+				return
+			}
+			isCompact := compact()
+			provider := Provider(th.Provider)
+			modelID := strings.TrimSpace(th.ModelID)
+			if modelID == "" && strings.TrimSpace(th.Model) != "" {
+				modelID = strings.TrimSpace(th.Model)
+			}
+			label := r.remoteModelDisplayLabel(th.Provider, modelID, th.Effort, isCompact)
+			if th.ModelID == "" && strings.TrimSpace(th.Model) != "" {
+				label = th.Model
+			}
+			brandGhostButton(p, label+" ▾", provider, modelMenuOpen.Get()).Key(keyPrefix + "-model-btn").Disabled(r.disabled).OnClick(func() {
+				modelMenuOpen.Set(true)
+			})
+			if !isCompact {
+				modeLabel, danger := a.composerMode(provider, th.PermissionMode, "", "")
+				for _, choice := range r.remotePermissionChoices(th.Provider, th.Permissions) {
+					if choice.ID == th.PermissionMode && strings.TrimSpace(choice.Label) != "" {
 						modeLabel = choice.Label
 						break
 					}
 				}
-				components.GhostButton(p, modeLabel+" ▾", icons.shield, p.TextSecondary, false).Key(keyPrefix + "-mode-btn").Disabled(r.disabled).OnClick(func() {
+				modeCol := p.TextMuted
+				if danger {
+					modeCol = p.Danger
+				}
+				components.GhostButton(p, modeLabel+" ▾", icons.shield, modeCol, modeMenuOpen.Get()).Key(keyPrefix + "-mode-btn").Disabled(r.disabled).OnClick(func() {
 					modeMenuOpen.Set(true)
 				})
-				components.GhostButton(p, "@git-diff", nil, p.TextSecondary, false).Key(keyPrefix + "-gitdiff").Disabled(r.disabled).OnClick(func() {
-					r.addQuotedRef(id, "git-diff")
-				})
+				if th.Workspace != "quick" {
+					components.GhostButton(p, "@git-diff", nil, p.TextMuted, false).Key(keyPrefix + "-gitdiff").Disabled(r.disabled).OnClick(func() {
+						r.addQuotedRef(id, "git-diff")
+					})
+				}
+			}
+		})
+	})
+}
+
+func (r *remoteWorkspace) renderRemoteModelListPanel(
+	p components.Palette,
+	keyPrefix string,
+	providerID string,
+	activeModelID string,
+	activeEffort string,
+	searchSig *ui.Signal[string],
+	onPick func(modelID, modelLabel, effort string),
+) {
+	a := r.app
+	prov := Provider(providerID)
+	choices := r.remoteModelChoices(providerID)
+
+	ui.Row().Style(s.Width(s.Fill), s.Padding(2, 4), s.Gap(7), s.Align(s.Center)).Children(func() {
+		renderProviderIcon(prov, 14, p)
+		ui.Text(a.tf("model.selectModelFor", map[string]any{"agent": providerDisplayName(prov)})).
+			Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+	})
+
+	applyCustom := func() {
+		customID := strings.TrimSpace(searchSig.Peek())
+		if customID == "" {
+			return
+		}
+		searchSig.Set("")
+		onPick(customID, customID, "")
+	}
+	ui.Row().Key(keyPrefix+"-custom-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			input := components.SearchInput(p, searchSig, a.t("model.customPlaceholder"), icons.search)
+			input.Key(keyPrefix + "-custom-input")
+			input.OnSubmit(applyCustom)
+		})
+		components.SecondaryButton(p, a.t("model.customApply"), nil).
+			Key(keyPrefix + "-custom-apply").
+			OnClick(applyCustom)
+	})
+	components.MenuDivider(p)
+
+	ui.Dynamic(func() {
+		query := strings.ToLower(strings.TrimSpace(searchSig.Get()))
+		ui.ScrollView().Key(keyPrefix+"-mscroll").Style(s.Width(s.Fill), s.MaxHeight(240)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				found := false
+				for _, opt := range choices {
+					m := opt
+					dispLabel, _ := a.modelChoiceLabel(m)
+					if query != "" && !strings.Contains(strings.ToLower(dispLabel), query) && !strings.Contains(strings.ToLower(m.ID), query) {
+						continue
+					}
+					found = true
+					matched, matchedEffort := m.MatchesModel(activeModelID, activeEffort)
+					bg := s.Transparent
+					if matched {
+						bg = p.SurfaceActive
+					}
+					ic, icColor := modelIconAndColor(m.IconKind, p)
+					ui.Column().Key(keyPrefix+"-mwrap-"+m.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.ButtonBase().Key(keyPrefix+"-mopt-"+m.ID).Label(dispLabel).Style(
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(9), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+							s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+						).OnClick(func() {
+							eff := m.DefaultEffort
+							if matched && matchedEffort != "" {
+								eff = matchedEffort
+							}
+							onPick(m.ID, dispLabel, eff)
+						}).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderBrandIcon(ic, 14, icColor)
+								ui.Text(dispLabel).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true), s.MinWidth(0))
+							})
+							if matched {
+								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success), s.NoShrink(true))
+							}
+						})
+						if len(m.Efforts) > 0 && (matched || query != "") {
+							ui.Row().Style(s.Padding(0, 10, 4, 28), s.Gap(4), s.Wrap(true)).Children(func() {
+								for _, eff := range m.Efforts {
+									e := eff
+									effLbl := a.localizedEffortLabel(e.Level, e.Label)
+									selected := matched && strings.EqualFold(matchedEffort, e.Level)
+									btn := ui.ButtonBase().Key(keyPrefix+"-eff-"+m.ID+"-"+e.Level).Label(effLbl).Style(
+										s.Padding(3, 8), s.Radius(7), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+									).OnClick(func() {
+										targetID := m.ID
+										if e.ModelID != "" {
+											targetID = e.ModelID
+										}
+										onPick(targetID, dispLabel, e.Level)
+									})
+									fg := p.TextSecondary
+									if selected {
+										btn.Style(s.Background(p.PrimaryBg), s.BorderColor(p.PrimaryBg))
+										fg = p.PrimaryText
+									} else {
+										btn.Style(s.Background(p.Surface), s.BorderColor(p.Border), s.Hover(s.Background(p.SurfaceHover)))
+									}
+									btn.Children(func() {
+										ui.Text(effLbl).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(fg))
+									})
+								}
+							})
+						}
+					})
+				}
+				if !found && query != "" {
+					ui.Text(a.t("model.noModelsFound")).Style(s.Padding(8), s.FontSize(12), s.TextColor(p.TextMuted))
+				}
 			})
 		})
 	})
@@ -843,62 +1252,17 @@ func (r *remoteWorkspace) composerTools(p components.Palette, keyPrefix string, 
 
 func (r *remoteWorkspace) modelPickerModal(p components.Palette, keyPrefix, id string, open *ui.Signal[bool]) {
 	a := r.app
-	components.Modal(p, open, 420, a.t("model.pickerTitle"), func() {
-		th := r.details[id]
-		if th == nil {
-			return
-		}
-		var models []core.ModelOption
-		for _, ag := range r.snapshot.Agents {
-			if ag.ID == th.Provider {
-				models = ag.Models
-				break
+	searchSig := ui.NewSignal("")
+	components.Modal(p, open, 440, a.t("model.pickerTitle"), func() {
+		ui.Dynamic(func() {
+			r.content.Get()
+			th := r.details[id]
+			if th == nil {
+				return
 			}
-		}
-		ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				for _, opt := range models {
-					m := opt
-					active := th.ModelID == m.ID
-					bg := s.Transparent
-					if active {
-						bg = p.SurfaceActive
-					}
-					ui.Column().Key(keyPrefix+"-mwrap-"+m.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-						ui.ButtonBase().Key(keyPrefix+"-mopt-"+m.ID).Label(firstNonEmpty(m.Label, m.ID)).Style(
-							s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween),
-							s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
-						).OnClick(func() {
-							r.updateThreadModel(id, m.ID, firstNonEmpty(m.Label, m.ID), m.DefaultEffort)
-							open.Set(false)
-						}).Children(func() {
-							ui.Text(firstNonEmpty(m.Label, m.ID)).Style(s.FontSize(13), s.TextColor(p.Text))
-							if active {
-								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success))
-							}
-						})
-						if active && len(m.Efforts) > 0 {
-							ui.Row().Style(s.Padding(0, 10, 4, 10), s.Gap(4), s.Wrap(true)).Children(func() {
-								for _, eff := range m.Efforts {
-									e := eff
-									selected := strings.EqualFold(th.Effort, e)
-									components.SecondaryButton(p, e, nil).Key(keyPrefix+"-eff-"+m.ID+"-"+e).Style(
-										s.Padding(3, 8),
-										s.Background(func() s.Color {
-											if selected {
-												return p.SurfaceActive
-											}
-											return p.Surface
-										}),
-									).OnClick(func() {
-										r.updateThreadModel(id, m.ID, firstNonEmpty(m.Label, m.ID), e)
-										open.Set(false)
-									})
-								}
-							})
-						}
-					})
-				}
+			r.renderRemoteModelListPanel(p, keyPrefix+"-thmdl", th.Provider, th.ModelID, th.Effort, searchSig, func(modelID, modelLabel, effort string) {
+				r.updateThreadModel(id, modelID, modelLabel, effort)
+				open.Set(false)
 			})
 		})
 	})
@@ -907,138 +1271,375 @@ func (r *remoteWorkspace) modelPickerModal(p components.Palette, keyPrefix, id s
 func (r *remoteWorkspace) modePickerModal(p components.Palette, keyPrefix, id string, open *ui.Signal[bool]) {
 	a := r.app
 	components.Modal(p, open, 380, a.t("chat.permissionMode"), func() {
-		th := r.details[id]
-		if th == nil {
-			return
-		}
-		choices := th.Permissions
-		if len(choices) == 0 {
-			for _, ag := range r.snapshot.Agents {
-				if ag.ID == th.Provider {
-					choices = ag.Permissions
-					break
-				}
+		ui.Dynamic(func() {
+			r.content.Get()
+			th := r.details[id]
+			if th == nil {
+				return
 			}
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			for _, ch := range choices {
-				c := ch
-				active := th.PermissionMode == c.ID
-				bg := s.Transparent
-				if active {
-					bg = p.SurfaceActive
-				}
-				ui.ButtonBase().Key(keyPrefix+"-popt-"+string(c.ID)).Label(c.Label).Style(
-					s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween),
-					s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
-				).OnClick(func() {
-					r.updateThreadPermissionMode(id, string(c.ID))
-					open.Set(false)
-				}).Children(func() {
-					ui.Text(c.Label).Style(s.FontSize(13), s.TextColor(p.Text))
+			choices := r.remotePermissionChoices(th.Provider, th.Permissions)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				for _, ch := range choices {
+					c := ch
+					active := th.PermissionMode == c.ID
+					bg := s.Transparent
 					if active {
-						ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success))
+						bg = p.SurfaceActive
+					}
+					ui.ButtonBase().Key(keyPrefix+"-popt-"+string(c.ID)).Label(c.Label).Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween),
+						s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+					).OnClick(func() {
+						r.updateThreadPermissionMode(id, string(c.ID))
+						open.Set(false)
+					}).Children(func() {
+						ui.Text(c.Label).Style(s.FontSize(13), s.TextColor(p.Text))
+						if active {
+							ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success))
+						}
+					})
+				}
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) newChatRepoPickerModal(p components.Palette, keyPrefix string, open *ui.Signal[bool]) {
+	a := r.app
+	components.Modal(p, open, 440, a.t("picker.selectRepo"), func() {
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			curRepo := r.repo.Get()
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, rp := range r.snapshot.Repos {
+						repo := rp
+						lbl := repoLabel(repo)
+						name := firstNonEmpty(repo.Name, filepath.Base(repo.Path))
+						active := curRepo == lbl
+						bg := s.Transparent
+						if active {
+							bg = p.SurfaceActive
+						}
+						ui.ButtonBase().Key(keyPrefix+"-nrepo-"+lbl).Label(name).Style(
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+							s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+						).OnClick(func() {
+							r.repo.Set(lbl)
+							open.Set(false)
+						}).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Text(name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+								if repo.Path != "" && repo.Path != name {
+									ui.Text(repo.Path).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(11), s.TextColor(p.TextMuted), s.SingleLine(true))
+								}
+							})
+							if active {
+								ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success), s.NoShrink(true))
+							}
+						})
 					}
 				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) newChatBranchPickerModal(p components.Palette, keyPrefix string, open *ui.Signal[bool]) {
+	a := r.app
+	components.Modal(p, open, 400, a.t("picker.selectBranch"), func() {
+		// Keep the custom branch TextField mounted outside the catalog Dynamic so
+		// unrelated snapshot refreshes never steal input focus while typing.
+		components.TextField(p, keyPrefix+"-base", r.branch, a.t("newWorktree.searchBranch")).OnSubmit(func() {
+			open.Set(false)
+		})
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			activeRepo := r.activeSelectedRepo()
+			if activeRepo == nil {
+				return
 			}
+			curBranch := strings.TrimSpace(r.branch.Get())
+			branches := activeRepo.Branches
+			if len(branches) == 0 && strings.TrimSpace(activeRepo.BaseBranch) != "" {
+				branches = []string{activeRepo.BaseBranch}
+			}
+			if len(branches) == 0 {
+				return
+			}
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(200)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, br := range branches {
+						b := br
+						active := curBranch == b || (curBranch == "" && b == activeRepo.BaseBranch)
+						bg := s.Transparent
+						if active {
+							bg = p.SurfaceActive
+						}
+						ui.ButtonBase().Key(keyPrefix+"-nbr-"+b).Label(b).Style(
+							s.Width(s.Fill), s.Padding(7, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween),
+							s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+						).OnClick(func() {
+							r.branch.Set(b)
+							open.Set(false)
+						}).Children(func() {
+							ui.Text(b).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.TextColor(p.Text), s.SingleLine(true))
+							if active {
+								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(p.Success))
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) newChatWorktreePickerModal(p components.Palette, keyPrefix string, open *ui.Signal[bool]) {
+	a := r.app
+	components.Modal(p, open, 460, a.t("picker.selectWorktree"), func() {
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			r.worktreeRev.Get()
+			activeRepo := r.activeSelectedRepo()
+			if activeRepo == nil {
+				return
+			}
+			wts := r.worktrees[activeRepo.ID]
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Text(activeRepo.Name).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
+				components.IconButton(p, a.t("diff.refresh"), icons.refresh, false).Key(keyPrefix + "-wt-refresh").OnClick(func() {
+					r.loadWorktrees(activeRepo.ID)
+				})
+			})
+			if len(wts) == 0 {
+				ui.Text(a.t("remote.noWorktrees")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				return
+			}
+			curWT := r.selectedWorktree.Get()
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, wt := range wts {
+						w := wt
+						active := curWT == w.Path
+						bg := s.Transparent
+						if active {
+							bg = p.SurfaceActive
+						}
+						lbl := firstNonEmpty(w.Branch, filepath.Base(w.Path))
+						ui.ButtonBase().Key(keyPrefix+"-nwt-"+w.Path).Label(lbl).Style(
+							s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+							s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+						).OnClick(func() {
+							r.selectedWorktree.Set(w.Path)
+							open.Set(false)
+						}).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Text(lbl).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(p.Text), s.SingleLine(true))
+								ui.Text(w.Path).Style(s.Font(p.EffectiveMonoFont()), s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
+							})
+							if active {
+								ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(p.Success), s.NoShrink(true))
+							}
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) newChatAgentModelPickerModal(p components.Palette, keyPrefix string, open *ui.Signal[bool]) {
+	a := r.app
+	searchSig := ui.NewSignal("")
+	viewingProvSig := ui.NewSignal("")
+	components.Modal(p, open, 520, a.t("model.pickerTitle"), func() {
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			var enabledAgents []core.AgentInfo
+			for _, ag := range r.snapshot.Agents {
+				if ag.Enabled && ag.Installed {
+					enabledAgents = append(enabledAgents, ag)
+				}
+			}
+			if len(enabledAgents) == 0 {
+				ui.Text(a.t("hosts.noAgent")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				return
+			}
+			activeProv := r.provider.Get()
+			viewProv := viewingProvSig.Get()
+			if viewProv == "" || !slices.ContainsFunc(enabledAgents, func(ag core.AgentInfo) bool { return ag.ID == viewProv }) {
+				viewProv = activeProv
+			}
+			if viewProv == "" || !slices.ContainsFunc(enabledAgents, func(ag core.AgentInfo) bool { return ag.ID == viewProv }) {
+				viewProv = enabledAgents[0].ID
+			}
+			activeModel := ""
+			activeEffort := ""
+			if viewProv == activeProv {
+				activeModel = r.model.Get()
+				activeEffort = r.effortSig().Get()
+			}
+			onPick := func(modelID, _ string, effort string) {
+				r.provider.Set(viewProv)
+				r.model.Set(modelID)
+				r.effortSig().Set(effort)
+				open.Set(false)
+			}
+			if len(enabledAgents) == 1 {
+				r.renderRemoteModelListPanel(p, keyPrefix+"-nmdl", viewProv, activeModel, activeEffort, searchSig, onPick)
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Height(300), s.MinHeight(0), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+				ui.Column().Style(s.Width(150), s.NoShrink(true), s.MinHeight(0), s.Gap(6), s.Padding(2, 6, 2, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(p.BorderSubtle)).Children(func() {
+					ui.Text(a.t("newWorktree.agentLabel")).Style(s.Padding(0, 5), s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(p.TextMuted), s.SingleLine(true))
+					ui.ScrollView().Key(keyPrefix+"-nag-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							for _, ag := range enabledAgents {
+								agentItem := ag
+								name := firstNonEmpty(agentItem.Name, providerDisplayName(Provider(agentItem.ID)))
+								brandGhostButton(p, name+" ›", Provider(agentItem.ID), agentItem.ID == viewProv).
+									Key(keyPrefix+"-nag-"+agentItem.ID).
+									Style(s.Width(s.Fill), s.Justify(s.Start)).
+									OnClick(func() {
+										viewingProvSig.Set(agentItem.ID)
+									})
+							}
+						})
+					})
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(8)).Children(func() {
+					r.renderRemoteModelListPanel(p, keyPrefix+"-nmdl", viewProv, activeModel, activeEffort, searchSig, onPick)
+				})
+			})
+		})
+	})
+}
+
+func (r *remoteWorkspace) newChatModePickerModal(p components.Palette, keyPrefix string, open *ui.Signal[bool]) {
+	a := r.app
+	components.Modal(p, open, 380, a.t("chat.permissionMode"), func() {
+		ui.Dynamic(func() {
+			r.catalog.Get()
+			provID := r.provider.Get()
+			prov := agent.Provider(provID)
+			choices := r.remotePermissionChoices(provID, nil)
+			curMode := agent.NormalizePermissionMode(prov, core.ParsePermissionMode(r.permModeSig().Get()))
+			if strings.TrimSpace(r.permModeSig().Get()) == "" {
+				curMode = agent.DefaultPermissionMode(prov)
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				for _, ch := range choices {
+					c := ch
+					active := curMode == c.ID
+					bg := s.Transparent
+					if active {
+						bg = p.SurfaceActive
+					}
+					ui.ButtonBase().Key(keyPrefix+"-npopt-"+string(c.ID)).Label(c.Label).Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Align(s.Center), s.Justify(s.SpaceBetween),
+						s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(p.SurfaceHover)),
+					).OnClick(func() {
+						r.permModeSig().Set(string(c.ID))
+						open.Set(false)
+					}).Children(func() {
+						ui.Text(c.Label).Style(s.FontSize(13), s.TextColor(p.Text))
+						if active {
+							ui.Icon(icons.check).Style(s.FontSize(13), s.TextColor(p.Success))
+						}
+					})
+				}
+			})
 		})
 	})
 }
 
 func (r *remoteWorkspace) newChat(p components.Palette, keyPrefix string) {
 	a := r.app
-	ui.ScrollView().Key(keyPrefix+"-new").Style(s.Grow(1), s.Width(s.Fill), s.MaxWidth(610), s.Padding(24), s.Gap(14)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(28, 0, 6, 0), s.Gap(16)).Children(func() {
+	draft := r.draft("")
+	ui.ScrollView().Key(keyPrefix+"-new").Style(s.Grow(1), s.Width(s.Fill), s.Padding(32, 24)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			ui.Dynamic(func() {
+				r.catalog.Get()
+				_ = a.sig.locale.Get()
+				curMode := NewSessionMode(r.mode.Get())
+				activeRepo := r.activeSelectedRepo()
+
 				icon, title := icons.chatIcon, "blank.title"
-				switch NewSessionMode(r.mode.Get()) {
+				switch curMode {
 				case NewSessionExistingWorktree:
 					icon, title = icons.branch, "blank.titleExistingWorktree"
 				case NewSessionMainRepo:
-					icon, title = icons.folder, "blank.titleMainRepo"
+					icon = icons.folder
+					if activeRepo != nil && activeRepo.IsMultiRepo() {
+						title = "blank.titleMultiRepo"
+					} else if activeRepo != nil && activeRepo.NonGit {
+						title = "blank.titleFolder"
+					} else {
+						title = "blank.titleMainRepo"
+					}
 				case NewSessionQuick:
 					title = "blank.titleQuickChat"
 				}
-				renderNewChatHeading(p, icon, a.t(title), a.tf("hosts.runOn", map[string]any{"name": r.host.Name}))
-			})
-			ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MaxWidth(s.Percent(100))).Children(func() {
-				components.Segmented(p, r.mode, false, a.t("blank.modeNewWorktree"), a.t("blank.modeExistingWorktree"), a.t("blank.modeMainRepo"), a.t("blank.modeQuickChat"))
-			})
-		})
-		ui.Dynamic(func() {
-			r.catalog.Get()
-			r.worktreeRev.Get()
-			curMode := NewSessionMode(r.mode.Get())
-			if curMode != NewSessionQuick {
-				var names []string
-				var activeRepo *core.Repo
-				for i := range r.snapshot.Repos {
-					rp := r.snapshot.Repos[i]
-					lbl := repoLabel(rp)
-					names = append(names, lbl)
-					if lbl == r.repo.Get() {
-						activeRepo = &rp
-					}
-				}
-				ui.Text(a.t("picker.selectRepo")).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-				ui.Select(r.repo, names).Key(keyPrefix + "-repo").Disabled(len(names) == 0).Style(s.Width(s.Fill))
 
-				if activeRepo != nil && curMode == NewSessionWorktree {
-					if !activeRepo.SupportsWorktrees() {
-						ui.Text(a.t("hosts.unsupported")).Style(s.TextColor(p.TextMuted), s.FontSize(12))
-					} else if activeRepo.IsMultiRepo() {
-						ui.Text(a.tf("newWorktree.multiRepoWorktreeHint", map[string]any{"count": len(activeRepo.SubRepos)})).Style(s.TextColor(p.TextMuted), s.FontSize(12))
-					} else {
-						hint := a.t("picker.selectBranch")
-						if activeRepo.BaseBranch != "" {
-							hint += " · " + activeRepo.BaseBranch
-						}
-						components.TextField(p, keyPrefix+"-base", r.branch, hint)
-					}
-				}
-				if activeRepo != nil && curMode == NewSessionExistingWorktree {
-					wts := r.worktrees[activeRepo.ID]
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						ui.Text(a.t("blank.modeExistingWorktree")).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-						components.IconButton(p, a.t("diff.refresh"), icons.refresh, false).Key(keyPrefix + "-wt-refresh").OnClick(func() {
-							r.loadWorktrees(activeRepo.ID)
-						})
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(580), s.Align(s.Center), s.Padding(28, 0, 12, 0), s.Gap(18)).Children(func() {
+					renderNewChatHeading(p, icon, a.t(title), a.tf("hosts.runOn", map[string]any{"name": r.host.Name}))
+					ui.ScrollView().Scrollbars(false).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.MaxWidth(s.Percent(100))).Children(func() {
+						components.Segmented(p, r.mode, false,
+							a.t("blank.modeNewWorktree"),
+							a.t("blank.modeExistingWorktree"),
+							a.t("blank.modeMainRepo"),
+							a.t("blank.modeQuickChat"),
+						)
 					})
-					if len(wts) == 0 {
-						ui.Text(a.t("remote.noWorktrees")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					} else {
-						opts := make([]string, 0, len(wts))
-						for _, wt := range wts {
-							opts = append(opts, wt.Path)
-						}
-						ui.Select(r.selectedWorktree, opts).Key(keyPrefix + "-wt-select").Style(s.Width(s.Fill))
+
+					if len(r.snapshot.Repos) == 0 && curMode != NewSessionQuick {
+						components.Inset(p).Key(keyPrefix+"-no-repo").Style(s.Width(s.Fill), s.Padding(16), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text(a.t("blank.noRepoTitle")).Style(s.FontSize(14), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
+							ui.Text(a.t("blank.noRepoSubtitle")).Style(s.FontSize(12), s.TextColor(p.TextMuted), s.TextAlign(s.Center))
+						})
 					}
-				}
-			}
-			var providers, models []string
-			for _, ag := range r.snapshot.Agents {
-				if !ag.Enabled || !ag.Installed {
-					continue
-				}
-				providers = append(providers, ag.ID)
-				if ag.ID == r.provider.Get() {
-					for _, m := range ag.Models {
-						if m.ID != "" {
-							models = append(models, m.ID)
-						}
+
+					// 4 clickable suggestion cards matching local New Chat canvas.
+					suggestions := []string{
+						a.t("blank.suggestion1"),
+						a.t("blank.suggestion2"),
+						a.t("blank.suggestion3"),
+						a.t("blank.suggestion4"),
 					}
-				}
-			}
-			ui.Text(a.t("newWorktree.agentLabel")).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-			if len(providers) == 0 {
-				ui.Text(a.t("hosts.noAgent")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				return
-			}
-			ui.Select(r.provider, providers).Key(keyPrefix + "-agent").Style(s.Width(s.Fill))
-			if len(models) > 0 {
-				ui.Text(a.t("model.pickerTitle")).Style(s.FontSize(12), s.TextColor(p.TextSecondary))
-				ui.Combobox(r.model, models).Placeholder(a.t("newWorktree.effortDefault")).Key(keyPrefix + "-model").Style(s.Width(s.Fill))
-			}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+						for i := 0; i < len(suggestions); i += 2 {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+								for j := i; j < i+2 && j < len(suggestions); j++ {
+									sug := suggestions[j]
+									btn := ui.ButtonBase().Key(fmt.Sprintf("%s-sug-%d", keyPrefix, j)).
+										Style(
+											s.Grow(1),
+											s.MinWidth(0),
+											s.Padding(9, 13),
+											s.Radius(12),
+											s.Background(p.Surface),
+											s.BorderWidth(1),
+											s.BorderColor(p.Border),
+											s.Justify(s.Start),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(p.SurfaceMuted), s.BorderColor(p.BorderStrong)),
+											components.HoverTransition,
+											components.PressScale(0.985),
+										).
+										Label(sug)
+									btn.Children(func() {
+										ui.Text(sug).Style(s.FontSize(12), s.TextColor(p.TextSecondary), s.SingleLine(true), s.MinWidth(0))
+									})
+									btn.OnClick(func() {
+										draft.Set(sug)
+									})
+								}
+							})
+						}
+					})
+				})
+			})
 		})
 	})
 }

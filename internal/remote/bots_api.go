@@ -66,9 +66,10 @@ type BotPatchInput struct {
 
 // BotMessageInput posts a user turn to a remote Bot chat, worker, or group.
 type BotMessageInput struct {
-	Text   string `json:"text"`
-	Sender string `json:"sender,omitempty"`
-	Steer  bool   `json:"steer,omitempty"`
+	Text        string                  `json:"text"`
+	Sender      string                  `json:"sender,omitempty"`
+	Steer       bool                    `json:"steer,omitempty"`
+	Attachments []core.AttachmentUpload `json:"attachments,omitempty"`
 }
 
 // BotWorkerInput dispatches a new isolated Git worktree worker on the remote host.
@@ -898,10 +899,22 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var in BotMessageInput
-	if err := decodeJSON(w, r, &in); err != nil || strings.TrimSpace(in.Text) == "" {
-		writeJSONError(w, http.StatusBadRequest, "text is required")
+	if err := decodeJSON(w, r, &in); err != nil || (strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0) {
+		writeJSONError(w, http.StatusBadRequest, "text or attachments required")
 		return
 	}
+	attRoot := filepath.Join(bh.mgr.Store().BotDir(b.Slug), "attachments")
+	staged, cleanup, stageErr := core.StageAttachments(attRoot, in.Attachments)
+	if stageErr != nil {
+		writeJSONError(w, http.StatusBadRequest, stageErr.Error())
+		return
+	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			cleanup()
+		}
+	}()
 	sender := strings.TrimSpace(in.Sender)
 	if sender == "" {
 		if strings.TrimSpace(dev.Name) != "" {
@@ -955,18 +968,20 @@ func (s *Server) handleSendBotChatMessage(w http.ResponseWriter, r *http.Request
 	runKey := "chat:" + b.ID + ":" + chatID
 	if bh.runner != nil && bh.isRunActiveAny(r.Context(), s.engine, runKey) {
 		if !in.Steer {
-			qm, pos := bh.enqueue(runKey, text, sender)
+			accepted = true
+			qm, pos := bh.enqueueWithAttachments(runKey, text, sender, staged)
 			writeJSON(w, http.StatusAccepted, map[string]any{"queued": qm, "position": pos})
 			return
 		}
 		bh.cancelRunAny(r.Context(), s.engine, runKey)
 	}
 
-	msg, err := bh.startChatTurn(b, chatID, sender, text)
+	msg, err := bh.startChatTurnWithAttachments(b, chatID, sender, text, staged)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	accepted = true
 	writeJSON(w, http.StatusAccepted, map[string]any{"message": wireBotMessage{BotMessage: msg, Streaming: msg.Streaming}})
 }
 

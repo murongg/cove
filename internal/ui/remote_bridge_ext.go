@@ -415,6 +415,17 @@ func (d *desktopRemoteAdapter) UpdateHostSettings(ctx context.Context, in core.H
 }
 
 func (d *desktopRemoteAdapter) HostAgents(ctx context.Context) ([]core.HostAgentStatus, error) {
+	var repoDirs []string
+	if err := d.app.runOnUISync(ctx, false, func() {
+		for _, r := range d.app.Repos {
+			if !r.IsDemo && strings.TrimSpace(r.Path) != "" {
+				repoDirs = append(repoDirs, expandHome(r.Path))
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+	fastModels := core.DiscoverAllFastModels(repoDirs)
 	var snap core.Snapshot
 	type updateInfo struct {
 		cur, latest string
@@ -422,7 +433,7 @@ func (d *desktopRemoteAdapter) HostAgents(ctx context.Context) ([]core.HostAgent
 	}
 	updates := map[Provider]updateInfo{}
 	if err := d.app.runOnUISync(ctx, false, func() {
-		snap = d.buildSnapshotLocked(false)
+		snap = d.buildSnapshotLocked(false, fastModels)
 		for k, v := range d.app.AgentUpdates {
 			if v == nil {
 				continue

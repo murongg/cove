@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"cove/internal/agent"
 	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
@@ -18,34 +19,34 @@ import (
 // Keep host data entirely out of App.Threads. Those objects are persisted,
 // scanned for worktrees, offered to local terminals and served to paired devices.
 type remoteWorkspace struct {
-	app                              *App
-	host                             remote.Host
-	ctx                              context.Context
-	cancel                           context.CancelFunc
-	snapshot                         core.Snapshot
-	runningCount                     int
-	details                          map[string]*core.Thread
-	drafts                           map[string]*ui.Signal[string]
-	quoted                           map[string][]string
-	attachments                      map[string][]Attachment
-	questions                        map[string]*QuestionCardState
-	online, busy, started            bool
-	problem                          string
-	tabs                             []string
-	active, second                   string
-	split, diff                      bool
-	hidden                           *ui.Signal[bool]
-	files                            []core.DiffFile
-	loadingDiff                      bool
-	diffRequest                      int
-	layout, content, status, changes *ui.Signal[int]
-	query                            *ui.Signal[string]
-	mode, filter                     *ui.Signal[int]
-	folded                           map[string]bool
-	sidebarRev                       *ui.Signal[int]
-	repo, provider, model, branch    *ui.Signal[string]
-	selectedWorktree                 *ui.Signal[string]
-	catalog                          *ui.Signal[int]
+	app                                             *App
+	host                                            remote.Host
+	ctx                                             context.Context
+	cancel                                          context.CancelFunc
+	snapshot                                        core.Snapshot
+	runningCount                                    int
+	details                                         map[string]*core.Thread
+	drafts                                          map[string]*ui.Signal[string]
+	quoted                                          map[string][]string
+	attachments                                     map[string][]Attachment
+	questions                                       map[string]*QuestionCardState
+	online, busy, started                           bool
+	problem                                         string
+	tabs                                            []string
+	active, second                                  string
+	split, diff                                     bool
+	hidden                                          *ui.Signal[bool]
+	files                                           []core.DiffFile
+	loadingDiff                                     bool
+	diffRequest                                     int
+	layout, content, status, changes                *ui.Signal[int]
+	query                                           *ui.Signal[string]
+	mode, filter                                    *ui.Signal[int]
+	folded                                          map[string]bool
+	sidebarRev                                      *ui.Signal[int]
+	repo, provider, model, effort, permMode, branch *ui.Signal[string]
+	selectedWorktree                                *ui.Signal[string]
+	catalog                                         *ui.Signal[int]
 
 	// Device identity, scopes, and multi-client control leases.
 	me               remote.PublicDevice
@@ -192,6 +193,8 @@ func (a *App) ensureRemoteSession(h remote.Host) *remoteWorkspace {
 			repo:             ui.NewSignal(""),
 			provider:         ui.NewSignal(""),
 			model:            ui.NewSignal(""),
+			effort:           ui.NewSignal(""),
+			permMode:         ui.NewSignal(""),
 			branch:           ui.NewSignal(""),
 			selectedWorktree: ui.NewSignal(""),
 			controllers:      make(map[string]remote.ThreadController),
@@ -915,6 +918,72 @@ func (r *remoteWorkspace) sendWithForce(id string, force bool) {
 	})
 }
 
+func (r *remoteWorkspace) effortSig() *ui.Signal[string] {
+	if r.effort == nil {
+		r.effort = ui.NewSignal("")
+	}
+	return r.effort
+}
+
+func (r *remoteWorkspace) permModeSig() *ui.Signal[string] {
+	if r.permMode == nil {
+		r.permMode = ui.NewSignal("")
+	}
+	return r.permMode
+}
+
+func (r *remoteWorkspace) remoteAgentInfo(providerID string) *core.AgentInfo {
+	for i := range r.snapshot.Agents {
+		if r.snapshot.Agents[i].ID == providerID {
+			return &r.snapshot.Agents[i]
+		}
+	}
+	return nil
+}
+
+func (r *remoteWorkspace) remoteModelChoices(providerID string) []agent.ModelChoice {
+	prov := Provider(providerID)
+	if ag := r.remoteAgentInfo(providerID); ag != nil && len(ag.Models) > 0 {
+		return modelChoicesFromRemote(prov, ag.Models)
+	}
+	return agent.DefaultModels(agent.Provider(prov))
+}
+
+func (r *remoteWorkspace) remotePermissionChoices(providerID string, threadPerms []core.PermissionOption) []core.PermissionOption {
+	if len(threadPerms) > 0 {
+		return threadPerms
+	}
+	if ag := r.remoteAgentInfo(providerID); ag != nil && len(ag.Permissions) > 0 {
+		return ag.Permissions
+	}
+	return core.ConvertPermissionChoices(agent.Provider(providerID), r.app.t)
+}
+
+func (r *remoteWorkspace) remoteModelDisplayLabel(providerID, modelID, effort string, compact bool) string {
+	prov := Provider(providerID)
+	name := providerDisplayName(prov)
+	if ag := r.remoteAgentInfo(providerID); ag != nil && strings.TrimSpace(ag.Name) != "" {
+		name = ag.Name
+	}
+	if strings.TrimSpace(modelID) == "" {
+		return name
+	}
+	baseLbl, effLbl := r.app.modelDisplayLabelFromChoices(r.remoteModelChoices(providerID), modelID, effort)
+	if baseLbl == "" {
+		baseLbl = modelID
+	}
+	if compact {
+		if effLbl != "" {
+			return baseLbl + " · " + effLbl
+		}
+		return baseLbl
+	}
+	if effLbl != "" {
+		return name + " · " + baseLbl + " · " + effLbl
+	}
+	return name + " · " + baseLbl
+}
+
 func (r *remoteWorkspace) creation() (core.CreateThreadInput, bool) {
 	in := core.CreateThreadInput{Provider: r.provider.Peek()}
 	switch NewSessionMode(r.mode.Peek()) {
@@ -936,8 +1005,23 @@ func (r *remoteWorkspace) creation() (core.CreateThreadInput, bool) {
 	if !slices.ContainsFunc(r.snapshot.Agents, func(ag core.AgentInfo) bool { return ag.ID == in.Provider && ag.Enabled && ag.Installed }) {
 		return in, false
 	}
-	if model := r.model.Peek(); model != "" {
+	if model := strings.TrimSpace(r.model.Peek()); model != "" {
 		in.ModelID = &model
+		in.ModelLabel = model
+		if ag := r.remoteAgentInfo(in.Provider); ag != nil {
+			for _, m := range ag.Models {
+				if m.ID == model && strings.TrimSpace(m.Label) != "" {
+					in.ModelLabel = m.Label
+					break
+				}
+			}
+		}
+	}
+	if r.effort != nil {
+		in.Effort = strings.TrimSpace(r.effort.Peek())
+	}
+	if r.permMode != nil {
+		in.PermissionMode = strings.TrimSpace(r.permMode.Peek())
 	}
 	if in.WorkspaceMode == "quick" {
 		return in, true

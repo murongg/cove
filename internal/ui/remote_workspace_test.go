@@ -216,7 +216,7 @@ func TestRemoteWorkspace(t *testing.T) {
 			tester.Advance(300 * time.Millisecond)
 			r.draft("").Set("Do sample")
 			tester.Frame()
-			click(app.t("blank.startShort"))
+			click(app.t("blank.startWorktree"))
 			frameUntil(t, tester, "create worktree", func() bool { return created.Load() && r.active == "new" && len(r.snapshot.Threads) == 2 })
 			tester.Key(ui.Cmd, ui.KeyBackslash)
 			tester.Frame()
@@ -413,7 +413,11 @@ func TestRemoteCreationFocusDuringUpdates(t *testing.T) {
 	snap := core.Snapshot{Repos: []core.Repo{{ID: "repo", Name: "Example"}}}
 	r.applySnapshot(snap)
 	tester.Frame()
-	if err := tester.Focus(a.t("picker.selectBranch")); err != nil {
+	if err := tester.Click(a.t("picker.selectBranch") + " ▾"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(250 * time.Millisecond)
+	if err := tester.Focus(a.t("newWorktree.searchBranch")); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("sample")

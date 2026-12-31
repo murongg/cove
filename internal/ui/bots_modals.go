@@ -86,6 +86,26 @@ func remoteBotAgentsFromCatalog(catalog []core.AgentInfo) []modelOption {
 	return out
 }
 
+func inferRemoteModelIconKind(prov Provider, modelID, label string) string {
+	low := strings.ToLower(modelID + " " + label)
+	switch {
+	case strings.Contains(low, "claude"):
+		return "claude"
+	case strings.Contains(low, "gemini"):
+		return "gemini"
+	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.HasPrefix(low, "o3") || strings.Contains(low, "/o3") || strings.Contains(low, "/o4"):
+		return "codex"
+	case strings.Contains(low, "glm") || strings.Contains(low, "zcode"):
+		return "zcode"
+	case strings.Contains(low, "kimi") || strings.Contains(low, "moonshot"):
+		return "kimi"
+	case strings.Contains(low, "droid") || strings.Contains(low, "factory"):
+		return "droid"
+	default:
+		return string(prov)
+	}
+}
+
 func modelChoicesFromRemote(prov Provider, opts []core.ModelOption) []agent.ModelChoice {
 	if len(opts) == 0 {
 		return nil
@@ -101,6 +121,7 @@ func modelChoicesFromRemote(prov Provider, opts []core.ModelOption) []agent.Mode
 			ID:            m.ID,
 			Label:         m.Label,
 			DefaultEffort: m.DefaultEffort,
+			IconKind:      inferRemoteModelIconKind(prov, m.ID, m.Label),
 		}
 		if ch.Label == "" && ch.ID != "" {
 			ch.Label = ch.ID
@@ -109,7 +130,7 @@ func modelChoicesFromRemote(prov Provider, opts []core.ModelOption) []agent.Mode
 			ch.Efforts = make([]agent.EffortOption, 0, len(m.Efforts))
 			for _, lvl := range m.Efforts {
 				if strings.TrimSpace(lvl) != "" {
-					ch.Efforts = append(ch.Efforts, agent.EffortOption{Level: lvl, Label: lvl})
+					ch.Efforts = append(ch.Efforts, agent.EffortOption{Level: lvl, Label: agent.EffortDisplayLabel(lvl)})
 				}
 			}
 		}

@@ -192,12 +192,13 @@ func RunServeCLI(args []string, version string) error {
 	runner := agent.NewExecRunner()
 	runner.SetPreventSleep(prefs.PreventSleep)
 	host, err := startResident(core.Options{
-		PrefsPath:     prefsPath,
-		HostName:      *hostName,
-		TailscaleHost: advHost,
-		Version:       version,
-		HookPort:      *hookPort,
-		Notifier:      notifier,
+		PrefsPath:         prefsPath,
+		HostName:          *hostName,
+		TailscaleHost:     advHost,
+		Version:           version,
+		HookPort:          *hookPort,
+		Notifier:          notifier,
+		EnableModelProbes: true,
 	}, auth, runner, lock, startup{botsDesktopOnly: !prefs.BotsResidentOn(), threads: prefs.Threads, addr: *addr, manual: !auto, repos: repos, settings: settings})
 	if err != nil {
 		return fmt.Errorf("init cove core engine: %w", err)
