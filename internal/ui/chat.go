@@ -1657,7 +1657,8 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 					if !ready {
 						ui.Text(a.t("settings.agents.zcodeModelUnavailable")).Style(style.FontSize(12), style.TextColor(pal.Warning))
 					}
-					modelLabel := a.composerModelLabel(model.Provider, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
+					blankWorkDir := workspaceDir(effectiveMode, repo)
+					modelLabel := a.composerModelLabelForWorkspace(model.Provider, blankWorkDir, selectedModelID, selectedEffort, compact) + a.speedSuffix(tab.NewServiceTier)
 					startLabel := a.t("blank.startWorktree")
 					switch effectiveMode {
 					case NewSessionExistingWorktree:
@@ -4603,7 +4604,7 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 										a.markChat()
 									})
 								})
-								modelLbl := a.composerModelLabel(prov, model, effort, compact) + a.speedSuffix(*tab.composerTier(t))
+								modelLbl := a.composerModelLabelForWorkspace(prov, expandHome(t.WorktreePath), model, effort, compact) + a.speedSuffix(*tab.composerTier(t))
 								modelWrap := ui.Box().Key("comp-mdl-" + tab.ID)
 								modelWrap.Children(func() {
 									active := a.ModelPicker.Open && a.ModelPicker.TabID == tab.ID

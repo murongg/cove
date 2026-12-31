@@ -32,6 +32,7 @@ type ModelChoice struct {
 	ConfiguredTier  string
 	ID              string         // Base or default CLI model ID
 	Label           string         // Clean display name (e.g. "Gemini 4 Neon", "Claude Opus 5.5")
+	Description     string         // Optional secondary description (e.g. Claude modelPicker.options)
 	SourceLabelKey  string         // Localized service label for provider-qualified models.
 	SourceName      string         // Provider display name when needed to distinguish services.
 	BareID          string         // Unqualified model ID that resolves to this choice.
@@ -238,28 +239,42 @@ func fetchClaudeModels(workDir string) ([]ModelChoice, error) {
 		paths = append(paths, filepath.Join(projectConfig, "settings.local.json"), filepath.Join(projectConfig, "settings.json"))
 	}
 	paths = append(paths, filepath.Join(cfgDir, "settings.json"))
-	var parsed []ModelChoice
+	var docs []claudeModelSettings
 	var allowed []string
 	var hasAllowlist bool
+	var replaceBuiltIn bool
+	var replaceBuiltInSet bool
 	var userErr error
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err == nil {
 			var settings claudeModelSettings
 			if json.Unmarshal(raw, &settings) == nil {
-				parsed = append(parsed, settings.models()...)
+				docs = append(docs, settings)
 				if settings.AvailableModels != nil {
 					hasAllowlist = true
 					allowed = append(allowed, settings.AvailableModels...)
+				}
+				if !replaceBuiltInSet && settings.ModelPicker != nil && settings.ModelPicker.ReplaceBuiltInOptions != nil {
+					replaceBuiltIn = *settings.ModelPicker.ReplaceBuiltInOptions
+					replaceBuiltInSet = true
 				}
 			}
 		}
 		userErr = err
 	}
-	if len(parsed) == 0 && !hasAllowlist {
+	parsed := claudeSettingsModels(docs)
+	if len(parsed) == 0 && !hasAllowlist && !replaceBuiltIn {
 		return nil, userErr
 	}
-	models := mergeModelChoices(ProviderClaude, "claude", parsed)
+	var models []ModelChoice
+	if replaceBuiltIn {
+		models = make([]ModelChoice, 0, len(parsed)+1)
+		models = append(models, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "claude"})
+		models = append(models, parsed...)
+	} else {
+		models = mergeClaudeModelChoices(parsed)
+	}
 	if hasAllowlist {
 		// The local settings lists merge across scopes. Claude enforces managed settings itself.
 		models = slices.DeleteFunc(models, func(model ModelChoice) bool {
@@ -267,6 +282,31 @@ func fetchClaudeModels(workDir string) ([]ModelChoice, error) {
 		})
 	}
 	return models, nil
+}
+
+func mergeClaudeModelChoices(parsed []ModelChoice) []ModelChoice {
+	defaults := DefaultModels(ProviderClaude)
+	out := make([]ModelChoice, 0, len(parsed)+len(defaults))
+	out = append(out, ModelChoice{ID: "", Label: "Default (CLI)", IconKind: "claude"})
+	seen := map[string]bool{"": true}
+	seenLower := map[string]bool{"": true}
+	for _, m := range parsed {
+		if m.ID == "" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		seenLower[strings.ToLower(m.ID)] = true
+		out = append(out, m)
+	}
+	for _, m := range defaults {
+		if seen[m.ID] || seenLower[strings.ToLower(m.ID)] {
+			continue
+		}
+		seen[m.ID] = true
+		seenLower[strings.ToLower(m.ID)] = true
+		out = append(out, m)
+	}
+	return out
 }
 
 func claudeModelAllowed(id string, allowed []string) bool {
@@ -292,26 +332,79 @@ func claudeFamilyAlias(id string) bool {
 	return false
 }
 
-type claudeModelSettings struct {
-	Model           string            `json:"model"`
-	AvailableModels []string          `json:"availableModels"`
-	Env             map[string]string `json:"env"`
+func claudeOptionEfforts(id, behavesAs string) []EffortOption {
+	target := strings.ToLower(strings.TrimSpace(behavesAs))
+	if target == "" {
+		target = strings.ToLower(strings.TrimSpace(id))
+	}
+	if target == "haiku" || strings.Contains(target, "haiku") {
+		return standardEfforts(false)
+	}
+	return claudeEfforts(true)
 }
 
-// ParseClaudeSettingsModels extracts custom model IDs configured in Claude
-// Code's settings.json (`model`, `availableModels`, and `env.ANTHROPIC_MODEL`).
+type claudeModelSettings struct {
+	Model           string                   `json:"model"`
+	AvailableModels []string                 `json:"availableModels"`
+	Env             map[string]string        `json:"env"`
+	ModelPicker     *claudeModelPickerConfig `json:"modelPicker"`
+}
+
+type claudeModelPickerConfig struct {
+	ReplaceBuiltInOptions *bool                     `json:"replaceBuiltInOptions"`
+	Options               []claudeModelPickerOption `json:"options"`
+}
+
+type claudeModelPickerOption struct {
+	Model       string `json:"model"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	BehavesAs   string `json:"behavesAs"`
+}
+
+// ParseClaudeSettingsModels extracts custom model choices configured in Claude
+// Code's settings.json (`modelPicker.options`, `model`, `availableModels`, and
+// `env.ANTHROPIC_*_MODEL`).
 func ParseClaudeSettingsModels(raw []byte) []ModelChoice {
 	var doc claudeModelSettings
 	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
-	return doc.models()
+	return claudeSettingsModels([]claudeModelSettings{doc})
 }
 
-func (doc claudeModelSettings) models() []ModelChoice {
+// claudeSettingsModels merges settings scopes in precedence order
+// (settings.local.json > .claude/settings.json > ~/.claude/settings.json).
+// Explicit modelPicker.options are collected before raw model/env/allowlist IDs
+// so configured labels, descriptions, and picker ordering are never clobbered
+// by raw IDs from the same or higher scope.
+func claudeSettingsModels(docs []claudeModelSettings) []ModelChoice {
 	seen := map[string]bool{}
 	var out []ModelChoice
-	add := func(id string) {
+	for _, doc := range docs {
+		if doc.ModelPicker == nil {
+			continue
+		}
+		for _, opt := range doc.ModelPicker.Options {
+			id := strings.TrimSpace(opt.Model)
+			if id == "" || seen[id] {
+				continue
+			}
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				label = id
+			}
+			seen[id] = true
+			out = append(out, ModelChoice{
+				ID:          id,
+				Label:       label,
+				Description: strings.TrimSpace(opt.Description),
+				IconKind:    inferIconKindWithFallback(id, label, "claude"),
+				Efforts:     claudeOptionEfforts(id, opt.BehavesAs),
+			})
+		}
+	}
+	addRaw := func(id string) {
 		id = strings.TrimSpace(id)
 		if id == "" || seen[id] {
 			return
@@ -325,18 +418,20 @@ func (doc claudeModelSettings) models() []ModelChoice {
 			ID:       id,
 			Label:    id,
 			IconKind: inferIconKindWithFallback(id, id, "claude"),
-			Efforts:  claudeEfforts(true),
+			Efforts:  claudeOptionEfforts(id, ""),
 		})
 	}
-	add(doc.Model)
-	if doc.Env != nil {
-		add(doc.Env["ANTHROPIC_MODEL"])
-		add(doc.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"])
-		add(doc.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"])
-		add(doc.Env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
-	}
-	for _, m := range doc.AvailableModels {
-		add(m)
+	for _, doc := range docs {
+		addRaw(doc.Model)
+		if doc.Env != nil {
+			addRaw(doc.Env["ANTHROPIC_MODEL"])
+			addRaw(doc.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"])
+			addRaw(doc.Env["ANTHROPIC_DEFAULT_SONNET_MODEL"])
+			addRaw(doc.Env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+		}
+		for _, m := range doc.AvailableModels {
+			addRaw(m)
+		}
 	}
 	return out
 }

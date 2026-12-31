@@ -193,6 +193,7 @@ type Approval struct {
 type ModelOption struct {
 	ID            string   `json:"id"`
 	Label         string   `json:"label"`
+	Description   string   `json:"description,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	Efforts       []string `json:"efforts,omitempty"`
 }

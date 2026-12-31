@@ -100,6 +100,7 @@ func modelChoicesFromRemote(prov Provider, opts []core.ModelOption) []agent.Mode
 		ch := agent.ModelChoice{
 			ID:            m.ID,
 			Label:         m.Label,
+			Description:   m.Description,
 			DefaultEffort: m.DefaultEffort,
 		}
 		if ch.Label == "" && ch.ID != "" {

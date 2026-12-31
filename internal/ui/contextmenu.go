@@ -744,7 +744,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 					return
 				}
 
-				summaryModel := a.composerModelLabel(prov, a.NewWorktree.ModelID, a.NewWorktree.Effort, false) + a.speedSuffix(a.NewWorktree.ServiceTier)
+				summaryModel := a.composerModelLabelForWorkspace(prov, expandHome(repo.Path), a.NewWorktree.ModelID, a.NewWorktree.Effort, false) + a.speedSuffix(a.NewWorktree.ServiceTier)
 				agAttrs := []s.Attr{
 					s.Width(s.Fill),
 					s.Padding(8, 11),
@@ -1116,7 +1116,7 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 								for _, ch := range choices {
 									choice := ch
 									lbl, _ := a.modelChoiceLabel(choice)
-									if mq != "" && !strings.Contains(strings.ToLower(lbl), mq) && !strings.Contains(strings.ToLower(choice.ID), mq) {
+									if mq != "" && !strings.Contains(strings.ToLower(lbl), mq) && !strings.Contains(strings.ToLower(choice.ID), mq) && !strings.Contains(strings.ToLower(choice.Description), mq) {
 										continue
 									}
 									matched, _ := choice.MatchesModel(a.NewWorktree.ModelID, a.NewWorktree.Effort)
@@ -1148,7 +1148,14 @@ func (a *App) renderNewWorktreeModal(pal components.Palette) {
 									row.Children(func() {
 										ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 											renderBrandIcon(ic, 14, icColor)
-											ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+											if desc := strings.TrimSpace(choice.Description); desc != "" {
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+													ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+													ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+												})
+											} else {
+												ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0))
+											}
 										})
 										if matched {
 											ui.Icon(icons.check).Style(s.FontSize(12), s.TextColor(pal.Text))

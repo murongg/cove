@@ -524,6 +524,91 @@ func TestClaudeModelPickerReadsProjectSettings(t *testing.T) {
 	}
 }
 
+func TestClaudeModelPickerOptionsAndReplaceBuiltIn(t *testing.T) {
+	mockCLIPath(t, ProviderClaude)
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			userConfig := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", userConfig)
+			if err := os.WriteFile(filepath.Join(userConfig, "settings.json"), []byte(`{
+				"modelPicker": {
+					"replaceBuiltInOptions": true,
+					"options": [
+						{"model": "gateway/very-long-model-id-v1", "label": "Fast Custom", "description": "Low-latency gateway model", "behavesAs": "haiku"}
+					]
+				}
+			}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			projectConfig := filepath.Join(workspace, ".claude")
+			if err := os.MkdirAll(projectConfig, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(projectConfig, "settings.local.json"), []byte(`{
+				"modelPicker": {
+					"options": [
+						{"model": "gateway/project-model-id", "label": "Repo Model", "description": "Workspace-specific override", "behavesAs": "opus"}
+					]
+				}
+			}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			app, tester := newHeadlessApp(dark, "en")
+			defer app.Close()
+			app.RefreshCLIStatus()
+			thread := app.activeThread()
+			thread.Provider, thread.ModelID, thread.WorktreePath = ProviderClaude, "", workspace
+			app.Sync()
+			tester.Frame()
+
+			if err := tester.Click("Claude ▾"); err != nil {
+				t.Fatal(err)
+			}
+			frameUntil(t, tester, "Claude modelPicker options", func() bool {
+				return tester.HasText("Repo Model") && tester.HasText("Fast Custom")
+			})
+			if !tester.HasText("Workspace-specific override") || !tester.HasText("Low-latency gateway model") {
+				t.Fatal("expected modelPicker option descriptions to render in picker")
+			}
+			if !tester.HasText(app.t("model.default")) {
+				t.Fatal("expected Default (CLI) entry to remain available")
+			}
+			for _, builtIn := range []string{"Claude Opus", "Claude Sonnet", "Claude Fable", "Claude Haiku"} {
+				if tester.HasText(builtIn) {
+					t.Fatalf("replaceBuiltInOptions=true should hide built-in %q", builtIn)
+				}
+			}
+			if tester.HasText("gateway/project-model-id") {
+				t.Fatal("picker should show configured label instead of raw model ID")
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				tester.Advance(260 * time.Millisecond)
+				savePNG(t, filepath.Join(dir, "claude-model-picker-"+name+".png"), tester.Image())
+			}
+
+			if err := tester.Click("Repo Model"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(260 * time.Millisecond)
+			if thread.ModelID != "gateway/project-model-id" {
+				t.Fatalf("selected modelID = %q, want gateway/project-model-id", thread.ModelID)
+			}
+			if got := app.composerModelLabelForWorkspace(ProviderClaude, workspace, thread.ModelID, "", false); got != "Claude · Repo Model" {
+				t.Fatalf("composerModelLabel(normal) = %q, want %q", got, "Claude · Repo Model")
+			}
+			if got := app.composerModelLabelForWorkspace(ProviderClaude, workspace, thread.ModelID, "", true); got != "Repo Model" {
+				t.Fatalf("composerModelLabel(compact) = %q, want %q", got, "Repo Model")
+			}
+		})
+	}
+}
+
 func TestCodexModelPickerUsesAppServerCatalog(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX shell launcher")

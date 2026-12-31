@@ -216,7 +216,11 @@ func (a *App) modelChoiceLabel(ch agent.ModelChoice) (label, source string) {
 }
 
 func (a *App) modelDisplayLabel(p Provider, modelID, effort string) (baseLabel, effortLabel string) {
-	return a.modelDisplayLabelFromChoices(a.modelsForProvider(p), modelID, effort)
+	return a.modelDisplayLabelForWorkspace(p, "", modelID, effort)
+}
+
+func (a *App) modelDisplayLabelForWorkspace(p Provider, workDir, modelID, effort string) (baseLabel, effortLabel string) {
+	return a.modelDisplayLabelFromChoices(a.modelsForWorkspace(p, workDir), modelID, effort)
 }
 
 func (a *App) modelDisplayLabelFromChoices(choices []agent.ModelChoice, modelID, effort string) (baseLabel, effortLabel string) {
@@ -241,11 +245,15 @@ func (a *App) modelDisplayLabelFromChoices(choices []agent.ModelChoice, modelID,
 // composerModelLabel formats the concise pill label shown on the composer bar,
 // e.g. "Claude", "Claude Opus · High", or "Gemini 4 Neon · High".
 func (a *App) composerModelLabel(p Provider, modelID, effort string, compact bool) string {
+	return a.composerModelLabelForWorkspace(p, "", modelID, effort, compact)
+}
+
+func (a *App) composerModelLabelForWorkspace(p Provider, workDir, modelID, effort string, compact bool) string {
 	provName := providerDisplayName(p)
 	if compact {
 		if strings.TrimSpace(modelID) != "" {
-			if p == ProviderPi {
-				baseLbl, _ := a.modelDisplayLabel(p, modelID, effort)
+			if p == ProviderPi || p == ProviderClaude {
+				baseLbl, _ := a.modelDisplayLabelForWorkspace(p, workDir, modelID, effort)
 				return truncateRunes(baseLbl, 12)
 			}
 			if p == ProviderZCode {
@@ -260,7 +268,7 @@ func (a *App) composerModelLabel(p Provider, modelID, effort string, compact boo
 	if strings.TrimSpace(modelID) == "" {
 		return provName
 	}
-	baseLbl, effLbl := a.modelDisplayLabel(p, modelID, effort)
+	baseLbl, effLbl := a.modelDisplayLabelForWorkspace(p, workDir, modelID, effort)
 	if p == ProviderZCode && effLbl == "" {
 		// Fall back to the bare model name when the provider catalog has not
 		// loaded yet (or on WSL) so long provider::model IDs are not truncated
@@ -1028,7 +1036,7 @@ func (a *App) applyPickedModel(prov Provider, modelID, effort string) {
 			}
 			th.setModelID(modelID)
 			th.Effort = effort
-			th.ModelLabel = a.composerModelLabel(prov, modelID, effort, false)
+			th.ModelLabel = a.composerModelLabelForWorkspace(prov, expandHome(th.WorktreePath), modelID, effort, false)
 			a.rememberModelSelection(prov, modelID, effort, false)
 		}
 	}
@@ -1318,7 +1326,7 @@ func (a *App) renderModelPickerPopover(pal components.Palette) {
 						})
 						components.MenuDivider(pal)
 					}
-					listHeight := modelListHeight(len(choices), showAgents)
+					listHeight := modelListHeight(choices, showAgents)
 					a.renderModelChoiceList(pal, "mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 						a.applyPickedModel(viewingProv, modelID, effort)
 					})
@@ -1475,7 +1483,7 @@ func (a *App) renderSettingsModelPickerPopoverContent(pal components.Palette, wi
 			a.closeModelPicker()
 		})
 
-		listH := min(float32(230), float32(len(choices)*35+max(0, len(choices)-1)*2))
+		listH := estimatedModelListHeight(choices, 230)
 		estH := float32(114) + listH
 		rawY := anchor.Y + anchor.H + gap
 		if winBounds.H > 0 && rawY+estH+pad > winBounds.H && anchor.Y >= estH+gap+pad {
@@ -1791,7 +1799,7 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 						})
 						components.MenuDivider(pal)
 
-						listHeight := modelListHeight(len(choices), showAgents)
+						listHeight := modelListHeight(choices, showAgents)
 						a.renderModelChoiceList(pal, "bot-mdl-", viewingProv, choices, activeProv, activeModelID, activeEffort, py, listHeight, func(modelID, effort string) {
 							applyBotModel(viewingProv, modelID, effort, "", true)
 						})
@@ -1851,12 +1859,27 @@ func (a *App) renderBotModelPickerPopoverContent(pal components.Palette, winBoun
 	})
 }
 
+func estimatedModelListHeight(choices []agent.ModelChoice, maxH float32) float32 {
+	var h float32
+	for i, ch := range choices {
+		if i > 0 {
+			h += 2
+		}
+		if strings.TrimSpace(ch.Description) != "" {
+			h += 50
+		} else {
+			h += 35
+		}
+	}
+	return min(maxH, h)
+}
+
 // Reserve the unfiltered height so typing cannot move a bottom-anchored picker.
-func modelListHeight(count int, showAgents bool) s.Attr {
+func modelListHeight(choices []agent.ModelChoice, showAgents bool) s.Attr {
 	if showAgents {
 		return s.Of(s.Grow(1), s.MinHeight(0))
 	}
-	return s.Height(min(210, float32(count*37)))
+	return s.Height(estimatedModelListHeight(choices, 210))
 }
 
 func (a *App) renderModelChoiceList(
@@ -1877,7 +1900,7 @@ func (a *App) renderModelChoiceList(
 			// Keep original catalog indices: the effort submenu reads the full catalog.
 			for i, ch := range choices {
 				rowLabel, source := a.modelChoiceLabel(ch)
-				if query != "" && !strings.Contains(strings.ToLower(rowLabel), query) && !strings.Contains(strings.ToLower(ch.ID), query) {
+				if query != "" && !strings.Contains(strings.ToLower(rowLabel), query) && !strings.Contains(strings.ToLower(ch.ID), query) && !strings.Contains(strings.ToLower(ch.Description), query) {
 					continue
 				}
 				found = true
@@ -1966,9 +1989,21 @@ func (a *App) renderModelChoiceList(
 				row.Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 						renderBrandIcon(ic, 14, icColor)
-						ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
-						if inlineEffort != "" {
-							ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+						if desc := strings.TrimSpace(choice.Description); desc != "" {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+								ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+									ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+									if inlineEffort != "" {
+										ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+									}
+								})
+								ui.Text(desc).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+							})
+						} else {
+							ui.Text(label).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
+							if inlineEffort != "" {
+								ui.Text(inlineEffort).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.NoShrink(true))
+							}
 						}
 					})
 					if source != "" {
