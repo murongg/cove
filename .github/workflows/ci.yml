@@ -41,6 +41,7 @@ jobs:
           cache: true
 
       - name: Check formatting
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           unformatted="$(gofmt -l .)"
