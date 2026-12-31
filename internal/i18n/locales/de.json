@@ -351,6 +351,8 @@
   "chat.questionProgress": "{answered} / {total} beantwortet",
   "chat.terminal": "Terminal",
   "chat.hideTray": "Ausblenden ⌃`",
+  "chat.trayOpening": "Terminal wird gestartet…",
+  "chat.trayRetryLabel": "Terminal erneut versuchen",
   "chat.trayPlaceholder": "Shell-Befehl in diesem Worktree ausführen (Enter zum Senden)…",
   "chat.prediction": "{text}   ·   Mit Tab übernehmen",
   "chat.composerPlaceholder": "Nachricht an den Agent in diesem Worktree senden…",

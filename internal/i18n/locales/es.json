@@ -351,6 +351,8 @@
   "chat.questionProgress": "{answered} / {total} respondidas",
   "chat.terminal": "Terminal",
   "chat.hideTray": "Ocultar ⌃`",
+  "chat.trayOpening": "Iniciando terminal…",
+  "chat.trayRetryLabel": "Reintentar terminal",
   "chat.trayPlaceholder": "Ejecuta un comando de shell en este worktree (Enter para enviar)…",
   "chat.prediction": "{text}   ·   Tab para aceptar",
   "chat.composerPlaceholder": "Escribe al agente en este worktree o solicita cambios…",

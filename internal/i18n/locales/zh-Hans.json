@@ -351,6 +351,8 @@
   "chat.questionProgress": "已选 {answered} / {total}",
   "chat.terminal": "终端",
   "chat.hideTray": "收起 ⌃`",
+  "chat.trayOpening": "正在启动终端…",
+  "chat.trayRetryLabel": "重试终端",
   "chat.trayPlaceholder": "在当前 Worktree 执行命令（回车发送）…",
   "chat.prediction": "{text}   ·   按 Tab 采纳",
   "chat.composerPlaceholder": "向当前 Worktree 的 Agent 发送消息，或描述下一步修改…",

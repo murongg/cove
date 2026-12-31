@@ -351,6 +351,8 @@
   "chat.questionProgress": "已選 {answered} / {total}",
   "chat.terminal": "終端機",
   "chat.hideTray": "收合 ⌃`",
+  "chat.trayOpening": "正在啟動終端機…",
+  "chat.trayRetryLabel": "重試終端機",
   "chat.trayPlaceholder": "在目前 Worktree 執行指令（Enter 送出）…",
   "chat.prediction": "{text}   ·   按 Tab 採用",
   "chat.composerPlaceholder": "向目前 Worktree 的 Agent 發送訊息，或描述下一步修改…",

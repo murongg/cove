@@ -370,9 +370,10 @@ func (a *App) moveThread(th *Thread, target MoveSessionTarget) bool {
 			go closer.CloseThread(th.ID)
 		}
 		if th.Term != nil {
-			th.Term.Close()
+			a.closeTerminal(th.Term)
 			th.Term = nil
 			th.TermErr = ""
+			a.bumpTerminalRev(th)
 		}
 		th.closeAgentTUI()
 		// CLI session IDs (such as Claude --resume and pooled ACP workers) are

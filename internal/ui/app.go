@@ -309,6 +309,8 @@ type App struct {
 	// demand; tests disable both to stay deterministic and headless.
 	openTerminal           func(dir string, env []string) (*terminal.Terminal, error)
 	openAgentTerminal      func(dir string, command []string, env []string) (*terminal.Terminal, error)
+	renderTerminalView     func(*terminal.Terminal) ui.Element
+	closeTerminalFunc      func(*terminal.Terminal)
 	history                historyImport
 	historyChecked         map[string]bool
 	listSessions           func(context.Context, agent.Provider) ([]agent.LocalSession, error)
@@ -2047,10 +2049,10 @@ func (a *App) syncTerminalFonts() {
 	font := terminal.Font{Family: a.EffectiveMonoFont()}
 	for _, th := range a.Threads {
 		if th.Term != nil {
-			th.Term.SetFont(font)
+			a.setTerminalFont(th.Term, font)
 		}
 		if th.AgentTerm != nil {
-			th.AgentTerm.SetFont(font)
+			a.setTerminalFont(th.AgentTerm, font)
 		}
 	}
 }
@@ -2162,7 +2164,7 @@ func (a *App) closeLocked() {
 			t.cancelTurn()
 		}
 		if t.Term != nil {
-			t.Term.Close()
+			a.closeTerminal(t.Term)
 			t.Term = nil
 		}
 		if rel := t.closeAgentTUI(); rel != nil {
@@ -2885,6 +2887,37 @@ func (a *App) navForward() {
 	}
 }
 
+func (a *App) terminalView(term *terminal.Terminal) ui.Element {
+	if a.renderTerminalView != nil {
+		return a.renderTerminalView(term)
+	}
+	return terminal.View(term)
+}
+
+func (a *App) closeTerminal(term *terminal.Terminal) {
+	if term == nil {
+		return
+	}
+	if a.closeTerminalFunc != nil {
+		a.closeTerminalFunc(term)
+		return
+	}
+	term.Close()
+}
+
+func (a *App) setTerminalFont(term *terminal.Terminal, font terminal.Font) {
+	if term == nil || a.renderTerminalView != nil {
+		return
+	}
+	term.SetFont(font)
+}
+
+func (a *App) bumpTerminalRev(t *Thread) {
+	if t != nil && a.canSyncSignals() {
+		bumpSig(t.terminalRev)
+	}
+}
+
 func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	tab.ShowTray = !tab.ShowTray
 	if tab.ShowTray {
@@ -2893,7 +2926,10 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	if !tab.ShowTray || tab.ThreadID == "" {
 		return
 	}
-	t := a.threadByID(tab.ThreadID)
+	a.openTerminalForThread(a.threadByID(tab.ThreadID))
+}
+
+func (a *App) openTerminalForThread(t *Thread) {
 	if t == nil || a.isRemovingWorktree(t) || t.Term != nil || t.termOpening || a.openTerminal == nil {
 		return
 	}
@@ -2906,45 +2942,63 @@ func (a *App) toggleTerminalTrayForTab(tab *ChatTab) {
 	}
 	workDir := a.effectiveWorkDir(t)
 	openFn := a.openTerminal
-	if a.Win != nil {
+	if a.Win != nil || a.uiCtx != nil {
 		t.termOpening = true
+		t.TermErr = ""
+		a.bumpTerminalRev(t)
 		threadID := t.ID
 		go func() {
 			term, err := openFn(workDir, termEnv)
 			a.postOnUI(func() {
 				cur := a.threadByID(threadID)
-				if cur == nil {
-					if term != nil {
-						term.Close()
+				if cur == nil || a.isRemovingWorktree(cur) {
+					if cur != nil {
+						cur.termOpening = false
+						a.bumpTerminalRev(cur)
 					}
+					a.closeTerminal(term)
 					return
 				}
 				cur.termOpening = false
+				// Drop the PTY if the session moved to another worktree while opening.
+				if a.effectiveWorkDir(cur) != workDir {
+					a.closeTerminal(term)
+					a.bumpTerminalRev(cur)
+					return
+				}
 				if err != nil {
 					cur.TermErr = err.Error()
 					a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
-					a.markChat()
+					a.bumpTerminalRev(cur)
 					return
 				}
 				if cur.Term != nil {
-					term.Close()
+					a.closeTerminal(term)
+					a.bumpTerminalRev(cur)
 					return
+				}
+				if term != nil {
+					// Font preferences may change while the PTY initializes off the UI thread.
+					a.setTerminalFont(term, terminal.Font{Family: a.EffectiveMonoFont()})
 				}
 				cur.Term = term
 				cur.TermErr = ""
-				a.markChat()
+				a.bumpTerminalRev(cur)
 			})
 		}()
 		return
 	}
+	t.TermErr = ""
 	term, err := openFn(workDir, termEnv)
 	if err != nil {
 		t.TermErr = err.Error()
 		a.toast(a.tf("toast.termFallback", map[string]any{"err": err.Error()}))
+		a.bumpTerminalRev(t)
 		return
 	}
 	t.Term = term
 	t.TermErr = ""
+	a.bumpTerminalRev(t)
 }
 
 func (a *App) addQuoteRefToTab(tab *ChatTab, ref string) {
@@ -4465,7 +4519,7 @@ func (a *App) deleteSessionOnly(id string) {
 		go closer.CloseThread(t.ID)
 	}
 	if t.Term != nil {
-		t.Term.Close()
+		a.closeTerminal(t.Term)
 		t.Term = nil
 	}
 	t.closeAgentTUI()
@@ -4526,7 +4580,7 @@ func (a *App) forgetWorktreeByKey(repoID, wtPath, branch string, isDemo bool) {
 			go closer.CloseThread(th.ID)
 		}
 		if th.Term != nil {
-			th.Term.Close()
+			a.closeTerminal(th.Term)
 			th.Term = nil
 		}
 		th.closeAgentTUI()
@@ -4589,7 +4643,7 @@ func (a *App) removeRepo(repoID string) {
 			go closer.CloseThread(th.ID)
 		}
 		if th.Term != nil {
-			th.Term.Close()
+			a.closeTerminal(th.Term)
 			th.Term = nil
 		}
 		th.closeAgentTUI()

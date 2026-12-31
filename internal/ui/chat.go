@@ -4084,6 +4084,12 @@ func (a *App) approveToolCall(t *Thread, m *Message, ap *ApprovalCard, always bo
 	}
 }
 
+type trayTermState struct {
+	term    *terminal.Terminal
+	opening bool
+	errMsg  string
+}
+
 func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread) {
 	trayInputSig := tab.ensureTrayInputSig()
 	ui.Watch(trayInputSig.Get, func(v, _ string) {
@@ -4135,62 +4141,144 @@ func (a *App) renderTerminalTray(pal components.Palette, tab *ChatTab, t *Thread
 					})
 				})
 
-			if t.Term != nil {
-				terminal.View(t.Term).Style(style.Grow(1), style.Width(style.Fill))
-				return
-			}
-
-			ui.Effect(func() {
-				a.trackChat(&t.terminalRev)
-				st := tab.trayScroll()
-				nearTrayBottom := ui.Untrack(func() bool {
-					return st.MaxY() <= 0 || st.Y() >= st.MaxY()-24
-				})
-				if len(t.TerminalLogs) != tab.LastTrayLines && nearTrayBottom {
-					st.ScrollTo(0, math.MaxFloat32)
-				}
-				tab.LastTrayLines = len(t.TerminalLogs)
-			})
-
-			ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(tab.trayScroll()).Style(style.Grow(1), style.Width(style.Fill), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
-				ui.Dynamic(func() {
+			// Key the tray body on (Term, termOpening, TermErr) so async PTY
+			// completion or failure switches views immediately without remounting
+			// terminal.View(t.Term) on unrelated chatRev or terminalRev bumps.
+			ui.Box().Key("tray-body-"+tab.ID).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				ui.DynamicOn(func() trayTermState {
 					a.trackChat(&t.terminalRev)
-					ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
-						for _, line := range t.TerminalLogs {
-							col := pal.TextMuted
-							if strings.HasPrefix(line, "✓") {
-								col = pal.Success
-							} else if strings.HasPrefix(line, "$") {
-								col = pal.Text
-							}
-							ui.Text(line).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(col)).Selectable()
+					return trayTermState{
+						term:    t.Term,
+						opening: t.termOpening,
+						errMsg:  t.TermErr,
+					}
+				}, func(state trayTermState) {
+					if state.term != nil {
+						a.terminalView(state.term).Key("tray-vt-"+tab.ID).Style(style.Width(style.Fill), style.Height(style.Fill))
+						return
+					}
+
+					if state.opening {
+						ui.Row().Key("tray-opening-"+tab.ID).
+							Style(
+								style.Width(style.Fill),
+								style.Height(style.Fill),
+								style.Background(pal.Background),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Gap(8),
+								style.Padding(16),
+							).
+							Children(func() {
+								ui.Spinner().Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+								ui.Text(func() string {
+									_ = a.sig.locale.Get()
+									return a.t("chat.trayOpening")
+								}).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+							})
+						return
+					}
+
+					ui.Column().Key("tray-fallback-"+tab.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
+						if state.errMsg != "" {
+							ui.Row().Key("tray-err-"+tab.ID).
+								Style(
+									style.Width(style.Fill),
+									style.Padding(6, 14),
+									style.Gap(10),
+									style.Align(style.Center),
+									style.Justify(style.SpaceBetween),
+									style.Background(pal.DangerBg),
+									style.BorderWidth(0, 0, 1, 0),
+									style.BorderColor(pal.BorderSubtle),
+									style.NoShrink(true),
+								).
+								Children(func() {
+									ui.Text("✕ "+state.errMsg).
+										Tooltip(state.errMsg).
+										Style(
+											style.Font(pal.EffectiveMonoFont()),
+											style.FontSize(11),
+											style.TextColor(pal.Danger),
+											style.SingleLine(true),
+											style.Grow(1),
+											style.MinWidth(0),
+										)
+									if a.openTerminal != nil {
+										ui.Dynamic(func() {
+											_ = a.sig.locale.Get()
+											components.SecondaryButton(pal, a.t("chat.retryResponse"), icons.refresh).
+												Label(a.t("chat.trayRetryLabel")).
+												Key("tray-retry-"+tab.ID).
+												Style(style.Padding(4, 9), style.NoShrink(true)).
+												OnClick(func() {
+													a.openTerminalForThread(t)
+												})
+										})
+									}
+								})
 						}
+
+						ui.Effect(func() {
+							a.trackChat(&t.terminalRev)
+							st := tab.trayScroll()
+							nearTrayBottom := ui.Untrack(func() bool {
+								return st.MaxY() <= 0 || st.Y() >= st.MaxY()-24
+							})
+							if len(t.TerminalLogs) != tab.LastTrayLines && nearTrayBottom {
+								st.ScrollTo(0, math.MaxFloat32)
+							}
+							tab.LastTrayLines = len(t.TerminalLogs)
+						})
+
+						ui.ScrollView().Key("tray-scroll-"+tab.ID).TrackScroll(tab.trayScroll()).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(8, 14), style.Background(pal.Background)).Children(func() {
+							ui.Dynamic(func() {
+								a.trackChat(&t.terminalRev)
+								ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+									for _, line := range t.TerminalLogs {
+										col := pal.TextMuted
+										if strings.HasPrefix(line, "✓") {
+											col = pal.Success
+										} else if strings.HasPrefix(line, "$") {
+											col = pal.Text
+										} else if strings.HasPrefix(line, "✕") {
+											col = pal.Danger
+										}
+										ui.Text(line).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(col)).Selectable()
+									}
+								})
+							})
+						})
+
+						ui.Row().
+							Style(style.Padding(6, 14), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Gap(8), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
+							Children(func() {
+								ui.Text("$").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted))
+								ui.TextInputBase(trayInputSig).
+									Placeholder(func() string {
+										_ = a.sig.locale.Get()
+										return a.t("chat.trayPlaceholder")
+									}).
+									OnSubmit(func() {
+										cmd := strings.TrimSpace(trayInputSig.Peek())
+										if cmd == "" {
+											return
+										}
+										a.runFallbackShellCommand(t, cmd)
+										tab.TrayInput = ""
+										trayInputSig.Set("")
+										a.markChat()
+									}).
+									Label(func() string {
+										_ = a.sig.locale.Get()
+										return a.t("chat.trayPlaceholder")
+									}).
+									Key("tray-in-"+tab.ID).
+									Style(style.PlaceholderColor(pal.TextMuted), style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1))
+							})
 					})
 				})
 			})
-
-			ui.Row().
-				Style(style.Padding(6, 14), style.BorderColor(pal.BorderSubtle), style.Align(style.Center), style.Gap(8), style.NoShrink(true), style.BorderWidth(1, 0, 0, 0)).
-				Children(func() {
-					ui.Text("$").Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.TextMuted))
-					ui.TextInputBase(trayInputSig).
-						Placeholder(func() string {
-							_ = a.sig.locale.Get()
-							return a.t("chat.trayPlaceholder")
-						}).
-						OnSubmit(func() {
-							cmd := strings.TrimSpace(trayInputSig.Peek())
-							if cmd == "" {
-								return
-							}
-							a.runFallbackShellCommand(t, cmd)
-							tab.TrayInput = ""
-							trayInputSig.Set("")
-							a.markChat()
-						}).
-						Key("tray-in-"+tab.ID).
-						Style(style.PlaceholderColor(pal.TextMuted), style.Font(pal.EffectiveMonoFont()), style.FontSize(12), style.TextColor(pal.Text), style.Grow(1))
-				})
 		})
 }
 

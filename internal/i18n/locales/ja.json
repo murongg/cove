@@ -351,6 +351,8 @@
   "chat.questionProgress": "{answered} / {total} 選択済み",
   "chat.terminal": "ターミナル",
   "chat.hideTray": "閉じる ⌃`",
+  "chat.trayOpening": "ターミナルを起動中…",
+  "chat.trayRetryLabel": "ターミナルを再試行",
   "chat.trayPlaceholder": "この Worktree でコマンドを実行（Enter で送信）…",
   "chat.prediction": "{text}   ·   Tab で入力",
   "chat.composerPlaceholder": "この Worktree の Agent に指示を入力…",
