@@ -358,7 +358,7 @@ func TestOnboardingZCodeLoginDoesNotToggleOrToast(t *testing.T) {
 	a.ApplyPreferences("", config.DefaultPreferences())
 	a.RefreshCLIStatus()
 	a.DefaultModels[ProviderZCode] = "account:bigmodel-individual-coding-plan::GLM-5.3-Flash"
-	c := a.workspaceCatalog(modelCatalogKey{ProviderZCode, ""}, a.CLIStatus[agent.ProviderZCode])
+	c := a.workspaceCatalog(modelCatalogKey{provider: ProviderZCode}, a.CLIStatus[agent.ProviderZCode])
 	c.verified = true
 	c.models = []agent.ModelChoice{}
 	started := make(chan struct{}, 1)

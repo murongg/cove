@@ -65,6 +65,9 @@ type botsUIState struct {
 	questions map[string]*botQuestions
 	// Pending follow-up prompts waiting for an active bot chat, worker, or group turn to finish.
 	queues map[string][]QueuedMessage
+	// Queued workers this desktop already adopted (claimed once per session so
+	// a failed claim is not retried on every manager change).
+	claimedWorkers map[string]bool
 
 	// Navigation & selection state inside Bots view.
 	viewKind    botViewKind
@@ -394,8 +397,10 @@ func (a *App) InitBotsManager(mgr *bots.Manager) {
 				// botsDotTone() and inboxDotTone() already subscribe to botsRev directly,
 				// so avoid bumping sidebarRev on every bot streaming delta.
 				a.markBots()
+				a.claimQueuedBotWorkers(mgr)
 			})
 		})
+		a.claimQueuedBotWorkers(mgr)
 		mgr.SetOnDelivery(func(b *bots.Bot, chatID, title, body string) {
 			a.postOnUI(func() {
 				if b == nil {
@@ -1157,6 +1162,16 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 
 	groups := mgr.Groups()
 	botsList := mgr.Bots()
+	// Pinned bots lead the list; each group keeps the stored registry order.
+	slices.SortStableFunc(botsList, func(x, y *bots.Bot) int {
+		if x.Pinned != y.Pinned {
+			if x.Pinned {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 
 	if len(botsList) == 0 && len(groups) == 0 {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -1168,8 +1183,9 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		return
 	}
 
-	// Section 1: Bot Groups
-	if len(groups) > 0 && filter == 0 {
+	// Section 1: Bot Groups (kept visible under the Running filter while any
+	// member bot streams)
+	if len(groups) > 0 && (filter == 0 || filter == 2) {
 		ui.Row().Key("bots-sec-groups").Style(s.Width(s.Fill), s.Padding(6, 10, 4, 10), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			ui.Text(a.t("bots.sectionGroups")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			ui.Text(strconv.Itoa(len(groups))).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.FontFeatures(components.TabularNums))
@@ -1177,6 +1193,10 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 		for _, g := range groups {
 			grp := g
 			if q != "" && !strings.Contains(strings.ToLower(grp.Name), q) {
+				continue
+			}
+			_, grpRunning, grpLive := a.groupRunActivity(grp.ID, grp.MemberBotIDs)
+			if filter == 2 && !(grpLive && grpRunning > 0) {
 				continue
 			}
 			active := st.viewKind == botViewGroup && st.activeGrpID == grp.ID
@@ -1199,7 +1219,13 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				ui.Icon(icons.chatIcon).Style(s.FontSize(13), s.TextColor(pal.TextSecondary), s.NoShrink(true))
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Text("# "+grp.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
-					ui.Text(a.tf("bots.groupMembers", map[string]any{"count": len(grp.MemberBotIDs)})).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					// Live group status: how many member bots are streaming and
+					// what the most recent one is doing right now.
+					if act, running, live := a.groupRunActivity(grp.ID, grp.MemberBotIDs); live && running > 0 {
+						a.renderGroupRunningSub(pal, act, running)
+					} else {
+						ui.Text(a.tf("bots.groupMembers", map[string]any{"count": len(grp.MemberBotIDs)})).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					}
 				})
 			})
 		}
@@ -1284,18 +1310,31 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 				ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 					ui.Text(b.Name).Style(s.FontSize(12), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 					ui.Text(b.Provider).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.TextColor(pal.TextMuted), s.SingleLine(true))
+					ui.Show(func() bool { return b.Pinned }, func() {
+						ui.Icon(icons.pin).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.NoShrink(true))
+					})
 				})
 				sub := a.t("bots.paused")
 				if !b.Paused {
-					activeConns := 0
-					for _, c := range b.Connectors {
-						if mgr.Connectors().ConnectedConfig(b, c) {
-							activeConns++
+					if needs > 0 {
+						sub = a.t("bots.needsApproval")
+					} else {
+						activeConns := 0
+						for _, c := range b.Connectors {
+							if mgr.Connectors().ConnectedConfig(b, c) {
+								activeConns++
+							}
 						}
+						sub = a.tf("bots.connectorsOnline", map[string]any{"count": activeConns})
 					}
-					sub = a.tf("bots.connectorsOnline", map[string]any{"count": activeConns})
 				}
-				ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				// A live run replaces the idle sub-label with a ticking "Running ·
+				// elapsed · activity" status so the fleet is glanceable at a glance.
+				if act, running := a.botRunActivityForBot(b); running && !b.Paused {
+					a.renderBotRunningSub(pal, act)
+				} else {
+					ui.Text(sub).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+				}
 			})
 			if needs > 0 {
 				components.Badge(pal.WarningBg, pal.Warning, strconv.Itoa(needs))
@@ -1333,8 +1372,38 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					chBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 				}
 				chBtn.Children(func() {
-					components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
-					ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					chRunKey := a.botRunKey(botViewChat, b.ID+":"+ch.ID)
+					var act botRunActivity
+					chatLive := a.isBotRunActive(chRunKey)
+					if snap, ok := a.botRunActivitySnapshot(chRunKey); ok {
+						act = snap
+					}
+					// Stepping into a worktree worker streams under the worker
+					// run key, not the chat key — the chat row stays live while
+					// any of its attached workers are running.
+					wkRunning := false
+					for _, wkItem := range b.Workers {
+						if wkItem.ChatID != ch.ID {
+							continue
+						}
+						if snap, ok := a.botRunActivitySnapshot(a.botRunKey(botViewWorker, wkItem.ID)); ok && !chatLive {
+							act, wkRunning = snap, true
+							break
+						}
+					}
+					chRunning := !b.Paused && (chatLive || wkRunning)
+					if chRunning {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+								components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
+								ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+							})
+							a.renderBotRunningSub(pal, act)
+						})
+					} else {
+						components.Badge(pal.SurfaceMuted, pal.TextSecondary, a.botChatOriginLabel(ch.Origin))
+						ui.Text(a.botChatTitleLabel(ch.Title)).Style(s.FontSize(12), s.TextColor(pal.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					}
 					if chUnread > 0 && !chActive {
 						ui.Box().Key("bot-chat-unread-"+b.ID+"-"+ch.ID).Style(
 							s.Width(7), s.Height(7), s.Radius(components.RadiusPill), s.Background(pal.Unread), s.NoShrink(true),
@@ -1357,31 +1426,54 @@ func (a *App) renderBotsSidebarTree(pal components.Palette, mgr *bots.Manager) {
 					}
 				})
 
-				// Worktree Workers attached to this specific Chat
+				// Worktree Workers attached to this specific Chat. Superseded
+				// records are adoption placeholders and stay out of the list.
 				for _, wkItem := range b.Workers {
-					if wkItem.ChatID != ch.ID {
+					if wkItem.ChatID != ch.ID || wkItem.Status == "superseded" {
 						continue
 					}
 					wk := wkItem
 					wkActive := st.viewKind == botViewWorker && st.activeBotID == b.ID && st.activeWkID == wk.ID
-					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+					wkLabel := a.botWorkerRowLabel(wk)
+					wkRunKey := a.botRunKey(botViewWorker, wk.ID)
+					// The stored worker status lags behind actual turns (stepping
+					// into a worker never flips wk.Status), so the live run
+					// registry decides the running state.
+					wkRunning := !b.Paused && a.isBotRunActive(wkRunKey)
+					wkBtn := ui.ButtonBase().Key("bot-wk-"+b.ID+"-"+wk.ID).Label(wkLabel).Style(
 						s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 						components.HoverTransition,
 					).OnClick(func() { a.openBotWorker(b.ID, wk.ID) })
+					wkBtn.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress && ev.Button == 1 {
+							a.openBotContextMenu("worker", b.ID+"::"+wk.ID, wkBtn.Bounds())
+						}
+					})
 					if wkActive {
 						wkBtn.Style(s.Background(pal.SurfaceActive))
 					} else {
 						wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 					}
 					wkBtn.Children(func() {
-						wkDot := pal.Success
-						if wk.Status == "waiting" {
-							wkDot = pal.Warning
-						} else if wk.Status == "running" {
-							wkDot = pal.Link
+						if wkRunning {
+							ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, "running")), s.NoShrink(true))
+									ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+									if wk.Added > 0 {
+										ui.Text(fmt.Sprintf("+%d", wk.Added)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
+									}
+								})
+								if act, ok := a.botRunActivitySnapshot(wkRunKey); ok {
+									a.renderBotRunningSub(pal, act)
+								} else {
+									ui.Text(a.t("status.running")).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
+								}
+							})
+							return
 						}
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-						ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, wk.Status)), s.NoShrink(true))
+						ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 						if wk.Added > 0 {
 							ui.Text(fmt.Sprintf("+%d", wk.Added)).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(10), s.FontFeatures(components.TabularNums), s.TextColor(pal.Success), s.NoShrink(true))
 						}
@@ -1970,7 +2062,7 @@ func (a *App) renderBotChatStage(pal components.Palette, b *bots.Bot) {
 		}
 		return ids
 	}, func(msgID string) {
-		a.renderBotMessageRow(pal, msgID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, msgID, a.botRunKey(botViewChat, botID+":"+chatID), func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, chat := lookupBotChat()
 			if curBot == nil || chat == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -2279,7 +2371,7 @@ func (a *App) renderBotQuestions(pal components.Palette, msgID string) {
 // keep their outer column and collapsible worklog toggle ButtonBase mounted
 // across streaming deltas so hover highlight and HoverTransition stay stable
 // instead of flickering on every thinking/tool/text update.
-func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
+func (a *App) renderBotMessageRow(pal components.Palette, msgID string, runKey string, lookup func() (*bots.Bot, bots.BotMessage, string, bool)) {
 	kindMemo := ui.NewMemo(func() string {
 		a.sig.botsRev.Get()
 		_, m, _, ok := lookup()
@@ -2340,9 +2432,11 @@ func (a *App) renderBotMessageRow(pal components.Palette, msgID string, lookup f
 				a.renderBotTriggerHeader(pal, "bot", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			a.renderBotWorkStatusReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, bool) {
-				_, m, _, ok := lookup()
-				return m, ok
+			a.renderBotWorkStatusReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, string, bool) {
+				_, m, workdir, ok := lookup()
+				return m, workdir, ok
+			}, func() (botRunActivity, bool) {
+				return a.botRunActivitySnapshot(runKey)
 			})
 
 			a.renderBotTimelineGroupsReactive(pal, msgID, func() { a.sig.botsRev.Get() }, func() (bots.BotMessage, string, string, string, bool) {
@@ -3269,7 +3363,7 @@ func (a *App) renderBotWorkerStage(pal components.Palette, b *bots.Bot, w *bots.
 			})
 			return
 		}
-		a.renderBotMessageRow(pal, rowID, func() (*bots.Bot, bots.BotMessage, string, bool) {
+		a.renderBotMessageRow(pal, rowID, a.botRunKey(botViewWorker, workerID), func() (*bots.Bot, bots.BotMessage, string, bool) {
 			curBot, curWk := lookupWorker()
 			if curBot == nil || curWk == nil {
 				return nil, bots.BotMessage{}, "", false
@@ -3589,21 +3683,37 @@ func (a *App) renderBotGroupStage(pal components.Palette, mgr *bots.Manager, g *
 						})
 					})
 					m.Text = a.botMessageText(m)
-					if m.Streaming && st.questions[m.ID] == nil && strings.TrimSpace(m.Text) == "" {
-						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 0, 27)).Children(func() {
-							ui.Spinner().Style(s.FontSize(11), s.TextColor(pal.TextMuted))
-							ui.Text(a.t("status.running")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
-						})
-					} else if strings.TrimSpace(m.Text) != "" {
+					if st.expandedWorklog == nil {
+						st.expandedWorklog = map[string]bool{}
+					}
+					if m.Failed {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
-							if m.Failed {
-								a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
-							} else {
-								a.renderBotMarkdown(pal, mb, m, "", m.Text)
-							}
-							if !m.Streaming {
-								a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, m.Text, nil)
-							}
+							a.botQuoteSelection(pal, selectableMessage(m.Text, pal.Danger), m, speakerName)
+						})
+					} else {
+						// Group messages render the same interleaved work-log as
+						// single-bot chats: the streaming header carries the
+						// elapsed time and current activity, and tool/reasoning
+						// trails stay inspectable instead of a bare spinner.
+						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 27), s.Gap(6)).Children(func() {
+							rawText := m.Text
+							_, _, bodyText := m.ResolveTrigger(rawText)
+							tailText := a.renderBotTimelineStatic(pal, m, rawText, bodyText, "", st.expandedWorklog, func() {
+								if st.transcriptHold != nil {
+									st.transcriptHold()
+								}
+								a.markBots()
+							}, func(prose string) {
+								a.renderBotMarkdown(pal, mb, m, "", prose)
+							})
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+								if strings.TrimSpace(tailText) != "" {
+									a.renderBotMarkdown(pal, mb, m, "", tailText)
+								}
+								if !m.Streaming {
+									a.renderBotMessageCopyAction(pal, "bot-grp-"+m.ID, bodyText, nil)
+								}
+							})
 						})
 					}
 					a.renderBotQuestions(pal, m.ID)
@@ -4182,21 +4292,51 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 	}
 	// A path grant identifies a single checkout even when repository names collide.
 	byPath := filepath.IsAbs(repoName)
-	for _, r := range a.Repos {
-		if (byPath && r.Path == repoName) || (!byPath && strings.EqualFold(r.Name, repoName)) {
-			repoName = r.Name
-			repoPath = r.Path
+	matchedIdx, fallbackIdx := -1, -1
+	for i, r := range a.Repos {
+		if byPath {
+			if r.Path == repoName {
+				matchedIdx = i
+				break
+			}
+			continue
+		}
+		if strings.EqualFold(r.Name, repoName) {
+			matchedIdx = i
 			break
 		}
-		if !byPath && repoPath == "" {
-			repoName = r.Name
-			repoPath = r.Path
+		if fallbackIdx < 0 {
+			fallbackIdx = i
 		}
+		// Workers dispatched by CLI/remote tools often carry the remote slug
+		// ("owner/repo") instead of the local checkout name.
+		if matchedIdx < 0 && r.RemoteSlug != "" && strings.EqualFold(r.RemoteSlug, repoName) {
+			matchedIdx = i
+			break
+		}
+	}
+	switch {
+	case matchedIdx >= 0:
+		repoName = a.Repos[matchedIdx].Name
+		repoPath = a.Repos[matchedIdx].Path
+	case fallbackIdx >= 0:
+		repoName = a.Repos[fallbackIdx].Name
+		repoPath = a.Repos[fallbackIdx].Path
 	}
 	if byPath && repoPath == "" {
 		return bots.BotWorker{}, bots.ErrRepoNotAllowed
 	}
+	// Multiple workers dispatched in the same second must not share a branch:
+	// the worktree path is derived from it, so a collision silently starves
+	// every later worker of its checkout.
+	usedBranches := map[string]bool{}
+	for i := range b.Workers {
+		usedBranches[strings.TrimSpace(b.Workers[i].Branch)] = true
+	}
 	branch := fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().Unix()%10000)
+	for usedBranches[branch] {
+		branch = fmt.Sprintf("bot/%s-%d", b.Slug, time.Now().UnixNano()%1_000_000_000)
+	}
 	wtRoot := a.WorktreeRoot
 	if strings.TrimSpace(wtRoot) == "" {
 		wtRoot = "~/.worktrees"
@@ -4240,15 +4380,19 @@ func (a *App) dispatchBotWorkerForRepo(b *bots.Bot, chatID, preferredRepo, promp
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				_, _, _, err := git.CreateWorktree(ctx, rPath, wPath, br, base, runSetup)
-				if err == nil {
-					a.postOnUI(func() {
-						a.track("worktree_created")
-						a.refreshBotWorkerDiffsAsync(botRef, workerRef)
-						if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
-							a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
-						}
-					})
-				}
+				a.postOnUI(func() {
+					if err != nil {
+						// A failed checkout must not leave the worker waiting forever.
+						_ = mgr.UpdateWorkerStatus(botRef.ID, workerRef.ID, "error", 0, 0, 0)
+						a.showToast(a.t("bots.worktreeFailed"))
+						return
+					}
+					a.track("worktree_created")
+					a.refreshBotWorkerDiffsAsync(botRef, workerRef)
+					if a.Runner != nil && strings.TrimSpace(taskPrompt) != "" {
+						a.startBotWorkerTurn(botRef, workerRef.ID, taskPrompt)
+					}
+				})
 			}(b, wk, repoPath, plannedWTPath, branch, baseBranch, prompt, a.RunSetupScript)
 		}
 	}
@@ -4400,5 +4544,187 @@ func (a *App) showToast(msg string) {
 func (a *App) copyText(text string) {
 	if a.uiCtx != nil {
 		a.uiCtx.Clipboard().SetText(text)
+	}
+}
+
+// botRunActivityForBot finds the most relevant live run for a sidebar bot row:
+// transcript chats first, then isolated worktree workers. running is true even
+// when only a resident (mobile-initiated) run is active, in which case the
+// snapshot carries no elapsed anchor and callers fall back to a plain status.
+func (a *App) botRunActivityForBot(b *bots.Bot) (botRunActivity, bool) {
+	st := a.bots
+	if st == nil || b == nil {
+		return botRunActivity{}, false
+	}
+	lookup := func(key string) (botRunActivity, bool) {
+		if !st.runs.isRunning(key) {
+			return botRunActivity{}, false
+		}
+		if snap, ok := st.runs.snapshotActivity(key); ok {
+			return snap, true
+		}
+		return botRunActivity{}, true
+	}
+	for _, ch := range b.Chats {
+		if act, ok := lookup(a.botRunKey(botViewChat, b.ID+":"+ch.ID)); ok {
+			return act, true
+		}
+	}
+	for _, w := range b.Workers {
+		if act, ok := lookup(a.botRunKey(botViewWorker, w.ID)); ok {
+			return act, true
+		}
+	}
+	return botRunActivity{}, false
+}
+
+// renderBotRunningSub shows the live "Running · elapsed · activity" sub-label
+// with a ticking duration for running bots in the sidebar.
+func (a *App) renderBotRunningSub(pal components.Palette, act botRunActivity) {
+	elapsedSig := bindLiveElapsed(nil, func() time.Time { return act.startedAt }, nil)
+	label := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
+			return a.t("status.running")
+		}
+		if act.label != "" {
+			return a.tf("bots.runningElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act.label})
+		}
+		return a.tf("bots.runningElapsed", map[string]any{"elapsed": elapsed})
+	})
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+	})
+}
+
+// botRunActivitySnapshot returns the live activity snapshot for a run key while
+// a desktop-owned run is active. Resident (mobile-initiated) runs are active
+// but expose no snapshot, so freshness slots render nothing for them.
+func (a *App) botRunActivitySnapshot(runKey string) (botRunActivity, bool) {
+	st := a.bots
+	if st == nil || runKey == "" || !st.runs.isRunning(runKey) {
+		return botRunActivity{}, false
+	}
+	return st.runs.snapshotActivity(runKey)
+}
+
+// botWorkerRowLabel picks the best display label for a worktree worker row:
+// the human task title first (titles stay unique even when auto branches
+// collide), then the branch, then the repo name, and finally a localized
+// fallback so freshly queued or legacy workers never render as a bare dot.
+func (a *App) botWorkerRowLabel(wk bots.BotWorker) string {
+	label := strings.TrimSpace(wk.Title)
+	if label == "" {
+		label = strings.TrimSpace(wk.Branch)
+	}
+	if label == "" {
+		label = strings.TrimSpace(wk.RepoName)
+	}
+	if label == "" {
+		label = a.t("bots.workerUntitled")
+	}
+	return label
+}
+
+// botWorkerStatusColor maps a worktree worker's status onto the semantic dot
+// color: blue while running, amber while waiting on approval, red on error,
+// green once ready, and muted ink for queued/unknown states that have not
+// started producing work yet.
+func botWorkerStatusColor(pal components.Palette, status string) s.Color {
+	switch status {
+	case "running":
+		return pal.Link
+	case "waiting":
+		return pal.Warning
+	case "error":
+		return pal.Danger
+	case "ready", "done":
+		return pal.Success
+	default: // "queued", "", unknown legacy values
+		return pal.TextMuted
+	}
+}
+
+// groupRunActivity scans a group's member runs and returns the most recent
+// activity snapshot plus how many member bots are streaming right now.
+func (a *App) groupRunActivity(groupID string, memberIDs []string) (latest botRunActivity, running int, live bool) {
+	for _, id := range memberIDs {
+		key := a.botRunKey(botViewGroup, groupID+":"+id)
+		if !a.isBotRunActive(key) {
+			continue
+		}
+		running++
+		live = true
+		if snap, ok := a.botRunActivitySnapshot(key); ok && snap.at.After(latest.at) {
+			latest = snap
+		}
+	}
+	return latest, running, live
+}
+
+// renderGroupRunningSub shows the live group status sub-label: a single
+// streaming member reads like a bot row, several members surface the count.
+func (a *App) renderGroupRunningSub(pal components.Palette, act botRunActivity, running int) {
+	elapsedSig := bindLiveElapsed(nil, func() time.Time { return act.startedAt }, nil)
+	label := ui.NewMemo(func() string {
+		_ = a.sig.locale.Get()
+		if running > 1 {
+			activity := strings.TrimSpace(act.label)
+			if activity == "" {
+				return a.tf("bots.groupRunningCount", map[string]any{"count": running})
+			}
+			return a.tf("bots.groupRunningMulti", map[string]any{"count": running, "activity": activity})
+		}
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
+			return a.t("status.running")
+		}
+		if act.label != "" {
+			return a.tf("bots.runningElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act.label})
+		}
+		return a.tf("bots.runningElapsed", map[string]any{"elapsed": elapsed})
+	})
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(components.RadiusPill), s.Background(pal.Success), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
+	})
+}
+
+// claimQueuedBotWorkers adopts workers created outside the desktop launcher
+// (the `cove bot worker create` CLI registers them as queued with no
+// worktree, and nothing else ever picks them up): resolve the repo by name,
+// path, or remote slug, dispatch a real worker for the same chat and prompt,
+// and mark the orphan superseded once the replacement lands. Each worker is
+// claimed at most once per session so unresolvable repos do not spam.
+func (a *App) claimQueuedBotWorkers(mgr *bots.Manager) {
+	if mgr == nil {
+		return
+	}
+	st := a.ensureBotsState()
+	if st.claimedWorkers == nil {
+		st.claimedWorkers = map[string]bool{}
+	}
+	for _, b := range mgr.Bots() {
+		if b.Paused {
+			continue
+		}
+		for i := range b.Workers {
+			wk := b.Workers[i]
+			if wk.Status != "queued" || st.claimedWorkers[wk.ID] {
+				continue
+			}
+			if wk.ChatID == "" || strings.TrimSpace(wk.Title) == "" {
+				continue // nothing to launch and no prompt to carry over
+			}
+			st.claimedWorkers[wk.ID] = true
+			botRef, chatID, repoHint, title := b, wk.ChatID, wk.RepoName, wk.Title
+			a.postOnUI(func() {
+				if _, err := a.dispatchBotWorkerForRepo(botRef, chatID, repoHint, title); err == nil {
+					_ = mgr.UpdateWorkerStatus(botRef.ID, wk.ID, "superseded", wk.Added, wk.Removed, wk.FilesCount)
+				}
+			})
+		}
 	}
 }

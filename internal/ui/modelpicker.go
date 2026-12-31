@@ -74,15 +74,24 @@ func (a *App) modelsForWorkspace(p Provider, workDir string) []agent.ModelChoice
 	}
 	status := a.CLIStatus[agent.Provider(p)]
 	if p == ProviderZCode && status.Installed && !status.InWSL() && a.Win != nil {
-		if catalog := a.modelCatalogs[modelCatalogKey{p, ""}]; catalog != nil && catalog.status == status && catalog.verified {
+		if catalog := a.modelCatalogs[modelCatalogKey{provider: p}]; catalog != nil && catalog.status == status && catalog.verified {
 			return catalog.models
 		}
 		return nil // Never show static configured IDs as available.
 	}
-	if catalog := a.modelCatalogs[modelCatalogKey{p, workDir}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+	if p == ProviderCodex {
+		codexHome := a.effectiveCodexHome(a.DefaultCodexAccount)
+		if catalog := a.modelCatalogs[modelCatalogKey{provider: p, workDir: workDir, codexHome: codexHome}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+			return catalog.models
+		}
+		if catalog := a.modelCatalogs[modelCatalogKey{provider: p, codexHome: codexHome}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+			return catalog.models
+		}
+	}
+	if catalog := a.modelCatalogs[modelCatalogKey{provider: p, workDir: workDir}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
 		return catalog.models
 	}
-	if catalog := a.modelCatalogs[modelCatalogKey{p, ""}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
+	if catalog := a.modelCatalogs[modelCatalogKey{provider: p}]; catalog != nil && catalog.status == status && len(catalog.models) > 0 {
 		return catalog.models
 	}
 	if list := a.ProviderModels[p]; len(list) > 0 {
@@ -352,6 +361,10 @@ func (a *App) renderSimplePickerPopover(pal components.Palette) {
 				a.renderModePickerPopover(pal, tab, winBounds)
 				return
 			}
+			if a.SimplePicker.Kind == "codex-account" {
+				a.renderCodexAccountPickerPopover(pal, tab, winBounds)
+				return
+			}
 			if len(a.Repos) == 0 {
 				return
 			}
@@ -542,7 +555,7 @@ func (a *App) openModePicker(pane *ChatPane, tab *ChatTab, prov Provider, workDi
 }
 
 func (a *App) modeCatalog(prov Provider, workDir string) *modelCatalog {
-	catalog := a.modelCatalogs[modelCatalogKey{prov, workDir}]
+	catalog := a.modelCatalogs[modelCatalogKey{provider: prov, workDir: workDir}]
 	if catalog != nil && catalog.status == a.CLIStatus[agent.Provider(prov)] {
 		return catalog
 	}

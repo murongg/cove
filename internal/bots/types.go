@@ -80,6 +80,7 @@ type Bot struct {
 	Host            string            `json:"host,omitempty"`   // e.g. "local" or remote host name
 	Purpose         string            `json:"purpose,omitempty"`
 	Paused          bool              `json:"paused,omitempty"`
+	Pinned          bool              `json:"pinned,omitempty"` // Pinned bots sort above unpinned ones in the sidebar.
 	Provider        string            `json:"provider"`
 	Model           string            `json:"model,omitempty"`
 	Effort          string            `json:"effort,omitempty"`

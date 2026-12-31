@@ -58,35 +58,37 @@ type appSignals struct {
 	diffLayout   *ui.Signal[int]
 
 	// Settings controls.
-	settingsSearch    *ui.Signal[string]
-	settingsSection   *ui.Signal[int]
-	externalEditor    *ui.Signal[int]
-	vscodeNativeTab   *ui.Signal[bool]
-	themeSeg          *ui.Signal[int]
-	densitySeg        *ui.Signal[int]
-	backgroundRuns    *ui.Signal[bool]
-	preventSleep      *ui.Signal[bool]
-	inputPredictions  *ui.Signal[bool]
-	analyticsOn       *ui.Signal[bool]
-	autoUpdateOn      *ui.Signal[bool]
-	mobileSyncOn      *ui.Signal[bool]
-	showHookOutput    *ui.Signal[bool]
-	compactDensity    *ui.Signal[bool]
-	runSetupScript    *ui.Signal[bool]
-	tmuxPersist       *ui.Signal[bool]
-	notifyApproval    *ui.Signal[bool]
-	notifyComplete    *ui.Signal[bool]
-	disableAutoUpdate *ui.Signal[bool]
-	mobileSyncEnabled *ui.Signal[bool]
-	customSyncURL     *ui.Signal[string]
-	relayURL          *ui.Signal[string]
-	relaySecret       *ui.Signal[string]
-	workspaceName     *ui.Signal[string]
-	worktreeRoot      *ui.Signal[string]
-	defaultBaseBranch *ui.Signal[string]
-	hookPort          *ui.Signal[string]
-	extSyncOrcaPath   *ui.Signal[string]
-	extSyncT3CodePath *ui.Signal[string]
+	settingsSearch         *ui.Signal[string]
+	settingsSection        *ui.Signal[int]
+	externalEditor         *ui.Signal[int]
+	vscodeNativeTab        *ui.Signal[bool]
+	themeSeg               *ui.Signal[int]
+	densitySeg             *ui.Signal[int]
+	backgroundRuns         *ui.Signal[bool]
+	preventSleep           *ui.Signal[bool]
+	inputPredictions       *ui.Signal[bool]
+	analyticsOn            *ui.Signal[bool]
+	autoUpdateOn           *ui.Signal[bool]
+	mobileSyncOn           *ui.Signal[bool]
+	showHookOutput         *ui.Signal[bool]
+	compactDensity         *ui.Signal[bool]
+	runSetupScript         *ui.Signal[bool]
+	tmuxPersist            *ui.Signal[bool]
+	notifyApproval         *ui.Signal[bool]
+	notifyComplete         *ui.Signal[bool]
+	disableAutoUpdate      *ui.Signal[bool]
+	mobileSyncEnabled      *ui.Signal[bool]
+	customSyncURL          *ui.Signal[string]
+	relayURL               *ui.Signal[string]
+	relaySecret            *ui.Signal[string]
+	antigravityUseAPIKey   *ui.Signal[bool]
+	antigravityAPIKeyDraft *ui.Signal[string]
+	workspaceName          *ui.Signal[string]
+	worktreeRoot           *ui.Signal[string]
+	defaultBaseBranch      *ui.Signal[string]
+	hookPort               *ui.Signal[string]
+	extSyncOrcaPath        *ui.Signal[string]
+	extSyncT3CodePath      *ui.Signal[string]
 
 	// Modals, command palette, and floating pickers.
 	cmdPaletteOpen          *ui.Signal[bool]
@@ -186,6 +188,8 @@ func (a *App) ensureSignals() {
 	a.sig.customSyncURL = ui.NewSignal(a.CustomSyncURL)
 	a.sig.relayURL = ui.NewSignal(a.RelayURL)
 	a.sig.relaySecret = ui.NewSignal(a.RelaySecret)
+	a.sig.antigravityUseAPIKey = ui.NewSignal(a.AntigravityUseAPIKey)
+	a.sig.antigravityAPIKeyDraft = ui.NewSignal("")
 	a.sig.workspaceName = ui.NewSignal(a.WorkspaceName)
 	a.sig.worktreeRoot = ui.NewSignal(a.WorktreeRoot)
 	a.sig.defaultBaseBranch = ui.NewSignal(a.DefaultBaseBranch)
@@ -617,6 +621,7 @@ func (a *App) syncScalarSignalsScope(syncAllMessages bool) {
 	setIfDiff(a.sig.customSyncURL, a.CustomSyncURL)
 	setIfDiff(a.sig.relayURL, a.RelayURL)
 	setIfDiff(a.sig.relaySecret, a.RelaySecret)
+	setIfDiff(a.sig.antigravityUseAPIKey, a.AntigravityUseAPIKey)
 	setIfDiff(a.sig.workspaceName, a.WorkspaceName)
 	setIfDiff(a.sig.worktreeRoot, a.WorktreeRoot)
 	setIfDiff(a.sig.defaultBaseBranch, a.DefaultBaseBranch)

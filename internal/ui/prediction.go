@@ -72,6 +72,7 @@ func (a *App) predictCodex(th *Thread, msg *Message, turnID string) {
 	th.cancelPrediction = cancel
 	runner := a.Runner
 	req := agent.RunRequest{Provider: agent.ProviderCodex, SessionID: th.SessionID, SampleTurnID: turnID, WorktreePath: a.effectiveWorkDir(th)}
+	a.applyCodexAccount(&req, a.effectiveCodexAccountID(th))
 	go func() {
 		// Publish the sample immediately; CLI shutdown can outlast the request deadline.
 		h, err := runner.Start(ctx, req, func(e agent.Event) {

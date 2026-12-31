@@ -221,6 +221,14 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 		sb.WriteString(g.Name)
 		sb.WriteByte('\x1f')
 		sb.WriteString(strconv.Itoa(len(g.MemberBotIDs)))
+		// Live group status feeds the sidebar group row; the running member
+		// count and latest activity label keep the row in sync.
+		if act, running, live := a.groupRunActivity(g.ID, g.MemberBotIDs); live && running > 0 {
+			sb.WriteByte('\x1f')
+			sb.WriteString(strconv.Itoa(running))
+			sb.WriteByte('\x1f')
+			sb.WriteString(act.label)
+		}
 	}
 	sb.WriteByte('\x00')
 
@@ -253,9 +261,27 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 			sb.WriteByte('0')
 		}
 		sb.WriteByte('\x1f')
+		if b.Pinned {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+		sb.WriteByte('\x1f')
 		sb.WriteString(strconv.Itoa(needs))
 		sb.WriteByte('\x1f')
 		sb.WriteString(strconv.Itoa(activeConns))
+		// Live run status feeds the bot row's "Running · elapsed · activity"
+		// sub-label. Include the first active run's anchor and current activity
+		// so starting/stopping a run or a new tool starting rebuilds the row,
+		// while ordinary streaming deltas (same label) never do.
+		if act, running := a.botRunActivityForBot(b); running {
+			sb.WriteByte('\x1f')
+			sb.WriteByte('1')
+			sb.WriteByte('\x1f')
+			sb.WriteString(strconv.FormatInt(act.startedAt.UnixNano(), 10))
+			sb.WriteByte('\x1f')
+			sb.WriteString(act.label)
+		}
 		// hasRunning only affects row visibility under the Running filter;
 		// omit it in other filters so starting/stopping a run in All/Needs
 		// never rebuilds unrelated hovered sidebar rows.
@@ -293,6 +319,21 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 			sb.WriteString(ch.Origin)
 			sb.WriteByte('\x1f')
 			sb.WriteString(strconv.Itoa(st.unreadChats[b.ID+":"+ch.ID]))
+			// Chat rows stay live while the chat itself or any of its attached
+			// worktree workers runs; the marker keeps the row in sync.
+			sb.WriteByte('\x1f')
+			runMark := byte('0')
+			if a.isBotRunActive(a.botRunKey(botViewChat, b.ID+":"+ch.ID)) {
+				runMark = '1'
+			} else {
+				for _, w := range b.Workers {
+					if w.ChatID == ch.ID && a.isBotRunActive(a.botRunKey(botViewWorker, w.ID)) {
+						runMark = '2'
+						break
+					}
+				}
+			}
+			sb.WriteByte(runMark)
 		}
 		sb.WriteByte('\x1d')
 		sb.WriteString(strconv.Itoa(len(b.Workers)))
@@ -309,6 +350,10 @@ func (a *App) botsSidebarTreeKey(mgr *bots.Manager, locale, q string, filter int
 			sb.WriteString(w.Status)
 			sb.WriteByte('\x1f')
 			sb.WriteString(strconv.Itoa(w.Added))
+			if act, ok := a.botRunActivitySnapshot(a.botRunKey(botViewWorker, w.ID)); ok {
+				sb.WriteByte('\x1f')
+				sb.WriteString(act.label)
+			}
 		}
 	}
 	return sb.String()
@@ -557,6 +602,12 @@ func (r *remoteWorkspace) remoteBotsSidebarKey(rb *remoteBotsState, locale, q st
 		sb.WriteString(b.Avatar)
 		sb.WriteByte('\x1f')
 		if b.Paused {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+		sb.WriteByte('\x1f')
+		if b.Pinned {
 			sb.WriteByte('1')
 		} else {
 			sb.WriteByte('0')

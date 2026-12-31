@@ -303,7 +303,7 @@ func TestZCodeModelReadinessProviderIsolation(t *testing.T) {
 	defer a.Close()
 	st := agent.CLIStatus{Installed: true, Path: "/mock/zcode"}
 	a.CLIStatus = map[agent.Provider]agent.CLIStatus{agent.ProviderZCode: st}
-	c := a.workspaceCatalog(modelCatalogKey{ProviderZCode, ""}, st)
+	c := a.workspaceCatalog(modelCatalogKey{provider: ProviderZCode}, st)
 	c.verified = true
 	c.models = []agent.ModelChoice{{ID: "api::GLM-5.3-Flash"}}
 	if a.agentModelReady(ProviderZCode, "account:bigmodel-individual-coding-plan::GLM-5.3-Flash") {

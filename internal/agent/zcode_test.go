@@ -2504,6 +2504,143 @@ func TestHelperZCodeServer(t *testing.T) {
 					},
 				})
 
+			case "reannounce_interactions":
+				for _, srvID := range []string{"server-1", "server-2", "server-3"} {
+					writeObj(map[string]any{
+						"id":     srvID,
+						"method": "interaction/requestPermission",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"requestId": "req-perm-1",
+							"toolName":  "Bash",
+							"riskLevel": "high",
+							"input":     map[string]any{"command": "go test ./..."},
+						},
+					})
+				}
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload":   map[string]any{"kind": "text_delta", "delta": "[perm-ready]"},
+					},
+				})
+				permID := "missing"
+				permDecision := "missing"
+				if sc.Scan() {
+					var resp struct {
+						ID     string `json:"id"`
+						Result struct {
+							Decision string `json:"decision"`
+						} `json:"result"`
+					}
+					_ = json.Unmarshal([]byte(sc.Text()), &resp)
+					permID = resp.ID
+					permDecision = resp.Result.Decision
+				}
+				// Stale reannounce arriving after resolution must be ignored.
+				writeObj(map[string]any{
+					"id":     "server-4",
+					"method": "interaction/requestPermission",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"requestId": "req-perm-1",
+						"toolName":  "Bash",
+						"riskLevel": "high",
+						"input":     map[string]any{"command": "go test ./..."},
+					},
+				})
+
+				for _, srvID := range []string{"server-5", "server-6", "server-7"} {
+					writeObj(map[string]any{
+						"id":     srvID,
+						"method": "interaction/requestUserInput",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"requestId": "req-q-1",
+							"prompt":    "Choose implementation strategy:",
+							"questions": []map[string]any{
+								{
+									"id":    "q1",
+									"title": "Implementation approach",
+									"options": []map[string]any{
+										{"label": "Native RPC bridge", "description": "Direct stdio protocol"},
+										{"label": "ACP adapter", "description": "Use ACP shim"},
+									},
+									"multiSelect": false,
+								},
+							},
+						},
+					})
+				}
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload":   map[string]any{"kind": "text_delta", "delta": "[q-ready]"},
+					},
+				})
+				qReplyID := "missing"
+				qAns := "missing"
+				if sc.Scan() {
+					var resp struct {
+						ID     string `json:"id"`
+						Result struct {
+							Action  string `json:"action"`
+							Content struct {
+								Answer string `json:"answer"`
+							} `json:"content"`
+						} `json:"result"`
+					}
+					_ = json.Unmarshal([]byte(sc.Text()), &resp)
+					qReplyID = resp.ID
+					if resp.Result.Action == "accept" {
+						qAns = resp.Result.Content.Answer
+					}
+				}
+				// Stale reannounce arriving after resolution must be ignored.
+				writeObj(map[string]any{
+					"id":     "server-8",
+					"method": "interaction/requestUserInput",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"requestId": "req-q-1",
+						"prompt":    "Choose implementation strategy:",
+						"questions": []map[string]any{
+							{
+								"id":    "q1",
+								"title": "Implementation approach",
+								"options": []map[string]any{
+									{"label": "Native RPC bridge", "description": "Direct stdio protocol"},
+									{"label": "ACP adapter", "description": "Use ACP shim"},
+								},
+								"multiSelect": false,
+							},
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "model.streaming",
+						"payload": map[string]any{
+							"kind":  "text_delta",
+							"delta": fmt.Sprintf("perm=%s:%s q=%s:%s", permID, permDecision, qReplyID, qAns),
+						},
+					},
+				})
+				writeObj(map[string]any{
+					"method": "session/event",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"type":      "turn.completed",
+						"payload":   map[string]any{"outcome": "done"},
+					},
+				})
+
 			case "mcp_and_auth":
 				writeObj(map[string]any{
 					"method": "session/event",
@@ -2541,6 +2678,109 @@ func TestHelperZCodeServer(t *testing.T) {
 	nextLine:
 	}
 	os.Exit(0)
+}
+
+func TestZCodeDeduplicatesReannouncedInteractions(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workDir := t.TempDir()
+	t.Setenv("COVE_TEST_ZCODE_HELPER", "1")
+	t.Setenv("COVE_TEST_ZCODE_SCENARIO", "reannounce_interactions")
+
+	var (
+		mu              sync.Mutex
+		approvalCount   int
+		questionCount   int
+		approvalID      string
+		questionRequest QuestionResponder
+		text            strings.Builder
+		handle          *RunHandle
+	)
+	handleReady := make(chan struct{})
+
+	h, err := startZCodeAppServerWithArgs(
+		context.Background(),
+		exe,
+		[]string{"-test.run=^TestHelperZCodeServer$"},
+		RunRequest{
+			Provider:     ProviderZCode,
+			WorktreePath: workDir,
+			Prompt:       "Test reannounced interactions",
+		},
+		func(ev Event) {
+			mu.Lock()
+			switch ev.Kind {
+			case EventError:
+				t.Errorf("unexpected error: %s", ev.Err)
+			case EventApproval:
+				approvalCount++
+				if approvalID == "" {
+					approvalID = ev.ApprovalID
+				}
+			case EventQuestions:
+				questionCount++
+				if questionRequest == nil {
+					questionRequest = ev.QuestionRequest
+				}
+			case EventText:
+				text.WriteString(ev.Text)
+				if ev.Text == "[perm-ready]" {
+					apID := approvalID
+					mu.Unlock()
+					go func() {
+						<-handleReady
+						if !handle.ResolveApproval(apID, ApprovalAllowOnce) {
+							t.Errorf("ResolveApproval(%q) returned false", apID)
+						}
+					}()
+					return
+				}
+				if ev.Text == "[q-ready]" {
+					qReq := questionRequest
+					mu.Unlock()
+					if qReq == nil {
+						t.Error("missing QuestionRequest before [q-ready]")
+						return
+					}
+					if !qReq.Reply([]QuestionAnswer{{Selected: []int{0}}}) {
+						t.Error("QuestionRequest.Reply returned false")
+					}
+					return
+				}
+			}
+			mu.Unlock()
+		},
+	)
+	if err != nil {
+		t.Fatalf("startZCodeAppServerWithArgs: %v", err)
+	}
+	handle = h
+	close(handleReady)
+
+	select {
+	case <-h.Done():
+	case <-time.After(10 * time.Second):
+		h.Cancel()
+		t.Fatal("timed out waiting for reannounce_interactions turn")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if approvalCount != 1 {
+		t.Fatalf("expected 1 EventApproval after reannounces, got %d", approvalCount)
+	}
+	if questionCount != 1 {
+		t.Fatalf("expected 1 EventQuestions after reannounces, got %d", questionCount)
+	}
+	got := text.String()
+	if !strings.Contains(got, "perm=server-3:allow") {
+		t.Fatalf("expected permission reply to latest server-3, got %q", got)
+	}
+	if !strings.Contains(got, "q=server-7:[1] Native RPC bridge") {
+		t.Fatalf("expected user input reply to latest server-7, got %q", got)
+	}
 }
 
 func TestZCodeResumeRejectedModeStopsSend(t *testing.T) {

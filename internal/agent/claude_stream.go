@@ -497,6 +497,10 @@ func startClaudeStreamWithArgs(
 					}
 				})
 			}, func(err error) {
+				if isLineSkip(err) {
+					emit(Event{Kind: EventLog, Text: err.Error()})
+					return
+				}
 				emit(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
 			})
 		}()

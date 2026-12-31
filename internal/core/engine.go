@@ -836,6 +836,43 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 	if e.hookServer != nil {
 		req.HookURL = e.hookServer.ThreadURL(th.ID)
 	}
+	if provider == agent.ProviderAntigravity && e.prefsPath != "" {
+		if prefs, loadErr := config.Load(e.prefsPath); loadErr == nil {
+			key, keyErr := config.LoadAntigravityAPIKey(config.AntigravityAPIKeyPath(e.prefsPath))
+			if prefs.AntigravityUseAPIKey {
+				req.AuthMode = agent.AuthModeGeminiAPIKey
+				if keyErr == nil && key != "" {
+					req.Environment = agent.WithEnvVar(os.Environ(), "GEMINI_API_KEY", key)
+				}
+			} else if keyErr == nil && key != "" {
+				req.AuthMode = agent.AuthModeOAuthPersonal
+			}
+		}
+	}
+	if provider == agent.ProviderCodex && e.prefsPath != "" {
+		if prefs, loadErr := config.Load(e.prefsPath); loadErr == nil {
+			accountID := ""
+			for _, st := range prefs.Threads {
+				if st.ID == threadID {
+					accountID = strings.TrimSpace(st.CodexAccountID)
+					break
+				}
+			}
+			if accountID == "" {
+				accountID = strings.TrimSpace(prefs.DefaultCodexAccount)
+			}
+			if accountID != "" {
+				for _, acc := range prefs.CodexAccounts {
+					if acc.ID == accountID {
+						if dir := agent.ExpandCodexHome(acc.CodexHome); dir != "" {
+							req.Environment = agent.WithEnvVar(os.Environ(), "CODEX_HOME", dir)
+						}
+						break
+					}
+				}
+			}
+		}
+	}
 	// Register the turn before Start, which may block or emit events synchronously.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	run := &activeRun{messageID: assistantID, cancel: cancel, startedAt: th.UpdatedAt}

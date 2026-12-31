@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -773,17 +774,16 @@ func startSubprocessWithEnv(
 
 		go func() {
 			defer wg.Done()
-			limit := defaultAgentLineLimit
-			if req.Provider == ProviderPi {
-				// Pi embeds tool images in JSONL; a 15 MiB image alone takes 20 MiB in base64.
-				limit = 24 * 1024 * 1024
-			}
-			scanLinesWithLimit(stdout, limit, func(line string) {
+			scanLines(stdout, func(line string) {
 				if onEvent != nil {
 					parseLine(line, onEvent)
 				}
 			}, func(err error) {
 				if onEvent != nil {
+					if isLineSkip(err) {
+						onEvent(Event{Kind: EventLog, Text: err.Error()})
+						return
+					}
 					onEvent(Event{Kind: EventError, Err: err.Error(), Outcome: TurnInterrupted})
 				}
 			})
@@ -841,7 +841,23 @@ func startSubprocessWithEnv(
 	}, nil
 }
 
-const defaultAgentLineLimit = 4 * 1024 * 1024
+// defaultAgentLineLimit caps one stream frame; 24 MiB covers base64-embedded
+// tool images (a 15 MiB image alone takes 20 MiB in base64).
+const defaultAgentLineLimit = 24 * 1024 * 1024
+
+// lineSkipError reports a stream frame over the per-line cap that was skipped;
+// the stream keeps draining and the run is not failed.
+type lineSkipError struct{ Limit int }
+
+func (e *lineSkipError) Error() string {
+	return fmt.Sprintf("agent output line exceeded %d bytes and was skipped", e.Limit)
+}
+
+// isLineSkip reports whether err is the recoverable oversized-frame skip.
+func isLineSkip(err error) bool {
+	var skip *lineSkipError
+	return errors.As(err, &skip)
+}
 
 func scanLines(r io.Reader, handle func(string), report func(error)) {
 	scanLinesWithLimit(r, defaultAgentLineLimit, handle, report)
@@ -858,7 +874,7 @@ func scanLinesWithLimit(r io.Reader, maxLine int, handle func(string), report fu
 		if !skipping {
 			if len(line)+len(part) > maxLine {
 				skipping = true
-				report(fmt.Errorf("agent output line exceeded %d bytes and was skipped", maxLine))
+				report(&lineSkipError{Limit: maxLine})
 			} else {
 				line = append(line, part...)
 			}

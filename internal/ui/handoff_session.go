@@ -91,7 +91,7 @@ func (t *Thread) resetAgentSession() {
 	t.ContextUsed, t.ContextWindow = 0, 0
 	t.AvailableCommands = nil
 	t.claudeCommandsProbeKey = ""
-	t.goal, t.goalUnsupported, t.resumeOnQuota = nil, false, false
+	t.goal, t.goalUnsupported, t.resumeOnQuota, t.quotaLimited = nil, false, false, false
 	t.pendingGoal = ""
 	t.goalFallback = ""
 	t.AgentTermCmd, t.AgentTermErr = "", ""

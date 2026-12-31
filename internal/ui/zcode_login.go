@@ -24,7 +24,7 @@ func (a *App) agentModelReady(prov Provider, model string) bool {
 	if !st.Installed || st.InWSL() {
 		return true
 	}
-	c := a.modelCatalogs[modelCatalogKey{ProviderZCode, ""}]
+	c := a.modelCatalogs[modelCatalogKey{provider: ProviderZCode}]
 	if c == nil && a.Win == nil {
 		return true
 	} // headless fixtures
@@ -42,6 +42,14 @@ func (a *App) agentModelReady(prov Provider, model string) bool {
 }
 
 func (a *App) renderAgentAuth(p components.Palette, prov Provider) {
+	if prov == ProviderAntigravity && a.AntigravityUseAPIKey {
+		if strings.TrimSpace(a.AntigravityAPIKey) != "" {
+			components.Badge(p.SuccessBg, p.Success, a.t("settings.agents.antigravityAPIKeyBadge"))
+		} else {
+			components.Badge(p.WarningBg, p.Warning, a.t("settings.agents.antigravityAPIKeyMissingBadge"))
+		}
+		return
+	}
 	if prov != ProviderZCode {
 		if auth, ok := a.CLIAuth[agent.Provider(prov)]; ok {
 			switch auth.State {
@@ -56,7 +64,7 @@ func (a *App) renderAgentAuth(p components.Palette, prov Provider) {
 		return
 	}
 	model := a.defaultModelIDFor(prov)
-	c := a.modelCatalogs[modelCatalogKey{prov, ""}]
+	c := a.modelCatalogs[modelCatalogKey{provider: prov}]
 	if a.zcodeLoginCancel != nil {
 		ui.Spinner().Style(s.FontSize(12), s.TextColor(p.TextMuted))
 		ui.Text(a.t("settings.agents.zcodeReauthorizationPending")).Style(s.FontSize(11), s.TextColor(p.TextSecondary))

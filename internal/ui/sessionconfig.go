@@ -19,7 +19,7 @@ func (a *App) applySessionConfig(th *Thread, msg *Message, config *agent.Session
 		}
 	}
 	if agent.UsesWorkspaceModes(agent.Provider(th.Provider)) && len(config.Modes) > 0 {
-		key := modelCatalogKey{th.Provider, a.effectiveWorkDir(th)}
+		key := modelCatalogKey{provider: th.Provider, workDir: a.effectiveWorkDir(th)}
 		catalog := a.workspaceCatalog(key, a.CLIStatus[agent.Provider(th.Provider)])
 		catalog.modes = config.Modes
 		a.publishWorkspaceModesUpdated(th.Provider, key.workDir, th.ID)

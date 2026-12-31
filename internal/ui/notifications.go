@@ -217,6 +217,22 @@ func (a *App) notifyThreadFailed(th *Thread, msg *Message, errText string) {
 	))
 }
 
+// notifyQuotaResumed replaces the failure notification of a thread whose
+// requested automatic resume just started.
+func (a *App) notifyQuotaResumed(th *Thread) {
+	if th == nil || !a.NotifyComplete {
+		return
+	}
+	locale := a.currentLocaleTag()
+	a.notifyDesktop(a.buildThreadNotification(
+		th,
+		"status",
+		i18n.T(locale, "notify.quotaResumedTitle"),
+		"",
+		i18n.T(locale, "quota.autoResumed"),
+	))
+}
+
 func (a *App) notifyThreadInterrupted(th *Thread, msg *Message, reason string) {
 	if th == nil {
 		return

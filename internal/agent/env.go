@@ -28,6 +28,23 @@ func (req RunRequest) environ() []string {
 	return append([]string{}, req.Environment...)
 }
 
+// WithEnvVar returns a copy of base with any existing entries for key removed,
+// appending key=value when value is non-empty.
+func WithEnvVar(base []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if value != "" {
+		out = append(out, prefix+value)
+	}
+	return out
+}
+
 func (req RunRequest) getenv(name string) string {
 	if req.Environment == nil {
 		return os.Getenv(name)

@@ -45,7 +45,15 @@ type zcodeToolTracker struct {
 }
 
 type zcodePendingPerm struct {
-	ch chan ApprovalDecision
+	ch    chan ApprovalDecision
+	msg   zcodeRPCMessage
+	reqID string
+}
+
+type zcodePendingQuestion struct {
+	req   *questionRequest
+	msg   zcodeRPCMessage
+	reqID string
 }
 
 func buildZCodeAppServerArgs(_ RunRequest) []string {
@@ -125,26 +133,30 @@ func startZCodeAppServerWithArgs(
 	}
 
 	var (
-		stdinMu          sync.Mutex
-		stdinClosed      bool
-		rpcMu            sync.Mutex
-		nextRPCID        int64
-		pendingRPC       = map[int64]chan zcodeRPCMessage{}
-		permMu           sync.Mutex
-		permSeq          int
-		pendingPerms     = map[string]*zcodePendingPerm{}
-		questionMu       sync.Mutex
-		questionSeq      int
-		pendingQuestions = map[string]*questionRequest{}
-		sessionMu        sync.Mutex
-		sessionID        string
-		turnSubmitted    atomic.Bool
-		turnFinished     atomic.Bool
-		turnDoneOnce     sync.Once
-		turnDone         = make(chan error, 1)
-		stdoutEOF        = make(chan struct{})
-		stdoutFault      = make(chan error, 1)
-		done             = make(chan struct{})
+		stdinMu              sync.Mutex
+		stdinClosed          bool
+		rpcMu                sync.Mutex
+		nextRPCID            int64
+		pendingRPC           = map[int64]chan zcodeRPCMessage{}
+		permMu               sync.Mutex
+		permSeq              int
+		pendingPerms         = map[string]*zcodePendingPerm{}
+		pendingPermByReq     = map[string]*zcodePendingPerm{}
+		resolvedPermReqs     = map[string]struct{}{}
+		questionMu           sync.Mutex
+		questionSeq          int
+		pendingQuestions     = map[string]*zcodePendingQuestion{}
+		pendingQuestionByReq = map[string]*zcodePendingQuestion{}
+		resolvedQuestionReqs = map[string]struct{}{}
+		sessionMu            sync.Mutex
+		sessionID            string
+		turnSubmitted        atomic.Bool
+		turnFinished         atomic.Bool
+		turnDoneOnce         sync.Once
+		turnDone             = make(chan error, 1)
+		stdoutEOF            = make(chan struct{})
+		stdoutFault          = make(chan error, 1)
+		done                 = make(chan struct{})
 	)
 
 	modeID := zcodeModeID(req)
@@ -211,6 +223,10 @@ func startZCodeAppServerWithArgs(
 			return false
 		}
 		delete(pendingPerms, approvalID)
+		if p.reqID != "" {
+			delete(pendingPermByReq, p.reqID)
+			resolvedPermReqs[p.reqID] = struct{}{}
+		}
 		p.ch <- decision
 		return true
 	}
@@ -219,7 +235,7 @@ func startZCodeAppServerWithArgs(
 		questionMu.Lock()
 		q := pendingQuestions[questionID]
 		questionMu.Unlock()
-		return q != nil && q.offer(answer)
+		return q != nil && q.req != nil && q.req.offer(answer)
 	}
 
 	callRPC := func(callCtx context.Context, method string, params any) (zcodeRPCMessage, error) {
@@ -790,6 +806,7 @@ func startZCodeAppServerWithArgs(
 	handlePermissionRequest := func(msg zcodeRPCMessage) {
 		var p struct {
 			SessionID   string          `json:"sessionId"`
+			RequestID   string          `json:"requestId"`
 			Tool        string          `json:"tool"`
 			ToolName    string          `json:"toolName"`
 			Title       string          `json:"title"`
@@ -799,12 +816,30 @@ func startZCodeAppServerWithArgs(
 			Metadata    json.RawMessage `json:"metadata"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
+		reqID := strings.TrimSpace(p.RequestID)
 
 		permMu.Lock()
+		if reqID != "" {
+			if existing := pendingPermByReq[reqID]; existing != nil {
+				// ZCode reannounces pending interaction requests with a new RPC id
+				// until answered; refresh the reply target without emitting a duplicate card.
+				existing.msg = msg
+				permMu.Unlock()
+				return
+			}
+			if _, resolved := resolvedPermReqs[reqID]; resolved {
+				permMu.Unlock()
+				return
+			}
+		}
 		permSeq++
 		apID := fmt.Sprintf("zcode-perm-%d", permSeq)
 		waitCh := make(chan ApprovalDecision, 1)
-		pendingPerms[apID] = &zcodePendingPerm{ch: waitCh}
+		entry := &zcodePendingPerm{ch: waitCh, msg: msg, reqID: reqID}
+		pendingPerms[apID] = entry
+		if reqID != "" {
+			pendingPermByReq[reqID] = entry
+		}
 		permMu.Unlock()
 
 		rawIn := firstNonEmptyRaw(p.Input, p.Metadata)
@@ -841,49 +876,65 @@ func startZCodeAppServerWithArgs(
 			ApprovalParams:   params,
 		})
 
-		select {
-		case decision := <-waitCh:
-			switch decision {
-			case ApprovalAllowAlways:
-				// ZCode's strict permission reply schema rejects legacy scope/remember keys;
-				// use permissionUpdates.addRules to persist tool approval for the session.
-				res := map[string]any{
-					"decision": "allow",
-				}
-				if toolName != "" {
-					res["permissionUpdates"] = []map[string]any{
-						{
-							"type":     "addRules",
-							"behavior": "allow",
-							"rules": []map[string]any{
-								{"toolName": toolName},
-							},
-						},
+		go func() {
+			select {
+			case decision := <-waitCh:
+				permMu.Lock()
+				replyMsg := entry.msg
+				permMu.Unlock()
+				switch decision {
+				case ApprovalAllowAlways:
+					// ZCode's strict permission reply schema rejects legacy scope/remember keys;
+					// use permissionUpdates.addRules to persist tool approval for the session.
+					res := map[string]any{
+						"decision": "allow",
 					}
+					if toolName != "" {
+						res["permissionUpdates"] = []map[string]any{
+							{
+								"type":     "addRules",
+								"behavior": "allow",
+								"rules": []map[string]any{
+									{"toolName": toolName},
+								},
+							},
+						}
+					}
+					replyToServer(replyMsg, res)
+				case ApprovalAllowOnce:
+					replyToServer(replyMsg, map[string]any{
+						"decision": "allow",
+					})
+				default:
+					replyToServer(replyMsg, map[string]any{
+						"decision": "deny",
+						"reason":   "Denied by user",
+					})
 				}
-				replyToServer(msg, res)
-			case ApprovalAllowOnce:
-				replyToServer(msg, map[string]any{
-					"decision": "allow",
-				})
-			default:
-				replyToServer(msg, map[string]any{
+			case <-runCtx.Done():
+				permMu.Lock()
+				delete(pendingPerms, apID)
+				if reqID != "" {
+					delete(pendingPermByReq, reqID)
+					resolvedPermReqs[reqID] = struct{}{}
+				}
+				replyMsg := entry.msg
+				permMu.Unlock()
+				replyToServer(replyMsg, map[string]any{
 					"decision": "deny",
-					"reason":   "Denied by user",
+					"reason":   "Cancelled",
 				})
 			}
-		case <-runCtx.Done():
-			permMu.Lock()
-			delete(pendingPerms, apID)
-			permMu.Unlock()
-			replyToServer(msg, map[string]any{
-				"decision": "deny",
-				"reason":   "Cancelled",
-			})
-		}
+		}()
 	}
 
 	handleUserInputRequest := func(msg zcodeRPCMessage) {
+		var meta struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(msg.Params, &meta)
+		reqID := strings.TrimSpace(meta.RequestID)
+
 		qs := parseZCodeUserInputQuestions(msg.Params)
 		if len(qs) == 0 {
 			replyToServer(msg, map[string]any{
@@ -894,8 +945,22 @@ func startZCodeAppServerWithArgs(
 		}
 
 		questionMu.Lock()
+		if reqID != "" {
+			if existing := pendingQuestionByReq[reqID]; existing != nil {
+				// ZCode reannounces pending interaction requests with a new RPC id
+				// until answered; refresh the reply target without emitting a duplicate card.
+				existing.msg = msg
+				questionMu.Unlock()
+				return
+			}
+			if _, resolved := resolvedQuestionReqs[reqID]; resolved {
+				questionMu.Unlock()
+				return
+			}
+		}
 		questionSeq++
 		qID := fmt.Sprintf("zcode-q-%d", questionSeq)
+		entry := &zcodePendingQuestion{msg: msg, reqID: reqID}
 		// Both the legacy text resolver and structured cards must consume the same request exactly once.
 		reply := newQuestionRequest(runCtx, func(answers []QuestionAnswer) (any, bool) {
 			if answers == nil {
@@ -916,17 +981,26 @@ func startZCodeAppServerWithArgs(
 		}, func(answer any) {
 			questionMu.Lock()
 			delete(pendingQuestions, qID)
+			if reqID != "" {
+				delete(pendingQuestionByReq, reqID)
+				resolvedQuestionReqs[reqID] = struct{}{}
+			}
+			replyMsg := entry.msg
 			questionMu.Unlock()
 			if answer == nil {
-				replyToServer(msg, map[string]any{"action": "decline", "reason": "Cancelled"})
+				replyToServer(replyMsg, map[string]any{"action": "decline", "reason": "Cancelled"})
 				return
 			}
-			replyToServer(msg, map[string]any{
+			replyToServer(replyMsg, map[string]any{
 				"action":  "accept",
 				"content": map[string]any{"answer": answer},
 			})
 		})
-		pendingQuestions[qID] = reply
+		entry.req = reply
+		pendingQuestions[qID] = entry
+		if reqID != "" {
+			pendingQuestionByReq[reqID] = entry
+		}
 		questionMu.Unlock()
 		emit(Event{Kind: EventQuestions, QuestionID: qID, Questions: qs, QuestionRequest: reply})
 	}
@@ -972,9 +1046,9 @@ func startZCodeAppServerWithArgs(
 					"askUserQuestionAutoResolutionEnabled": false,
 				})
 			case "interaction/requestPermission":
-				go handlePermissionRequest(msg)
+				handlePermissionRequest(msg)
 			case "interaction/requestUserInput":
-				go handleUserInputRequest(msg)
+				handleUserInputRequest(msg)
 			case "session/lifecycle/changed":
 				// Lifecycle transition notifications are informational.
 			default:
@@ -983,6 +1057,10 @@ func startZCodeAppServerWithArgs(
 				}
 			}
 		}, func(err error) {
+			if isLineSkip(err) {
+				emit(Event{Kind: EventLog, Text: err.Error()})
+				return
+			}
 			select {
 			case stdoutFault <- err:
 			default:

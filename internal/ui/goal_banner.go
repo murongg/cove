@@ -39,7 +39,7 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 		components.StatusMorphTransition,
 	).Children(func() {
 		ui.Row().Key(key+"status").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			icon, color := icons.goal, pal.TextSecondary
+			icon, color, label := icons.goal, pal.TextSecondary, a.t(goalStatusKey(t.Provider, status))
 			switch status {
 			case "complete":
 				if t.Provider != ProviderClaude {
@@ -52,13 +52,22 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			case "active":
 				color = pal.Link
 			}
+			if t.resumeOnQuota {
+				icon, color, label = icons.refresh, pal.Link, a.t("quota.waiting")
+			}
 			if status == "active" && !ui.Current().Preferences().ReduceMotion {
 				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(color), style.Opacity(components.LivePulseOpacity()), style.NoShrink(true))
 			} else {
 				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(color), style.NoShrink(true))
 			}
-			label := a.t(goalStatusKey(t.Provider, status))
 			ui.Text(label).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true), style.NoShrink(true))
+			if status == "usageLimited" {
+				// Quota polling and tracking changes invalidate the reset time.
+				a.sig.settingsRev.Get()
+				if reset := a.quotaResetLabel(t.Provider); reset != "" {
+					ui.Text(reset).Style(style.FontSize(12), style.TextColor(pal.TextSecondary), style.SingleLine(true), style.NoShrink(true))
+				}
+			}
 			preview := strings.Join(strings.Fields(g.Objective), " ")
 			if tab.goalExpanded {
 				preview = ""
@@ -71,12 +80,12 @@ func (a *App) renderGoal(pal components.Palette, pane *ChatPane, tab *ChatTab, t
 			// On restore, allow the CLI to rediscover its commands. An explicitly
 			// empty list means this session no longer accepts goal commands.
 			if t.supportsGoal() || t.AvailableCommands == nil && t.Provider != ProviderCodex {
-				if status == "usageLimited" && t.Provider == ProviderCodex && a.quota.tracked[ProviderCodex] && t.RunHandle == nil {
+				if status == "usageLimited" && quotaResumeAvailable(t) && t.RunHandle == nil {
 					name := "autoResume"
 					if t.resumeOnQuota {
 						name = "cancelAutoResume"
 					}
-					button(name, icons.refresh, t.resumeOnQuota, func() { t.resumeOnQuota = !t.resumeOnQuota })
+					button(name, icons.refresh, t.resumeOnQuota, func() { a.toggleQuotaResume(t) })
 				}
 				for _, control := range t.goalControls() {
 					key := control.LabelKey

@@ -78,7 +78,11 @@ func (c *DesktopClient) Start(ctx context.Context, id string, req DesktopRunRequ
 	}
 	// Inherit this desktop's CLI configuration without storing credentials
 	// in the LaunchAgent plist or the replay journal.
-	req.Environment = os.Environ()
+	if len(req.RunRequest.Environment) > 0 {
+		req.Environment = append([]string(nil), req.RunRequest.Environment...)
+	} else if len(req.Environment) == 0 {
+		req.Environment = os.Environ()
+	}
 	if req.SessionCacheGeneration != "" {
 		// Earlier helpers already include the incoming environment in their ACP
 		// cache signature, so a helper surviving an update sees the switch too.

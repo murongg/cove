@@ -182,13 +182,27 @@ type App struct {
 	InputPredictions          bool
 	MobileSyncEnabled         bool
 	// MobileSyncNetwork is "" (auto: relay -> custom -> tailscale -> lan), "relay", "custom", "tailscale", or "lan".
-	MobileSyncNetwork string
-	MobileQRModalOpen bool
-	CustomSyncURL     string
-	RelayEnabled      bool
-	RelayURL          string
-	RelaySecret       string
-	RelayHostID       string
+	MobileSyncNetwork    string
+	MobileQRModalOpen    bool
+	CustomSyncURL        string
+	RelayEnabled         bool
+	RelayURL             string
+	RelaySecret          string
+	RelayHostID          string
+	AntigravityUseAPIKey bool
+	AntigravityAPIKey    string
+	antigravityKeyEdit   bool
+
+	// Multi-Codex account profiles (per-account CODEX_HOME).
+	CodexAccounts        []config.CodexAccount
+	DefaultCodexAccount  string
+	codexAuthByAccount   map[string]agent.CodexAuthInfo
+	codexLoginCancel     map[string]context.CancelFunc
+	codexAddingAccount   bool
+	codexAccountNameEdit *ui.Signal[string]
+	codexAccountHomeEdit *ui.Signal[string]
+	codexLoginFn         func(context.Context, string, string) error
+	codexLogoutFn        func(context.Context, string, string) error
 
 	// One-way external workspace sync (Orca / T3 Code -> Cove).
 	ExternalSyncOnStartup       bool
@@ -486,6 +500,17 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 	a.RelayEnabled = p.RelayEnabled
 	a.RelayURL = strings.TrimSpace(p.RelayURL)
 	a.RelayHostID = strings.TrimSpace(p.RelayHostID)
+	a.AntigravityUseAPIKey = p.AntigravityUseAPIKey
+	if keyPath := config.AntigravityAPIKeyPath(a.PrefsPath); keyPath != "" {
+		if key, err := config.LoadAntigravityAPIKey(keyPath); err == nil {
+			a.AntigravityAPIKey = key
+		}
+	}
+	a.CodexAccounts = normalizeCodexAccounts(p.CodexAccounts)
+	a.DefaultCodexAccount = strings.TrimSpace(p.DefaultCodexAccount)
+	if a.DefaultCodexAccount != "" && a.findCodexAccount(a.DefaultCodexAccount) == nil {
+		a.DefaultCodexAccount = ""
+	}
 	a.ExternalSyncOnStartup = p.ExternalSyncOnStartup
 	a.ExternalSyncSkipOrcaFolders = p.ExternalSyncSkipOrcaFolders
 	a.ExternalSyncIncludeArchived = p.ExternalSyncIncludeArchived
@@ -813,6 +838,7 @@ func (a *App) ApplyPreferences(path string, p config.Preferences) {
 				Unread:           st.Unread,
 				TaskDone:         st.TaskDone,
 				Mode:             mode,
+				CodexAccountID:   strings.TrimSpace(st.CodexAccountID),
 				Status:           StatusReady,
 				ReviewNotes:      st.ReviewNotes,
 				Pinned:           st.Pinned,
@@ -1451,6 +1477,7 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 			Unread:           th.Unread,
 			TaskDone:         th.TaskDone,
 			ModeKey:          string(agent.NormalizePermissionMode(agent.Provider(th.Provider), th.Mode)),
+			CodexAccountID:   strings.TrimSpace(th.CodexAccountID),
 			Pinned:           th.Pinned,
 			ReviewNotes:      slices.Clone(th.ReviewNotes),
 
@@ -1512,6 +1539,9 @@ func (a *App) savePreferencesAfter(onSaved func(error)) {
 		DefaultModels:               defaultModels,
 		DefaultEfforts:              defaultEfforts,
 		DefaultModes:                defaultModes,
+		AntigravityUseAPIKey:        a.AntigravityUseAPIKey,
+		CodexAccounts:               slices.Clone(a.CodexAccounts),
+		DefaultCodexAccount:         strings.TrimSpace(a.DefaultCodexAccount),
 		LastBaseBranches:            lastBaseBranches,
 		Repos:                       savedRepos,
 		Threads:                     savedThreads,
@@ -3420,6 +3450,9 @@ func (a *App) dispatchQueuedMessage(tab *ChatTab, t *Thread, msg QueuedMessage) 
 			CreatedAt:    time.Now(),
 			ThinkingLive: true,
 		}
+		if msg.quotaResume {
+			a.appendAgentStatus(reply, a.t("quota.autoResumed"))
+		}
 		t.Messages = append(t.Messages, reply)
 		a.savePreferences()
 		a.publishRemoteEvent("message.created", map[string]string{"thread_id": t.ID})
@@ -3670,18 +3703,19 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ThinkingLive: !isDemo && a.Runner != nil,
 		}
 		th := &Thread{
-			ID:          id,
-			Title:       title,
-			Workspace:   WorkspaceQuick,
-			Provider:    model.Provider,
-			ModelID:     modelID,
-			Effort:      effort,
-			ServiceTier: tab.NewServiceTier,
-			ModelLabel:  displayLabel,
-			Mode:        mode,
-			Status:      StatusRunning,
-			Elapsed:     "0m 00s",
-			IsDemo:      isDemo,
+			ID:             id,
+			Title:          title,
+			Workspace:      WorkspaceQuick,
+			Provider:       model.Provider,
+			ModelID:        modelID,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			ModelLabel:     displayLabel,
+			Mode:           mode,
+			CodexAccountID: tab.NewCodexAccountID,
+			Status:         StatusRunning,
+			Elapsed:        "0m 00s",
+			IsDemo:         isDemo,
 			Messages: []*Message{
 				a.outgoingMessage("", prompt, atts),
 				reply,
@@ -3751,22 +3785,23 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ThinkingLive: !repo.IsDemo && a.Runner != nil,
 		}
 		th := &Thread{
-			ID:           id,
-			RepoID:       repo.ID,
-			Title:        title,
-			Branch:       mainBranch,
-			BaseBranch:   mainBase,
-			WorktreePath: repo.Path,
-			Workspace:    WorkspaceMainRepo,
-			Provider:     model.Provider,
-			ModelID:      modelID,
-			Effort:       effort,
-			ServiceTier:  tab.NewServiceTier,
-			ModelLabel:   displayLabel,
-			Mode:         mode,
-			Status:       StatusRunning,
-			Elapsed:      "0m 00s",
-			IsDemo:       repo.IsDemo,
+			ID:             id,
+			RepoID:         repo.ID,
+			Title:          title,
+			Branch:         mainBranch,
+			BaseBranch:     mainBase,
+			WorktreePath:   repo.Path,
+			Workspace:      WorkspaceMainRepo,
+			Provider:       model.Provider,
+			ModelID:        modelID,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			ModelLabel:     displayLabel,
+			Mode:           mode,
+			CodexAccountID: tab.NewCodexAccountID,
+			Status:         StatusRunning,
+			Elapsed:        "0m 00s",
+			IsDemo:         repo.IsDemo,
 			Messages: []*Message{
 				a.outgoingMessage("", prompt, atts),
 				reply,
@@ -3833,22 +3868,23 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ThinkingLive: !tab.TargetIsDemo && a.Runner != nil,
 		}
 		th := &Thread{
-			ID:           id,
-			RepoID:       targetRepoID,
-			Title:        title,
-			Branch:       targetBranch,
-			BaseBranch:   targetBase,
-			WorktreePath: tab.TargetWorktreePath,
-			Workspace:    WorkspaceWorktree,
-			Provider:     model.Provider,
-			ModelID:      modelID,
-			Effort:       effort,
-			ServiceTier:  tab.NewServiceTier,
-			ModelLabel:   displayLabel,
-			Mode:         mode,
-			Status:       StatusRunning,
-			Elapsed:      "0m 00s",
-			IsDemo:       tab.TargetIsDemo,
+			ID:             id,
+			RepoID:         targetRepoID,
+			Title:          title,
+			Branch:         targetBranch,
+			BaseBranch:     targetBase,
+			WorktreePath:   tab.TargetWorktreePath,
+			Workspace:      WorkspaceWorktree,
+			Provider:       model.Provider,
+			ModelID:        modelID,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			ModelLabel:     displayLabel,
+			Mode:           mode,
+			CodexAccountID: tab.NewCodexAccountID,
+			Status:         StatusRunning,
+			Elapsed:        "0m 00s",
+			IsDemo:         tab.TargetIsDemo,
 			Messages: []*Message{
 				a.outgoingMessage("", prompt, atts),
 				reply,
@@ -3890,22 +3926,23 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 			ThinkingLive: true,
 		}
 		th := &Thread{
-			ID:           id,
-			RepoID:       repo.ID,
-			Title:        title,
-			Branch:       branch,
-			BaseBranch:   base,
-			WorktreePath: wt,
-			Workspace:    WorkspaceWorktree,
-			Provider:     model.Provider,
-			ModelID:      modelID,
-			Effort:       effort,
-			ServiceTier:  tab.NewServiceTier,
-			ModelLabel:   displayLabel,
-			Mode:         mode,
-			Status:       StatusRunning,
-			Elapsed:      "0m 00s",
-			IsDemo:       false,
+			ID:             id,
+			RepoID:         repo.ID,
+			Title:          title,
+			Branch:         branch,
+			BaseBranch:     base,
+			WorktreePath:   wt,
+			Workspace:      WorkspaceWorktree,
+			Provider:       model.Provider,
+			ModelID:        modelID,
+			Effort:         effort,
+			ServiceTier:    tab.NewServiceTier,
+			ModelLabel:     displayLabel,
+			Mode:           mode,
+			CodexAccountID: tab.NewCodexAccountID,
+			Status:         StatusRunning,
+			Elapsed:        "0m 00s",
+			IsDemo:         false,
 			Messages: []*Message{
 				a.outgoingMessage("", prompt, atts),
 				reply,
@@ -3925,22 +3962,23 @@ func (a *App) createThreadInTab(pane *ChatPane, tab *ChatTab) {
 	wt := repo.Path + "/.worktrees/" + slug
 	draft := fmt.Sprintf("package %s\n\nimport \"context\"\n\n// Draft scaffold generated by %s.\nfunc Execute(ctx context.Context) error {\n\treturn nil\n}\n", sanitizePkg(slug), model.CLI)
 	th := &Thread{
-		ID:           id,
-		RepoID:       repo.ID,
-		Title:        title,
-		Branch:       branch,
-		BaseBranch:   base,
-		WorktreePath: wt,
-		Workspace:    WorkspaceWorktree,
-		Provider:     model.Provider,
-		ModelID:      modelID,
-		Effort:       effort,
-		ServiceTier:  tab.NewServiceTier,
-		ModelLabel:   displayLabel,
-		Mode:         mode,
-		Status:       StatusRunning,
-		Elapsed:      "0m 02s",
-		IsDemo:       true,
+		ID:             id,
+		RepoID:         repo.ID,
+		Title:          title,
+		Branch:         branch,
+		BaseBranch:     base,
+		WorktreePath:   wt,
+		Workspace:      WorkspaceWorktree,
+		Provider:       model.Provider,
+		ModelID:        modelID,
+		Effort:         effort,
+		ServiceTier:    tab.NewServiceTier,
+		ModelLabel:     displayLabel,
+		Mode:           mode,
+		CodexAccountID: tab.NewCodexAccountID,
+		Status:         StatusRunning,
+		Elapsed:        "0m 02s",
+		IsDemo:         true,
 		Files: []*DiffFile{
 			newDiffFile("handler.go", "internal/"+slug+"/handler.go", "A", "", draft),
 		},

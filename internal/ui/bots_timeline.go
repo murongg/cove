@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"cove/internal/agent"
 	"cove/internal/bots"
@@ -305,11 +306,71 @@ func botWorkDurationLabel(durationMS int64) string {
 	return "1s"
 }
 
-func (a *App) renderBotWorkStatusHeader(pal components.Palette, streaming bool, durationMS int64) {
-	label := a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(durationMS)})
-	if streaming {
-		label = a.t("chat.working")
+// botPreviewEntries converts a bot message's resolved worklog into timeline
+// entries for header label/preview computation, filtering hook telemetry noise
+// exactly like the full timeline without needing text offsets.
+func botPreviewEntries(m bots.BotMessage) []botTimelineEntry {
+	rawEntries := m.ResolvedWorklog()
+	if len(rawEntries) == 0 {
+		return nil
 	}
+	hasSubstantive := false
+	for _, e := range rawEntries {
+		if e.Kind == bots.WorklogKindThinking || !isHookTelemetryTool(e.Tool.Label) {
+			hasSubstantive = true
+			break
+		}
+	}
+	entries := make([]botTimelineEntry, 0, len(rawEntries))
+	for i, e := range rawEntries {
+		if hasSubstantive && e.Kind == bots.WorklogKindTool && isHookTelemetryTool(e.Tool.Label) {
+			continue
+		}
+		var id string
+		switch {
+		case e.Kind == bots.WorklogKindTool && e.Tool.ID != "":
+			id = "tool-" + e.Tool.ID
+		case e.Kind == bots.WorklogKindThinking && e.BlockID != "":
+			id = "think-" + e.BlockID
+		default:
+			id = fmt.Sprintf("e-%s-%d", e.Kind, i)
+		}
+		entries = append(entries, botTimelineEntry{id: id, kind: e.Kind, text: e.Text, tool: e.Tool})
+	}
+	return entries
+}
+
+// botWorkActivityPreview resolves the most recent still-running (or latest
+// completed while the turn keeps working) tool label from a bot message's
+// resolved worklog. Workdir swaps in path relativization exactly like the
+// group-level preview, and remote transcripts pass workdir == "".
+func (a *App) botWorkActivityPreview(m bots.BotMessage, workdir string) string {
+	prev := a.renderingWorktreePath
+	a.renderingWorktreePath = workdir
+	defer func() { a.renderingWorktreePath = prev }()
+	g := botEntriesToToolCallGroup(botPreviewEntries(m), true)
+	return a.activeWorkPreview(&g)
+}
+
+// botWorkStatusLabel composes the work-log header label: live turns answer
+// "working · elapsed · current activity", finished turns keep "worked for Xs".
+func (a *App) botWorkStatusLabel(m bots.BotMessage, workdir string, liveElapsed time.Duration) string {
+	if !m.Streaming {
+		return a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
+	}
+	if liveElapsed <= 0 {
+		return a.t("chat.working")
+	}
+	elapsed := formatRunningElapsed(liveElapsed)
+	if act := a.botWorkActivityPreview(m, workdir); act != "" {
+		return a.tf("chat.workingElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act})
+	}
+	return a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
+}
+
+func (a *App) renderBotWorkStatusHeader(pal components.Palette, m bots.BotMessage, workdir string) {
+	label := a.botWorkStatusLabel(m, workdir, time.Since(m.CreatedAt))
+	streaming := m.Streaming
 	ui.Row().Style(
 		s.Width(s.Fill), s.Padding(0, 0, 6, 0),
 		s.BorderColor(pal.BorderSubtle), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
@@ -328,11 +389,12 @@ func (a *App) renderBotWorkStatusReactive(
 	pal components.Palette,
 	msgID string,
 	trackRev func(),
-	lookupMsg func() (bots.BotMessage, bool),
+	lookup func() (bots.BotMessage, string, bool),
+	runActivity func() (botRunActivity, bool),
 ) {
 	show := ui.NewMemo(func() bool {
 		trackRev()
-		m, ok := lookupMsg()
+		m, _, ok := lookup()
 		if !ok {
 			return false
 		}
@@ -340,20 +402,46 @@ func (a *App) renderBotWorkStatusReactive(
 	})
 	live := ui.NewMemo(func() bool {
 		trackRev()
-		m, ok := lookupMsg()
+		m, _, ok := lookup()
 		return ok && m.Streaming
+	})
+	elapsedSig := bindLiveElapsed(trackRev, func() time.Time {
+		m, _, ok := lookup()
+		if !ok {
+			return time.Time{}
+		}
+		return m.CreatedAt
+	}, func() bool {
+		m, _, ok := lookup()
+		return ok && m.Streaming
+	})
+	activity := ui.NewMemo(func() string {
+		trackRev()
+		_ = a.sig.locale.Get()
+		m, workdir, ok := lookup()
+		if !ok || !m.Streaming {
+			return ""
+		}
+		return a.botWorkActivityPreview(m, workdir)
 	})
 	label := ui.NewMemo(func() string {
 		trackRev()
 		_ = a.sig.locale.Get()
-		m, ok := lookupMsg()
+		m, _, ok := lookup()
 		if !ok {
 			return ""
 		}
-		if m.Streaming {
+		if !m.Streaming {
+			return a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
+		}
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
 			return a.t("chat.working")
 		}
-		return a.tf("chat.workedFor", map[string]any{"duration": botWorkDurationLabel(m.DurationMS)})
+		if act := activity.Get(); act != "" {
+			return a.tf("chat.workingElapsedActivity", map[string]any{"elapsed": elapsed, "activity": act})
+		}
+		return a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
 	})
 
 	ui.Show(show, func() {
@@ -367,6 +455,17 @@ func (a *App) renderBotWorkStatusReactive(
 				}, func() {
 					ui.Text(label).Style(s.FontSize(12), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
 				})
+			})
+			// Freshness slot for desktop-owned runs; resident/remote runs pass no
+			// activity getter and render nothing here.
+			ui.Show(func() bool { return live.Get() && runActivity != nil }, func() {
+				freshSig := bindFreshnessSecs(trackRev, func() time.Time {
+					if act, ok := runActivity(); ok && !act.at.IsZero() {
+						return act.at
+					}
+					return time.Time{}
+				}, func() bool { return live.Get() })
+				a.renderWorkFreshness(pal, freshSig)
 			})
 		})
 	})
@@ -410,7 +509,16 @@ func (a *App) renderBotTimelineRailContent(pal components.Palette, msgID string,
 							if disp.TargetMono && disp.Verb == "" {
 								fs = 11.5
 							}
-							components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(s.Grow(1), s.MinWidth(0))
+							if worker := firstDetailLine(item.Detail); item.Kind == "subagent" && worker != "" {
+								// A running sub-agent gets a two-line header so delegated
+								// work surfaces its live inner activity in the bot rail too.
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									components.TextShimmer(pal, disp.AccessibleLabel, false, 12, 400).Style(s.MinWidth(0))
+									components.TextShimmer(pal, worker, false, 11.5, 400).Style(s.MinWidth(0))
+								})
+							} else {
+								components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(s.Grow(1), s.MinWidth(0))
+							}
 						} else if disp.FileRef != nil {
 							ref := disp.FileRef
 							if disp.Verb != "" {
@@ -683,7 +791,7 @@ func (a *App) renderBotTimelineStatic(
 ) string {
 	tl := buildBotTimeline(m, rawText, bodyText)
 	if m.Streaming || len(tl.groups) > 0 || botMessageHasActivity(m) {
-		a.renderBotWorkStatusHeader(pal, m.Streaming, m.DurationMS)
+		a.renderBotWorkStatusHeader(pal, m, workdir)
 	}
 	for i, g := range tl.groups {
 		if strings.TrimSpace(g.prose) != "" {

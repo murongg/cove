@@ -957,7 +957,19 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 						ui.Text(a.t("bots.sectionBots")).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 						ui.Text(strconv.Itoa(len(rb.snap.Bots))).Style(s.FontSize(11), s.TextColor(pal.TextMuted))
 					})
-					for _, bItem := range rb.snap.Bots {
+					remoteBots := slices.Clone(rb.snap.Bots)
+					// Pinned bots lead the remote sidebar too; each group keeps
+					// the snapshot order within itself.
+					slices.SortStableFunc(remoteBots, func(x, y *bots.Bot) int {
+						if x.Pinned != y.Pinned {
+							if x.Pinned {
+								return -1
+							}
+							return 1
+						}
+						return 0
+					})
+					for _, bItem := range remoteBots {
 						b := bItem
 						needs := botNeedsCount(b)
 						hasRun := false
@@ -1067,12 +1079,13 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 								})
 
 								for _, wkItem := range b.Workers {
-									if wkItem.ChatID != ch.ID {
+									if wkItem.ChatID != ch.ID || wkItem.Status == "superseded" {
 										continue
 									}
 									wk := wkItem
 									wkActive := rb.viewKind == botViewWorker && rb.activeBotID == b.ID && rb.activeWkID == wk.ID
-									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wk.Branch).Style(
+									wkLabel := a.botWorkerRowLabel(wk)
+									wkBtn := ui.ButtonBase().Key("rb-wk-"+b.ID+"-"+wk.ID).Label(wkLabel).Style(
 										s.Width(s.Fill), s.Padding(4, 8, 4, 18), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer),
 									).OnClick(func() {
 										rb.selectWorker(b.ID, wk.ID)
@@ -1085,12 +1098,8 @@ func (r *remoteWorkspace) renderRemoteBotsSidebar(pal components.Palette, rb *re
 										wkBtn.Style(s.Hover(s.Background(pal.SurfaceHover)))
 									}
 									wkBtn.Children(func() {
-										wkDot := pal.Success
-										if wk.Status == "running" {
-											wkDot = pal.Link
-										}
-										ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(wkDot), s.NoShrink(true))
-										ui.Text(wk.Branch).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+										ui.Box().Style(s.Width(6), s.Height(6), s.Radius(components.RadiusPill), s.Background(botWorkerStatusColor(pal, wk.Status)), s.NoShrink(true))
+										ui.Text(wkLabel).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextSecondary), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 									})
 								}
 							}
@@ -1276,10 +1285,10 @@ func (r *remoteWorkspace) renderRemoteBotMessageRow(pal components.Palette, rb *
 				a.renderBotTriggerHeader(pal, "rb", m, ts.triggerKind, ts.triggerLabel)
 			})
 
-			a.renderBotWorkStatusReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, bool) {
+			a.renderBotWorkStatusReactive(pal, msgID, func() { rb.rev.Get() }, func() (bots.BotMessage, string, bool) {
 				_, m, ok := lookup()
-				return m, ok
-			})
+				return m, "", ok
+			}, nil)
 
 			// Keep remote worklog disclosures isolated from local bots state and mounted
 			// outside per-delta body rebuilds so hover highlights stay stable.

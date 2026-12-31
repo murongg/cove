@@ -5114,9 +5114,7 @@ func TestSettingsPerAgentDefaultModel(t *testing.T) {
 	}
 
 	// 4. Configure OpenCode default model -> DeepSeek Reasoner (deepseek/deepseek-reasoner).
-	if err := tester.Click("OpenCode Default model"); err != nil {
-		t.Fatalf("open OpenCode default model picker: %v", err)
-	}
+	clickInSettings(t, tester, "OpenCode Default model")
 	tester.Advance(260 * time.Millisecond)
 	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
 		savePNG(t, filepath.Join(dir, "cove-settings-opencode-picker-en.png"), tester.Image())

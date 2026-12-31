@@ -86,7 +86,7 @@ Click the target beside the attachment button or type `/goal`. The **Goal mode**
 
 Grok Build and OpenCode (2.4.6+ with goal metadata) can also report live goal state. Claude Code reports goal changes through CLI acknowledgments. Cove labels completion as an estimate after a successful model turn with no pending background tasks. A later goal check can reopen it. Expand the status bar for the full objective, reported token usage and latest check when available. Cove restores the last snapshot on reopen. An idle goal is not running.
 
-For Codex, enable usage tracking and click the refresh icon on a usage-limited goal to request one automatic resume. Cove waits for a successful quota poll with capacity in every reported window, then checks the goal again with Codex. A new turn, session switch or app restart cancels this request. Budget limits require manual action.
+When a run fails on a usage limit, click the refresh icon above the composer to request one automatic resume. This turns on usage tracking for the agent. Cove waits for a successful usage poll with capacity in every reported window and probes again shortly after the earliest exhausted window resets. A saved goal continues through the agent's `/goal resume`; any other thread receives a continue prompt in the same session. A new turn, session switch or app restart cancels this request. Budget limits require manual action.
 
 For other agents, click the **Goal mode** label to see this session’s goal commands. Press Esc to close the menu and keep your draft. Commands queue while the agent is busy. The CLI version, configuration and installed plugins determine what works.
 

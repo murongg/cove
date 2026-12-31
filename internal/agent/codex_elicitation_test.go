@@ -184,7 +184,7 @@ func TestHelperCodexElicitationServer(t *testing.T) {
 			r6 := readReply(8006)
 
 			// 7. Large (>4 MiB) mcpToolCall completion payload simulating a Retina Computer Use screenshot.
-			largePayload := strings.Repeat("A", defaultAgentLineLimit+1024)
+			largePayload := strings.Repeat("A", 5*1024*1024)
 			write(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "item/completed",

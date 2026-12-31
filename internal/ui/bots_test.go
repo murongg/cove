@@ -2681,7 +2681,7 @@ func TestBotWorkspaceModes(t *testing.T) {
 	a.openBotChat(b.ID, b.Chats[0].ID)
 	tt.Frame()
 	dir := mgr.Store().BotDir(b.Slug)
-	catalog := a.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, a.CLIStatus[agent.ProviderOpenCode])
+	catalog := a.workspaceCatalog(modelCatalogKey{provider: ProviderOpenCode, workDir: dir}, a.CLIStatus[agent.ProviderOpenCode])
 	catalog.modes = []agent.PermissionOption{{ID: "yolo", Label: "Sample mode"}, {ID: "plan", Label: "Review"}}
 	a.openBotPermPicker(b.ID, false, ui.Rect{X: 100, Y: 100})
 	tt.Advance(250 * time.Millisecond)

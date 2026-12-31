@@ -330,6 +330,11 @@ func (a *App) renderAgentProfile(p components.Palette, opt modelOption) {
 			ui.Text(a.t("history.local")).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(p.Text))
 			a.renderHistoryImportAction(p, prov)
 		})
+
+		if prov == ProviderAntigravity {
+			components.Divider(p)
+			a.renderAntigravityAPIKeySection(p, "agents-agy-key-", 0)
+		}
 	}
 
 	// Per-agent quota tracking toggle, status, refresh, and live reading.

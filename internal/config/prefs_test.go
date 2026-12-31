@@ -293,3 +293,54 @@ func TestSavedRepoNonGitAndSubReposRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected multi-repo folder: %+v", got.Repos[1])
 	}
 }
+
+func TestAntigravityAPIKeyPersistence(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "cove", "preferences.json")
+	keyPath := AntigravityAPIKeyPath(prefsPath)
+	if keyPath == "" {
+		t.Fatal("expected non-empty AntigravityAPIKeyPath")
+	}
+
+	got, err := LoadAntigravityAPIKey(keyPath)
+	if err != nil || got != "" {
+		t.Fatalf("missing key file: got (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	const secret = "AIzaSyTestKey1234567890"
+	if err := SaveAntigravityAPIKey(keyPath, "  "+secret+" \n"); err != nil {
+		t.Fatalf("SaveAntigravityAPIKey: %v", err)
+	}
+	got, err = LoadAntigravityAPIKey(keyPath)
+	if err != nil || got != secret {
+		t.Fatalf("LoadAntigravityAPIKey = (%q, %v), want (%q, nil)", got, err, secret)
+	}
+	st, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("expected private permissions on key file, got %04o", perm)
+	}
+
+	if err := Save(prefsPath, Preferences{Onboarded: true, AntigravityUseAPIKey: true}); err != nil {
+		t.Fatalf("Save prefs: %v", err)
+	}
+	loaded, err := Load(prefsPath)
+	if err != nil || !loaded.AntigravityUseAPIKey {
+		t.Fatalf("Load prefs AntigravityUseAPIKey = (%v, %v), want (true, nil)", loaded.AntigravityUseAPIKey, err)
+	}
+	rawPrefs, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("read prefs: %v", err)
+	}
+	if strings.Contains(string(rawPrefs), secret) {
+		t.Fatalf("preferences.json must never contain the API key secret")
+	}
+
+	if err := SaveAntigravityAPIKey(keyPath, ""); err != nil {
+		t.Fatalf("clear SaveAntigravityAPIKey: %v", err)
+	}
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("expected cleared key file to be removed, err=%v", err)
+	}
+}

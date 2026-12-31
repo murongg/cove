@@ -976,7 +976,20 @@ func (a *App) renderThreadSubheader(pal components.Palette, pane *ChatPane, tab 
 					case StatusRunning:
 						a.renderRunningStatusPill(pal, t, compact)
 					default:
-						components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
+						// A usage limit is settled together with the status. Only an
+						// armed resume changes the pill without a new status.
+						ui.Dynamic(func() {
+							trackRev(&t.turnRev)
+							if t.quotaBlocked() {
+								icon, label := icons.alertCircle, a.t("goal.usageLimited")
+								if t.resumeOnQuota {
+									icon, label = icons.refresh, a.t("quota.waiting")
+								}
+								components.StatusPill(pal.WarningBg, pal.Warning, icon, false, label)
+								return
+							}
+							components.StatusPill(pal.SuccessBg, pal.Success, icons.check, false, a.t("status.ready"))
+						})
 					}
 				})
 				if !compact {
@@ -1805,6 +1818,20 @@ func (a *App) renderNewThreadCanvas(pal components.Palette, pane *ChatPane, tab 
 										a.openModelPicker(pane, tab, true, model.Provider, workDir, modelWrap.Bounds())
 									})
 							})
+							if model.Provider == ProviderCodex && len(a.CodexAccounts) > 0 {
+								acctID := a.effectiveCodexAccountIDForTab(tab, nil)
+								acctLbl := a.codexAccountCompactLabel(acctID)
+								acctWrap := ui.Box().Key("blank-codex-acct-" + tab.ID)
+								acctWrap.Children(func() {
+									active := a.SimplePicker.Open && a.SimplePicker.Kind == "codex-account" && a.SimplePicker.TabID == tab.ID
+									components.GhostButton(pal, acctLbl+" ▾", icons.user, pal.TextMuted, active).
+										Key("blank-codex-acct-btn-" + tab.ID).
+										OnClick(func() {
+											a.focusPane(pane)
+											a.openSimplePicker("codex-account", pane, tab, acctWrap.Bounds())
+										})
+								})
+							}
 							if !compact {
 								modeLbl, danger := a.composerMode(model.Provider, tab.NewMode, workDir, "")
 								modeCol := pal.TextMuted
@@ -2797,6 +2824,25 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		trackRev(&t.turnRev)
 		return m.ThinkingLive
 	})
+	// Live turns compose the header from a ticking elapsed duration plus the
+	// most recent still-running tool so the header always answers "how long"
+	// and "doing what right now" without expanding the work-log.
+	elapsedSig := bindLiveElapsed(
+		func() { trackRev(&t.turnRev) },
+		func() time.Time { return t.StartedAt },
+		func() bool { return m.ThinkingLive },
+	)
+	activity := ui.NewMemo(func() string {
+		a.trackChat(&m.activityRev)
+		_ = a.sig.locale.Get()
+		if !m.ThinkingLive || m.Tools == nil {
+			return ""
+		}
+		defer a.bindRenderThread(t)()
+		g := *m.Tools
+		g.Items = m.topLevelTools(a.visibleToolItems(g.Items))
+		return a.activeWorkPreview(&g)
+	})
 	label := ui.NewMemo(func() string {
 		a.trackChat(&m.activityRev)
 		_ = m.ensureDoneSig().Get()
@@ -2805,7 +2851,30 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 		if !m.ThinkingLive {
 			return a.tf("chat.workedFor", map[string]any{"duration": a.workDurationFor(m)})
 		}
-		return a.t("chat.working")
+		elapsed := elapsedSig.Get()
+		if elapsed == "" {
+			return a.t("chat.working")
+		}
+		var parts []string
+		if len(m.PlanSteps) > 0 {
+			done := 0
+			for _, step := range m.PlanSteps {
+				if step.Status == "done" {
+					done++
+				}
+			}
+			parts = append(parts, a.tf("chat.planProgress", map[string]any{"done": done, "total": len(m.PlanSteps)}))
+		}
+		if act := activity.Get(); act != "" {
+			parts = append(parts, act)
+		}
+		if len(parts) == 0 {
+			return a.tf("chat.workingElapsed", map[string]any{"elapsed": elapsed})
+		}
+		return a.tf("chat.workingElapsedActivity", map[string]any{
+			"elapsed":  elapsed,
+			"activity": strings.Join(parts, a.t("chat.summarySep")),
+		})
 	})
 
 	ui.Row().Style(
@@ -2847,6 +2916,11 @@ func (a *App) renderWorkStatus(pal components.Palette, pane *ChatPane, t *Thread
 				trackRev(&t.turnRev)
 				a.renderCIResults(pal, pane, t, m)
 			})
+		})
+		// Freshness slot: answers "is it still alive?" while the turn streams.
+		ui.Show(live, func() {
+			freshSig := bindFreshnessSecs(func() { trackRev(&t.turnRev) }, func() time.Time { return t.activityTime() }, func() bool { return m.ThinkingLive })
+			a.renderWorkFreshness(pal, freshSig)
 		})
 	})
 }
@@ -3158,12 +3232,13 @@ func (a *App) renderToolRailItem(pal components.Palette, pane *ChatPane, t *Thre
 		parentID, meta  string
 		running, failed bool
 		exitCode        *int
+		worker          string // Live sub-agent activity; changes re-render the row header.
 	}
 	header := ui.NewMemoFunc(func() toolHeader {
 		a.trackChat(&m.activityRev)
 		disp := display.Get()
 		disp.ExpandedDetail = ""
-		return toolHeader{disp, item.ParentID, item.Meta, item.Running, item.Failed, item.ExitCode}
+		return toolHeader{disp, item.ParentID, item.Meta, item.Running, item.Failed, item.ExitCode, strings.TrimSpace(item.workerText)}
 	}, func(x, y toolHeader) bool {
 		// Resolving a file path allocates a new reference even for the same file.
 		if a, b := x.display.FileRef, y.display.FileRef; a != nil && b != nil && *a == *b {
@@ -3299,7 +3374,16 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 				if disp.TargetMono && disp.Verb == "" {
 					fs = 11.5
 				}
-				components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(style.Grow(1), style.MinWidth(0))
+				if worker := firstDetailLine(item.workerText); item.Kind == "subagent" && worker != "" {
+					// A running sub-agent gets a two-line header so delegated work
+					// surfaces its live inner activity instead of a black box.
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						components.TextShimmer(pal, disp.AccessibleLabel, false, 12, 400).Style(style.MinWidth(0))
+						components.TextShimmer(pal, worker, false, 11.5, 400).Style(style.MinWidth(0))
+					})
+				} else {
+					components.TextShimmer(pal, disp.AccessibleLabel, disp.TargetMono && disp.Verb == "", fs, 400).Style(style.Grow(1), style.MinWidth(0))
+				}
 			} else if disp.FileRef != nil {
 				ref := disp.FileRef
 				if disp.Verb != "" {
@@ -3368,6 +3452,11 @@ func (a *App) renderToolRailHeader(pal components.Palette, pane *ChatPane, t *Th
 			if item.Running {
 				if meta := a.localizedToolMeta(item.Meta); meta != "" {
 					ui.Text(meta).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				}
+				// Running sub-agents tick their own elapsed duration inline.
+				if item.Kind == "subagent" && !item.StartedAt.IsZero() {
+					elapsedSig := bindLiveElapsed(nil, func() time.Time { return item.StartedAt }, nil)
+					ui.Text(elapsedSig).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true))
 				}
 				ui.Spinner().Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 			} else if item.ExitCode != nil {
@@ -3597,6 +3686,13 @@ func (a *App) renderPlanCard(pal components.Palette, pane *ChatPane, m *Message)
 				ui.Icon(icons.listChecks).Style(style.FontSize(13), style.TextColor(pal.TextMuted), style.NoShrink(true))
 				ui.Text(title).Style(style.FontSize(12), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 				ui.Text(progress).Style(style.FontSize(11), style.FontFeatures(components.TabularNums), style.TextColor(pal.TextMuted), style.SingleLine(true))
+				// Slim completion bar so progress reads at a glance even collapsed.
+				ui.Box().Style(style.Width(64), style.Height(3), style.Radius(components.RadiusPill), style.Background(pal.SurfaceMuted), style.Margin(0, 2), style.Overflow(style.Clip), style.NoShrink(true)).Children(func() {
+					if doneCount > 0 {
+						frac := float32(doneCount) / float32(len(m.PlanSteps))
+						ui.Box().Style(style.Width(max(float32(4), 64*frac)), style.Height(3), style.Radius(components.RadiusPill), style.Background(pal.Success))
+					}
+				})
 			})
 			components.AnimatedChevron(icons.chevronR, m.PlanOpen, 11, pal.TextMuted)
 		})
@@ -4381,6 +4477,9 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 						trackRev(&t.goalRev)
 						a.renderGoal(pal, pane, tab, t)
 					})
+					ui.Dynamic(func() {
+						a.renderQuotaWait(pal, pane, tab, t)
+					})
 					if len(t.tasks) > 0 {
 						a.renderAgentTasks(pal, pane, tab, t)
 					}
@@ -4618,6 +4717,24 @@ func (a *App) renderComposer(pal components.Palette, pane *ChatPane, tab *ChatTa
 											a.openModelPicker(pane, tab, false, prov, expandHome(t.WorktreePath), anchor)
 										})
 								})
+								if prov == ProviderCodex && len(a.CodexAccounts) > 0 {
+									acctID := a.effectiveCodexAccountID(t)
+									acctLbl := a.codexAccountCompactLabel(acctID)
+									acctWrap := ui.Box().Key("comp-codex-acct-" + tab.ID)
+									acctWrap.Children(func() {
+										active := a.SimplePicker.Open && a.SimplePicker.Kind == "codex-account" && a.SimplePicker.TabID == tab.ID
+										components.GhostButton(pal, acctLbl+" ▾", icons.user, pal.TextMuted, active).
+											Key("comp-codex-acct-btn-" + tab.ID).
+											OnClick(func() {
+												a.focusPane(pane)
+												anchor := acctWrap.Bounds()
+												if top := surface.Bounds().Y; top >= 240 {
+													anchor.Y = top
+												}
+												a.openSimplePicker("codex-account", pane, tab, anchor)
+											})
+									})
+								}
 								if !compact {
 									modeLbl, danger := a.composerMode(prov, mode, a.effectiveWorkDir(t), t.SessionMode)
 									modeCol := pal.TextMuted

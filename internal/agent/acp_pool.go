@@ -212,6 +212,7 @@ type acpPersistentWorker struct {
 	modeMu   sync.Mutex
 	lastMode string
 	canSteer bool
+	initRaw  json.RawMessage
 
 	sink        acpTurnSink
 	stdoutEOF   chan struct{}
@@ -530,6 +531,9 @@ func startACPWithPool(
 	// The wrapped argv records the WSL distribution and Linux PATH. A warm
 	// worker belongs to the same executable, environment, and worktree.
 	sig := acpWorkerSignature(req.Provider, cmd.Path, cmd.Dir, cmd.Args, cfg.ExtraEnv)
+	if mode := strings.TrimSpace(req.AuthMode); mode != "" {
+		sig += "\x1fauth:" + mode
+	}
 	if req.SessionCacheGeneration != "" {
 		sig += "\x1f" + req.SessionCacheGeneration
 	}
@@ -865,6 +869,10 @@ func startACPWithPool(
 		}, func(line string) {
 			emit(Event{Kind: EventLog, Text: line})
 		}, func(err error) {
+			if isLineSkip(err) {
+				emit(Event{Kind: EventLog, Text: err.Error()})
+				return
+			}
 			select {
 			case faultCh <- err:
 			default:
@@ -882,6 +890,26 @@ func startACPWithPool(
 				if err != nil {
 					return err
 				}
+				if cfg.AuthMethod != nil {
+					method, err := cfg.AuthMethod(init.RawResult)
+					if err != nil {
+						return err
+					}
+					if method != "" {
+						// Authenticate before creating or resuming a session; never open a login UI from ACP.
+						auth, err := worker.callRPC(initCtx, "authenticate", map[string]any{
+							"methodId": method,
+							"_meta":    map[string]bool{"headless": true},
+						})
+						if err != nil {
+							return fmt.Errorf("%s authenticate: %w", cfg.Label, err)
+						}
+						if auth.Error != nil {
+							return fmt.Errorf("%s authenticate: %s", cfg.Label, auth.Error.Message)
+						}
+					}
+				}
+				worker.initRaw = init.RawResult
 				worker.canSteer = req.Provider == ProviderOhMyPi && init.Meta.Steering.Supported
 				emit(Event{Kind: EventLog, Text: cfg.Label + " session initialized"})
 			} else {
@@ -902,6 +930,17 @@ func startACPWithPool(
 			if session == nil || (wantSID != "" && wantSID != session.SessionID) {
 				worker.commands.reset()
 				session, err := startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
+				if err != nil && isACPAuthRequiredError(err) && cfg.FallbackAuthMethod != nil {
+					if fallbackMethod := cfg.FallbackAuthMethod(worker.initRaw); fallbackMethod != "" {
+						auth, authErr := worker.callRPC(initCtx, "authenticate", map[string]any{
+							"methodId": fallbackMethod,
+							"_meta":    map[string]bool{"headless": true},
+						})
+						if authErr == nil && auth.Error == nil {
+							session, err = startACPSession(initCtx, worker.callRPC, cfg.Label, cwd, cfg.SendAddDirs, req, &suppressUpdates)
+						}
+					}
+				}
 				if err != nil {
 					return err
 				}

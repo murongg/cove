@@ -126,6 +126,9 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 		}
 
 	case ProviderAntigravity:
+		if strings.EqualFold(strings.TrimSpace(req.AuthMode), AuthModeGeminiAPIKey) {
+			args = append(args, "--settings", `{"modelProvider":"gemini"}`)
+		}
 		if req.SessionID != "" {
 			args = append(args, "--conversation", req.SessionID)
 		}

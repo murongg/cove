@@ -101,28 +101,29 @@ type ChatTab struct {
 	jumpQuestion       *QuestionCardState
 
 	// Per-tab draft state when ThreadID == "" (New Chat canvas).
-	NewSessionMode   NewSessionMode
-	NewPrompt        string
-	blankModeSig     *ui.Signal[int]
-	tasksOpen        *ui.Signal[bool]
-	taskOutputOpen   *ui.Signal[string]
-	slashSelSig      *ui.Signal[int]
-	slashRev         *ui.Signal[int]
-	slashDismissed   bool
-	slashLastInput   string
-	slashLastCaret   int
-	composerMentions *mentionMenu
-	NewPromptCaret   int
-	NewSelStart      int
-	NewSelEnd        int
-	NewLastLen       int
-	NewRepoIdx       int
-	NewBranchIdx     int
-	NewProvider      Provider
-	NewModelID       string
-	NewEffort        string
-	NewServiceTier   string
-	NewMode          agent.PermissionMode
+	NewSessionMode    NewSessionMode
+	NewPrompt         string
+	blankModeSig      *ui.Signal[int]
+	tasksOpen         *ui.Signal[bool]
+	taskOutputOpen    *ui.Signal[string]
+	slashSelSig       *ui.Signal[int]
+	slashRev          *ui.Signal[int]
+	slashDismissed    bool
+	slashLastInput    string
+	slashLastCaret    int
+	composerMentions  *mentionMenu
+	NewPromptCaret    int
+	NewSelStart       int
+	NewSelEnd         int
+	NewLastLen        int
+	NewRepoIdx        int
+	NewBranchIdx      int
+	NewProvider       Provider
+	NewModelID        string
+	NewEffort         string
+	NewServiceTier    string
+	NewMode           agent.PermissionMode
+	NewCodexAccountID string
 
 	// Optional existing worktree binding when user selects an existing worktree
 	// in the New Chat canvas or clicks "+" on a worktree in the sidebar.

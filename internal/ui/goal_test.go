@@ -800,18 +800,18 @@ func TestGoalElapsedAndQuotaGuards(t *testing.T) {
 	runner := &featureCaptureRunner{}
 	a.Runner = runner
 	available := agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 15}}}
-	a.resumeLimitedGoals(available)
+	a.resumeQuotaLimited(ProviderCodex, available)
 	th.resumeOnQuota = true
-	a.resumeLimitedGoals(agent.Quota{})
-	a.resumeLimitedGoals(agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 25}, {Minutes: 10080, UsedPercent: 100}}})
+	a.resumeQuotaLimited(ProviderCodex, agent.Quota{})
+	a.resumeQuotaLimited(ProviderCodex, agent.Quota{Windows: []agent.QuotaWindow{{Minutes: 300, UsedPercent: 25}, {Minutes: 10080, UsedPercent: 100}}})
 	if len(runner.reqs) > 0 {
 		t.Fatal("unsafe resume")
 	}
-	a.resumeLimitedGoals(available)
+	a.resumeQuotaLimited(ProviderCodex, available)
 	if th.RunHandle != nil {
 		<-th.RunHandle.Done()
 	}
-	a.resumeLimitedGoals(available)
+	a.resumeQuotaLimited(ProviderCodex, available)
 	if len(runner.reqs) != 1 || runner.reqs[0].Prompt != "/goal resume" || th.resumeOnQuota {
 		t.Fatal("expected one explicit resume")
 	}

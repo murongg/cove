@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 )
@@ -26,7 +27,14 @@ func withCodexProbe[T any](ctx context.Context, bin string, req RunRequest, maxL
 }
 
 func fetchCodexAppServerModels(ctx context.Context, bin, workDir string) ([]ModelChoice, error) {
+	return fetchCodexAppServerModelsWithHome(ctx, bin, workDir, "")
+}
+
+func fetchCodexAppServerModelsWithHome(ctx context.Context, bin, workDir, codexHome string) ([]ModelChoice, error) {
 	req := RunRequest{Provider: ProviderCodex, WorktreePath: workDir}
+	if dir := ExpandCodexHome(codexHome); dir != "" {
+		req.Environment = WithEnvVar(os.Environ(), "CODEX_HOME", dir)
+	}
 	return withCodexProbe(ctx, bin, req, defaultAgentLineLimit, func(rpc modelProbeRPC) ([]ModelChoice, error) {
 		models := []ModelChoice{{Label: "Default (CLI)", IconKind: "codex"}}
 		seen := map[string]bool{"": true}

@@ -824,6 +824,121 @@ func (m *Manager) UndoTidyUp(botID string) error {
 }
 
 // TogglePause pauses or resumes a bot.
+// sidebarOrderLocked returns the visible sidebar order: pinned bots first,
+// preserving the stored order within each group.
+func sidebarOrderLocked(bots []*Bot) []*Bot {
+	pinned := make([]*Bot, 0, len(bots))
+	rest := make([]*Bot, 0, len(bots))
+	for _, b := range bots {
+		if b.Pinned {
+			pinned = append(pinned, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	return append(pinned, rest...)
+}
+
+func botIndexByID(bots []*Bot, id string) int {
+	for i, b := range bots {
+		if b.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// persistBotOrderLocked rewrites the registry slug list to match the in-memory
+// bot order so reloads and remote clients observe the same sequence.
+func (m *Manager) persistBotOrderLocked() error {
+	reg, err := m.store.LoadRegistry()
+	if err != nil {
+		return err
+	}
+	slugs := make([]string, 0, len(m.bots))
+	for _, b := range m.bots {
+		slugs = append(slugs, b.Slug)
+	}
+	reg.BotSlugs = slugs
+	return m.store.SaveRegistry(reg)
+}
+
+// CanMoveBot reports whether MoveBot would perform a relative move of this bot
+// right now (false at the visible list edges and the pinned-group boundary).
+func (m *Manager) CanMoveBot(botID string, dir int) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	order := sidebarOrderLocked(m.bots)
+	idx := botIndexByID(order, botID)
+	if idx < 0 {
+		return false
+	}
+	target := idx + dir
+	return target >= 0 && target < len(order) && order[target].Pinned == order[idx].Pinned
+}
+
+// MoveBot moves a bot up (dir == -1) or down (dir == +1) within its pinned
+// group of the visible sidebar order, persisting the new order into
+// registry.json. It reports false when the move is a no-op at the group edge
+// or the bot is unknown.
+func (m *Manager) MoveBot(botID string, dir int) bool {
+	if err := m.beginEdit(botID); err != nil {
+		return false
+	}
+	moved := false
+	order := sidebarOrderLocked(m.bots)
+	idx := botIndexByID(order, botID)
+	target := idx + dir
+	if idx >= 0 && target >= 0 && target < len(order) && order[target].Pinned == order[idx].Pinned {
+		i := botIndexByID(m.bots, botID)
+		j := botIndexByID(m.bots, order[target].ID)
+		m.bots[i], m.bots[j] = m.bots[j], m.bots[i]
+		moved = m.persistBotOrderLocked() == nil
+	}
+	m.endEdit()
+	if moved {
+		m.notifyChange()
+	}
+	return moved
+}
+
+// SetBotPinned pins a bot above all unpinned bots, or unpins it back to the
+// top of the unpinned group, persisting both the flag and the new order.
+func (m *Manager) SetBotPinned(botID string, pinned bool) bool {
+	if err := m.beginEdit(botID); err != nil {
+		return false
+	}
+	moved := false
+	idx := botIndexByID(m.bots, botID)
+	if idx >= 0 {
+		b := m.bots[idx]
+		if b.Pinned != pinned {
+			b.Pinned = pinned
+			if err := m.store.SaveBot(b); err != nil {
+				b.Pinned = !pinned
+			} else {
+				// Relocate to the boundary of its new group: pinned bots sit
+				// above unpinned ones, keeping each group's relative order.
+				m.bots = slices.Delete(m.bots, idx, idx+1)
+				pos := len(m.bots)
+				for i, other := range m.bots {
+					if !other.Pinned {
+						pos = i
+						break
+					}
+				}
+				m.bots = slices.Insert(m.bots, pos, b)
+				moved = m.persistBotOrderLocked() == nil
+			}
+		}
+	}
+	m.endEdit()
+	if moved {
+		m.notifyChange()
+	}
+	return moved
+}
+
 func (m *Manager) TogglePause(botID string) (bool, error) {
 	if err := m.beginEdit(botID); err != nil {
 		return false, err
@@ -4400,4 +4515,35 @@ func (m *Manager) SetBotAvatarFile(botID, srcPath string) (string, error) {
 	}
 	m.notifyChange()
 	return spec, nil
+}
+
+// DeleteWorker removes a worktree worker from the bot. Cancelling a live turn
+// for this worker is the caller's responsibility.
+func (m *Manager) DeleteWorker(botID, workerID string) error {
+	if err := m.beginEdit(botID); err != nil {
+		return err
+	}
+	bot := m.findBotLocked(botID)
+	if bot == nil {
+		m.endEdit()
+		return errors.New("bot not found")
+	}
+	found := false
+	bot.Workers = slices.DeleteFunc(bot.Workers, func(w BotWorker) bool {
+		if w.ID == workerID {
+			found = true
+			return true
+		}
+		return false
+	})
+	if !found {
+		m.endEdit()
+		return errors.New("worker not found")
+	}
+	err := m.store.SaveBot(bot)
+	m.endEdit()
+	if err == nil {
+		m.notifyChange()
+	}
+	return err
 }

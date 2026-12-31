@@ -18,19 +18,20 @@ import (
 )
 
 type acpConfig struct {
-	Label            string // Short process label for logs & errors (e.g. "agy acp", "opencode acp")
-	ProviderName     string // Human-readable provider name for approval prompts (e.g. "Antigravity", "OpenCode")
-	Args             []string
-	ExtraEnv         []string
-	ModeID           string
-	ModePerTurn      bool // Reapply the selected mode when the CLI can change it after processing a prompt.
-	ResolveMode      func(sessRes acpSessionResult, desired string) string
-	SendAddDirs      bool
-	AuthMethod       func(json.RawMessage) (string, error)
-	Notification     func(method, sessionID string, params json.RawMessage, tasks *acpTasks, emit func(Event))
-	FormatToolCall   func(name string, rawInput json.RawMessage) (label, detail string)
-	PreTurnHook      func(sessionID string) any
-	FallbackThinking func(sessionID string, preState any) []string
+	Label              string // Short process label for logs & errors (e.g. "agy acp", "opencode acp")
+	ProviderName       string // Human-readable provider name for approval prompts (e.g. "Antigravity", "OpenCode")
+	Args               []string
+	ExtraEnv           []string
+	ModeID             string
+	ModePerTurn        bool // Reapply the selected mode when the CLI can change it after processing a prompt.
+	ResolveMode        func(sessRes acpSessionResult, desired string) string
+	SendAddDirs        bool
+	AuthMethod         func(json.RawMessage) (string, error)
+	FallbackAuthMethod func(json.RawMessage) string
+	Notification       func(method, sessionID string, params json.RawMessage, tasks *acpTasks, emit func(Event))
+	FormatToolCall     func(name string, rawInput json.RawMessage) (label, detail string)
+	PreTurnHook        func(sessionID string) any
+	FallbackThinking   func(sessionID string, preState any) []string
 }
 
 type acpMessage struct {
@@ -1044,6 +1045,10 @@ func startACP(
 					}
 				}
 			}, func(err error) {
+				if isLineSkip(err) {
+					emit(Event{Kind: EventLog, Text: err.Error()})
+					return
+				}
 				// A dropped RPC response cannot be matched to its waiting call.
 				select {
 				case stdoutFault <- err:

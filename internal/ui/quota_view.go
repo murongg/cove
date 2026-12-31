@@ -50,9 +50,15 @@ func (a *App) renderQuotaPopover(pal components.Palette, tips *components.Toolti
 					})
 				})
 				ui.Dynamic(func() {
-					// Quota polling and tracking changes invalidate the settings and this view.
+					// Quota polling, tracking, and agent-enable changes invalidate the settings and this view.
 					a.sig.settingsRev.Get()
-					if len(a.quota.tracked) == 0 {
+					listed := 0
+					for _, model := range availableModels {
+						if a.quotaListable(model.Provider) {
+							listed++
+						}
+					}
+					if listed == 0 {
 						components.Inset(pal).Style(s.Padding(12), s.Gap(8)).Children(func() {
 							ui.Text(a.t("quota.empty")).Style(s.FontSize(12), s.TextColor(pal.TextSecondary))
 							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
@@ -67,7 +73,7 @@ func (a *App) renderQuotaPopover(pal components.Palette, tips *components.Toolti
 					}
 					ui.ScrollView().Key("quota-popover-list").Style(s.Width(s.Fill), s.MaxHeight(340), s.Gap(8)).Children(func() {
 						for _, model := range availableModels {
-							if a.quota.tracked[model.Provider] {
+							if a.quotaListable(model.Provider) {
 								a.renderQuotaSummary(pal, model)
 							}
 						}
@@ -95,7 +101,11 @@ func (a *App) renderQuotaSummary(pal components.Palette, model modelOption) {
 				renderProviderIcon(provider, 16, pal)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(model.Name).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
+				title := model.Name
+				if provider == ProviderCodex && len(a.CodexAccounts) > 0 {
+					title += " · " + a.codexAccountLabel(a.DefaultCodexAccount)
+				}
+				ui.Text(title).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text), s.SingleLine(true))
 				ui.Text(status).Style(s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true))
 			})
 			if installed && entry != nil && len(entry.reading.Windows) > 0 {
@@ -137,7 +147,7 @@ func (a *App) renderQuotaControls(pal components.Palette) {
 func (a *App) canRefreshQuota() bool {
 	now := time.Now()
 	for p := range a.quota.tracked {
-		if !a.CLIStatus[agent.Provider(p)].Installed || a.quota.retryAt[p].After(now) {
+		if !a.EnabledAgents[p] || !a.CLIStatus[agent.Provider(p)].Installed || a.quota.retryAt[p].After(now) {
 			continue
 		}
 		if entry := a.quota.entries[p]; entry == nil || entry.cancel == nil {

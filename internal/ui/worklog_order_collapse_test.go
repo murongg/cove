@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -384,10 +385,19 @@ func TestBotStreamingInterleavedTimelineMatchesMainChat(t *testing.T) {
 			})
 			tt.Frame()
 
-			// While streaming: top status shows Working... without a duplicate bottom Running spinner
-			// inside the transcript (only the left sidebar "Running" filter pill uses status.running).
-			if !tt.HasText(a.t("chat.working")) {
-				t.Fatalf("expected top working status %q, texts=%q", a.t("chat.working"), tt.Texts())
+			// While streaming: top status shows "Working · elapsed · current activity"
+			// without a duplicate bottom Running spinner inside the transcript (only
+			// the left sidebar "Running" filter pill uses status.running).
+			workingPrefix := strings.TrimSuffix(strings.ReplaceAll(a.t("chat.workingElapsed"), "{elapsed}", ""), " ")
+			foundWorking := false
+			for _, txt := range tt.Texts() {
+				if strings.HasPrefix(txt, workingPrefix) && strings.Contains(txt, "go test ./internal/bots") {
+					foundWorking = true
+					break
+				}
+			}
+			if !foundWorking {
+				t.Fatalf("expected top working status %q with running command, texts=%q", workingPrefix, tt.Texts())
 			}
 			runningCount := 0
 			for _, txt := range tt.Texts() {

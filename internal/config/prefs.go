@@ -189,6 +189,7 @@ type SavedThread struct {
 	TUIStartedAt     string            `json:"tui_started_at,omitempty"`
 	Mode             int               `json:"mode,omitempty"`
 	ModeKey          string            `json:"mode_key,omitempty"`
+	CodexAccountID   string            `json:"codex_account_id,omitempty"`
 	Pinned           bool              `json:"pinned,omitempty"`
 	ReviewNotes      []SavedReviewNote `json:"review_notes,omitempty"`
 	Messages         []SavedMessage    `json:"messages,omitempty"`
@@ -272,46 +273,57 @@ type SavedSidebar struct {
 	CollapsedWorktrees map[string]bool   `json:"collapsed_worktrees,omitempty"`
 }
 
+// CodexAccount stores a named Codex CLI account profile backed by an
+// isolated CODEX_HOME directory.
+type CodexAccount struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CodexHome string `json:"codex_home,omitempty"` // Empty means default (~/.codex or $CODEX_HOME)
+}
+
 // Preferences stores Cove's first-launch and workspace settings.
 type Preferences struct {
-	Onboarded         bool              `json:"onboarded"`
-	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
-	HistoryChecked    map[string]bool   `json:"history_checked,omitempty"`
-	EnabledAgents     []string          `json:"enabled_agents"`
-	QuotaAgents       []string          `json:"quota_agents,omitempty"`
-	LastProvider      string            `json:"last_provider,omitempty"`
-	DefaultModels     map[string]string `json:"default_models,omitempty"`
-	DefaultEfforts    map[string]string `json:"default_efforts,omitempty"`
-	DefaultModes      map[string]string `json:"default_modes,omitempty"`
-	LastBaseBranches  map[string]string `json:"last_base_branches,omitempty"`
-	Repos             []SavedRepo       `json:"repos,omitempty"`
-	Threads           []SavedThread     `json:"threads,omitempty"`
-	ChatLayout        *SavedPane        `json:"chat_layout,omitempty"`
-	Sidebar           SavedSidebar      `json:"sidebar,omitzero"`
-	WorkspaceName     string            `json:"workspace_name,omitempty"`
-	ExternalEditor    int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
-	VSCodeNativeTab   bool              `json:"vscode_native_tab,omitempty"`
-	ThemeMode         int               `json:"theme_mode,omitempty"` // 0 System, 1 Light, 2 Dark
-	CompactDensity    bool              `json:"compact_density,omitempty"`
-	DiffLayout        int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
-	FontSize          int               `json:"font_size,omitempty"`   // base body size in DIPs
-	UIFont            string            `json:"ui_font,omitempty"`     // "" = default UI font stack
-	MonoFont          string            `json:"mono_font,omitempty"`   // "" = default monospace font stack
-	WorktreeRoot      string            `json:"worktree_root,omitempty"`
-	BaseBranch        string            `json:"base_branch,omitempty"`
-	RunSetupScript    bool              `json:"run_setup_script"`
-	TmuxPersist       bool              `json:"tmux_persist"`
-	NotifyApproval    bool              `json:"notify_approval"`
-	NotifyComplete    bool              `json:"notify_complete"`
-	HookPort          string            `json:"hook_port,omitempty"`
-	HideHookOutput    bool              `json:"hide_hook_output,omitempty"`
-	DisableAutoUpdate bool              `json:"disable_auto_update,omitempty"`
-	SkippedVersion    string            `json:"skipped_version,omitempty"`
-	BackgroundRuns    *bool             `json:"background_runs_enabled,omitempty"`
-	PreventSleep      bool              `json:"prevent_sleep,omitempty"`
-	InputPredictions  bool              `json:"input_predictions,omitempty"`
-	DisableAnalytics  bool              `json:"disable_analytics,omitempty"`
-	MobileSyncEnabled *bool             `json:"mobile_sync_enabled,omitempty"`
+	Onboarded            bool              `json:"onboarded"`
+	Locale               string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
+	HistoryChecked       map[string]bool   `json:"history_checked,omitempty"`
+	EnabledAgents        []string          `json:"enabled_agents"`
+	QuotaAgents          []string          `json:"quota_agents,omitempty"`
+	LastProvider         string            `json:"last_provider,omitempty"`
+	DefaultModels        map[string]string `json:"default_models,omitempty"`
+	DefaultEfforts       map[string]string `json:"default_efforts,omitempty"`
+	DefaultModes         map[string]string `json:"default_modes,omitempty"`
+	AntigravityUseAPIKey bool              `json:"antigravity_use_api_key,omitempty"`
+	CodexAccounts        []CodexAccount    `json:"codex_accounts,omitempty"`
+	DefaultCodexAccount  string            `json:"default_codex_account,omitempty"`
+	LastBaseBranches     map[string]string `json:"last_base_branches,omitempty"`
+	Repos                []SavedRepo       `json:"repos,omitempty"`
+	Threads              []SavedThread     `json:"threads,omitempty"`
+	ChatLayout           *SavedPane        `json:"chat_layout,omitempty"`
+	Sidebar              SavedSidebar      `json:"sidebar,omitzero"`
+	WorkspaceName        string            `json:"workspace_name,omitempty"`
+	ExternalEditor       int               `json:"external_editor,omitempty"` // 0 VS Code, 1 Cursor, 2 Zed
+	VSCodeNativeTab      bool              `json:"vscode_native_tab,omitempty"`
+	ThemeMode            int               `json:"theme_mode,omitempty"` // 0 System, 1 Light, 2 Dark
+	CompactDensity       bool              `json:"compact_density,omitempty"`
+	DiffLayout           int               `json:"diff_layout,omitempty"` // 0 Unified, 1 Split
+	FontSize             int               `json:"font_size,omitempty"`   // base body size in DIPs
+	UIFont               string            `json:"ui_font,omitempty"`     // "" = default UI font stack
+	MonoFont             string            `json:"mono_font,omitempty"`   // "" = default monospace font stack
+	WorktreeRoot         string            `json:"worktree_root,omitempty"`
+	BaseBranch           string            `json:"base_branch,omitempty"`
+	RunSetupScript       bool              `json:"run_setup_script"`
+	TmuxPersist          bool              `json:"tmux_persist"`
+	NotifyApproval       bool              `json:"notify_approval"`
+	NotifyComplete       bool              `json:"notify_complete"`
+	HookPort             string            `json:"hook_port,omitempty"`
+	HideHookOutput       bool              `json:"hide_hook_output,omitempty"`
+	DisableAutoUpdate    bool              `json:"disable_auto_update,omitempty"`
+	SkippedVersion       string            `json:"skipped_version,omitempty"`
+	BackgroundRuns       *bool             `json:"background_runs_enabled,omitempty"`
+	PreventSleep         bool              `json:"prevent_sleep,omitempty"`
+	InputPredictions     bool              `json:"input_predictions,omitempty"`
+	DisableAnalytics     bool              `json:"disable_analytics,omitempty"`
+	MobileSyncEnabled    *bool             `json:"mobile_sync_enabled,omitempty"`
 	// MobileSyncNetwork selects the URL embedded in the pairing QR code:
 	// "" auto-prefers Relay -> Custom -> Tailscale -> LAN,
 	// "relay", "custom", "tailscale", or "lan" pins the corresponding route.
@@ -628,9 +640,55 @@ func Save(path string, p Preferences) error {
 	return nil
 }
 
+// AntigravityAPIKeyPath returns the isolated 0600 secret file path alongside
+// prefsPath used to store the user's Gemini API key for Antigravity without
+// ever writing the credential into preferences.json.
+func AntigravityAPIKeyPath(prefsPath string) string {
+	if strings.TrimSpace(prefsPath) == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(prefsPath), "antigravity-api-key")
+}
+
+// LoadAntigravityAPIKey reads the stored Gemini API key from path, returning ""
+// when the file does not exist.
+func LoadAntigravityAPIKey(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+// SaveAntigravityAPIKey persists apiKey atomically with 0600 permissions, or
+// removes the file when apiKey is empty.
+func SaveAntigravityAPIKey(path, apiKey string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return writeFileAtomicMode(path, []byte(apiKey+"\n"), 0o700, 0o600)
+}
+
 func writeFileAtomic(path string, data []byte) error {
+	return writeFileAtomicMode(path, data, 0o755, 0)
+}
+
+func writeFileAtomicMode(path string, data []byte, dirPerm, filePerm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
@@ -638,6 +696,13 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	tmpName := f.Name()
+	if filePerm != 0 {
+		if err := f.Chmod(filePerm); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpName)

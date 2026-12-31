@@ -19,6 +19,12 @@ func UsesWorkspaceModels(p Provider) bool {
 // FetchWorkspaceModels uses the same directory and local executable as a session.
 // An empty workDir is used for the provider-wide catalog and quick chats.
 func FetchWorkspaceModels(ctx context.Context, p Provider, bin, workDir string) ([]ModelChoice, error) {
+	return FetchWorkspaceModelsForHome(ctx, p, bin, workDir, "")
+}
+
+// FetchWorkspaceModelsForHome is like FetchWorkspaceModels, but scopes Codex
+// discovery to codexHome when non-empty.
+func FetchWorkspaceModelsForHome(ctx context.Context, p Provider, bin, workDir, codexHome string) ([]ModelChoice, error) {
 	if p == ProviderClaude {
 		models, err := fetchClaudeModels(workDir)
 		if len(models) == 0 {
@@ -34,11 +40,11 @@ func FetchWorkspaceModels(ctx context.Context, p Provider, bin, workDir string) 
 	}
 	switch p {
 	case ProviderCodex:
-		models, err := fetchCodexAppServerModels(ctx, bin, workDir)
+		models, err := fetchCodexAppServerModelsWithHome(ctx, bin, workDir, codexHome)
 		if err == nil && len(models) > 0 {
 			return models, nil
 		}
-		return FetchCodexModels()
+		return FetchCodexModelsForHome(codexHome)
 	case ProviderOpenCode:
 		return fetchCLIModels(ctx, p, bin, workDir, standardEfforts(false))
 	case ProviderMiMoCode:

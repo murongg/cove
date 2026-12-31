@@ -896,7 +896,7 @@ func TestOpenCodeMissingPlanLabel(t *testing.T) {
 	app, _ := newHeadlessApp(false, "en")
 	defer app.Close()
 	dir := t.TempDir()
-	catalog := app.workspaceCatalog(modelCatalogKey{ProviderOpenCode, dir}, agent.CLIStatus{})
+	catalog := app.workspaceCatalog(modelCatalogKey{provider: ProviderOpenCode, workDir: dir}, agent.CLIStatus{})
 	catalog.modes = []agent.PermissionOption{{ID: "build", Label: "Writable", Current: true}}
 	if label, _ := app.composerMode(ProviderOpenCode, agent.ModePlan, dir, "build"); label != app.t("perm.opencode.plan") {
 		t.Errorf("read-only selection shown as %q", label)
@@ -913,7 +913,7 @@ func TestACPCLIComposerModeFallbackAndDynamic(t *testing.T) {
 	if label, _ := app.composerMode(ProviderCline, agent.ModePlan, dir, ""); label != app.t("perm.cli.plan") {
 		t.Fatalf("empty catalog plan label = %q, want %q", label, app.t("perm.cli.plan"))
 	}
-	catalog := app.workspaceCatalog(modelCatalogKey{ProviderCline, dir}, agent.CLIStatus{})
+	catalog := app.workspaceCatalog(modelCatalogKey{provider: ProviderCline, workDir: dir}, agent.CLIStatus{})
 	catalog.modes = []agent.PermissionOption{
 		{ID: "act", Label: "Act", Current: true},
 		{ID: "plan", Label: "Plan"},
@@ -941,7 +941,7 @@ func TestMiMoCodeTUIGuardsHiddenAgent(t *testing.T) {
 	th := app.activeThread()
 	th.Provider = ProviderMiMoCode
 	th.WorktreePath = dir
-	catalog := app.workspaceCatalog(modelCatalogKey{ProviderMiMoCode, dir}, agent.CLIStatus{})
+	catalog := app.workspaceCatalog(modelCatalogKey{provider: ProviderMiMoCode, workDir: dir}, agent.CLIStatus{})
 	catalog.modes = []agent.PermissionOption{
 		{ID: "configured", Label: "Configured", Current: true},
 		{ID: "Sample-X", Label: "Sample X"},

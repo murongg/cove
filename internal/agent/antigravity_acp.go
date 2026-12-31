@@ -2,8 +2,71 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 )
+
+// AuthModeGeminiAPIKey selects Antigravity's native Gemini Developer API key
+// ACP authentication method (`authenticate` with `methodId: "gemini-api-key"`).
+const AuthModeGeminiAPIKey = "gemini-api-key"
+
+// AuthModeOAuthPersonal selects Antigravity's Google account OAuth
+// authentication method (`authenticate` with `methodId: "oauth-personal"`).
+const AuthModeOAuthPersonal = "oauth-personal"
+
+func acpAdvertisesAuthMethod(raw json.RawMessage, methodID string) (advertised bool, hasList bool) {
+	type authMethod struct {
+		ID string `json:"id"`
+	}
+	var init struct {
+		AuthMethods []authMethod `json:"authMethods"`
+	}
+	_ = json.Unmarshal(raw, &init)
+	if len(init.AuthMethods) == 0 {
+		return false, false
+	}
+	return slices.Contains(init.AuthMethods, authMethod{ID: methodID}), true
+}
+
+func antigravityAuthMethod(raw json.RawMessage, authMode, apiKey string) (string, error) {
+	mode := strings.TrimSpace(authMode)
+	switch {
+	case strings.EqualFold(mode, AuthModeGeminiAPIKey):
+		if strings.TrimSpace(apiKey) == "" {
+			return "", errors.New("Gemini API key mode is enabled for Antigravity, but no API key is configured")
+		}
+		if advertised, hasList := acpAdvertisesAuthMethod(raw, AuthModeGeminiAPIKey); hasList && !advertised {
+			return "", errors.New("Antigravity CLI does not advertise gemini-api-key authentication")
+		}
+		return AuthModeGeminiAPIKey, nil
+	case strings.EqualFold(mode, AuthModeOAuthPersonal):
+		if advertised, hasList := acpAdvertisesAuthMethod(raw, AuthModeOAuthPersonal); hasList && !advertised {
+			return "", nil
+		}
+		return AuthModeOAuthPersonal, nil
+	default:
+		return "", nil
+	}
+}
+
+func antigravityFallbackAuthMethod(raw json.RawMessage, authMode string) string {
+	if strings.TrimSpace(authMode) != "" {
+		return ""
+	}
+	if advertised, hasList := acpAdvertisesAuthMethod(raw, AuthModeOAuthPersonal); hasList && advertised {
+		return AuthModeOAuthPersonal
+	}
+	return ""
+}
+
+func isACPAuthRequiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "authentication required")
+}
 
 func buildAntigravityACPArgs(req RunRequest) []string {
 	args := []string{"acp"}
@@ -66,11 +129,17 @@ func startAntigravityACPWithArgsAndPool(
 ) (*RunHandle, error) {
 	mode := antigravityACPModeID(req)
 	return startACPWithPool(ctx, pool, binPath, acpConfig{
-		Label:          "agy acp",
-		ProviderName:   "Antigravity",
-		Args:           args,
-		ModeID:         mode,
-		ModePerTurn:    mode == "plan",
+		Label:        "agy acp",
+		ProviderName: "Antigravity",
+		Args:         args,
+		ModeID:       mode,
+		ModePerTurn:  mode == "plan",
+		AuthMethod: func(raw json.RawMessage) (string, error) {
+			return antigravityAuthMethod(raw, req.AuthMode, req.getenv("GEMINI_API_KEY"))
+		},
+		FallbackAuthMethod: func(raw json.RawMessage) string {
+			return antigravityFallbackAuthMethod(raw, req.AuthMode)
+		},
 		ResolveMode:    resolveACPMode("agy acp", req, onEvent),
 		FormatToolCall: formatAgyToolCall,
 		PreTurnHook: func(sessionID string) any {

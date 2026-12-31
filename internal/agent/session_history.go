@@ -55,6 +55,7 @@ type SessionHistoryRequest struct {
 	// inside WorktreePath at or after this timestamp when SessionID is empty.
 	DiscoveredAfter time.Time
 	CLI             CLIStatus
+	CodexHome       string
 }
 
 // LoadSessionTranscript loads the conversation transcript for req from local
@@ -629,21 +630,14 @@ func extractRawText(raw json.RawMessage) string {
 // ---------------------------------------------------------------------------
 
 func codexHomeRoot() string {
-	if d := strings.TrimSpace(os.Getenv("CODEX_HOME")); d != "" {
-		return d
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".codex")
+	return ResolveCodexHome("")
 }
 
 func findCodexSessionFile(ctx context.Context, req SessionHistoryRequest) (string, string) {
 	if ctx.Err() != nil {
 		return "", req.SessionID
 	}
-	root := codexHomeRoot()
+	root := ResolveCodexHome(req.CodexHome)
 	if root == "" {
 		return "", req.SessionID
 	}

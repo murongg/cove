@@ -1,8 +1,14 @@
 # OS & editor junk
 .DS_Store
+.idea/
+.openidea/
 *.swp
 *.swo
 *~
+
+# Local tool data
+.v2c/
+.video_agent/
 
 # Build & test artifacts
 /cove

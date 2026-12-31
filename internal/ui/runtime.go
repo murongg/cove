@@ -247,8 +247,9 @@ func (a *App) hasWorktreePath(p string) bool {
 }
 
 type modelCatalogKey struct {
-	provider Provider
-	workDir  string
+	provider  Provider
+	workDir   string
+	codexHome string
 }
 
 type modelCatalog struct {
@@ -278,7 +279,7 @@ func (a *App) refreshWorkspaceModes(prov Provider, workDir string) {
 	if !status.Installed || status.InWSL() {
 		return
 	}
-	key := modelCatalogKey{prov, workDir}
+	key := modelCatalogKey{provider: prov, workDir: workDir}
 	catalog := a.workspaceCatalog(key, status)
 	if catalog.checkingModes || len(catalog.modes) > 0 {
 		return
@@ -336,17 +337,29 @@ func (a *App) RefreshModelCatalogs() {
 		return
 	}
 	for _, option := range availableModels {
+		if option.Provider == ProviderCodex {
+			a.refreshModelsAsyncForHome(option.Provider, "", a.effectiveCodexHome(a.DefaultCodexAccount))
+			continue
+		}
 		a.refreshModelsAsync(option.Provider, "")
 	}
 }
 
 func (a *App) refreshWorkspaceModelsAsync(p Provider, workDir string) {
 	if agent.UsesWorkspaceModels(agent.Provider(p)) {
+		if p == ProviderCodex {
+			a.refreshModelsAsyncForHome(p, workDir, a.effectiveCodexHome(a.DefaultCodexAccount))
+			return
+		}
 		a.refreshModelsAsync(p, workDir)
 	}
 }
 
 func (a *App) refreshModelsAsync(p Provider, workDir string) {
+	a.refreshModelsAsyncForHome(p, workDir, "")
+}
+
+func (a *App) refreshModelsAsyncForHome(p Provider, workDir, codexHome string) {
 	provider := agent.Provider(p)
 	status := a.CLIStatus[provider]
 	if !status.Installed || status.InWSL() {
@@ -356,23 +369,30 @@ func (a *App) refreshModelsAsync(p Provider, workDir string) {
 	if !workspaceModels {
 		workDir = ""
 	}
-	key := modelCatalogKey{p, workDir}
+	if p != ProviderCodex {
+		codexHome = ""
+	}
+	key := modelCatalogKey{provider: p, workDir: workDir, codexHome: codexHome}
 	catalog := a.workspaceCatalog(key, status)
 	if catalog.loading {
 		return
 	}
 	catalog.loading = true
+	agyAPIKey := ""
+	if p == ProviderAntigravity {
+		agyAPIKey = a.antigravityEffectiveAPIKey()
+	}
 	go func() {
 		ctx := context.Background()
 		var models []agent.ModelChoice
 		var err error
 		switch {
 		case workspaceModels:
-			models, err = agent.FetchWorkspaceModels(ctx, provider, status.Path, workDir)
+			models, err = agent.FetchWorkspaceModelsForHome(ctx, provider, status.Path, workDir, codexHome)
 		case p == ProviderPi:
 			models, err = agent.FetchPiModels(ctx, status.Path)
 		case p == ProviderAntigravity:
-			models, err = agent.FetchAntigravityModels(ctx)
+			models, err = agent.FetchAntigravityModelsWithAPIKey(ctx, agyAPIKey)
 		case p == ProviderHermes:
 			models, err = agent.FetchHermesModels()
 		case p == ProviderZCode:
@@ -428,8 +448,9 @@ func (a *App) RefreshCLIStatus() {
 			}
 			a.runOnUI(func() {
 				a.CLIAuth = auth
-				delete(a.modelCatalogs, modelCatalogKey{ProviderZCode, ""})
+				delete(a.modelCatalogs, modelCatalogKey{provider: ProviderZCode})
 				a.applyCLIStatus(status)
+				a.refreshCodexAccountsAuth()
 				a.RefreshModelCatalogs()
 			})
 		}()
@@ -1054,6 +1075,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	a.trackTurnStart(th)
 	th.lastActivity = now
 	th.resumeOnQuota = false
+	th.quotaLimited = false
 	th.pendingGoal = th.goalControlKey(prompt)
 	th.Elapsed = "0m 00s"
 	msg.ThinkingLive = true
@@ -1100,6 +1122,8 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 	if a.HookServer != nil {
 		req.HookURL = a.HookServer.ThreadURL(th.ID)
 	}
+	a.applyAntigravityAuth(&req)
+	a.applyCodexAccount(&req, a.effectiveCodexAccountID(th))
 
 	th.TerminalLogs = append(th.TerminalLogs, fmt.Sprintf("$ %s %q", agent.BinaryName(req.Provider), prompt))
 
@@ -1351,6 +1375,13 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 	if !th.StartedAt.IsZero() {
 		th.Elapsed = formatRunningElapsed(time.Since(th.StartedAt))
 	}
+	// Stream events refresh the freshness anchor so "last activity" reflects
+	// live progress, not just turn/approval boundaries.
+	switch ev.Kind {
+	case agent.EventText, agent.EventThinking, agent.EventToolStart,
+		agent.EventToolUpdate, agent.EventToolEnd, agent.EventPlan, agent.EventStatus:
+		th.touchActivity()
+	}
 
 	if msg.retry != nil {
 		switch ev.Kind {
@@ -1466,13 +1497,14 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 				msg.Tools = &ToolCallGroup{ID: a.nextID("tg"), Open: true}
 			}
 			target = &ToolCallItem{
-				ID:       ev.ToolID,
-				ParentID: ev.ToolParentID,
-				Kind:     ev.ToolKind,
-				Label:    i18n.T(a.currentLocaleTag(), "chat.toolCall"),
-				Meta:     "running",
-				Running:  true,
-				blockID:  ev.BlockID,
+				ID:        ev.ToolID,
+				ParentID:  ev.ToolParentID,
+				Kind:      ev.ToolKind,
+				Label:     i18n.T(a.currentLocaleTag(), "chat.toolCall"),
+				Meta:      "running",
+				Running:   true,
+				StartedAt: time.Now(),
+				blockID:   ev.BlockID,
 			}
 			if target.ID == "" {
 				target.ID = a.nextID("tc")
@@ -1793,6 +1825,7 @@ func (a *App) applyAgentEventWithBaseline(th *Thread, msg *Message, ev agent.Eve
 		if msg.outcome == "" {
 			msg.outcome = ev.Outcome
 		}
+		th.quotaLimited = msg.outcome == agent.TurnFailed && agent.QuotaLimited(msg.lastError)
 		th.trackTurnEnd(msg.outcome)
 		if msg.outcome != agent.TurnFailed {
 			msg.handoff = nil
@@ -2616,7 +2649,7 @@ func (a *App) setThreadSession(th *Thread, sessionID string) {
 		th.SessionID = sessionID
 		th.liveTimers = nil
 		th.sessionTimers = nil
-		th.goal, th.goalUnsupported, th.resumeOnQuota = nil, false, false
+		th.goal, th.goalUnsupported, th.resumeOnQuota, th.quotaLimited = nil, false, false, false
 		th.goalFallback = ""
 		th.SessionMode = ""
 		// A replacement session must report its own capabilities. The explicit
@@ -2874,6 +2907,8 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 	if catalog := a.modeCatalog(th.Provider, dir); catalog != nil && len(catalog.modes) > 0 {
 		req.WorkspaceModes = append([]agent.PermissionOption(nil), catalog.modes...)
 	}
+	a.applyAntigravityAuth(&req)
+	a.applyCodexAccount(&req, a.effectiveCodexAccountID(th))
 
 	// Show the command preview while the background launch resolves any
 	// installation-dependent arguments.
@@ -2896,6 +2931,11 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 			"COVE_HOOK_URL="+a.HookServer.ThreadURL(th.ID),
 			"COVE_THREAD_ID="+th.ID,
 		)
+	}
+	if req.Provider == agent.ProviderAntigravity {
+		if key := a.antigravityEffectiveAPIKey(); key != "" {
+			env = append(env, "GEMINI_API_KEY="+key)
+		}
 	}
 	cli := a.CLIStatus[req.Provider]
 	if cli.InWSL() {

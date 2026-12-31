@@ -18,14 +18,24 @@ import (
 )
 
 type botRunEntry struct {
-	id     uint64
-	cancel context.CancelFunc
+	id        uint64
+	cancel    context.CancelFunc
+	startedAt time.Time
+}
+
+// botRunActivity snapshots what a live bot run is doing right now for sidebar
+// rows and work-log headers. Runtime-only state; never persisted.
+type botRunActivity struct {
+	startedAt time.Time
+	label     string
+	at        time.Time // last tool event time, for freshness indicators
 }
 
 type botActiveRuns struct {
 	mu        sync.Mutex
 	nextID    uint64
 	cancels   map[string]botRunEntry
+	activity  map[string]botRunActivity
 	approvals map[string]func(bool)
 }
 
@@ -99,8 +109,37 @@ func (r *botActiveRuns) set(key string, cancel context.CancelFunc) uint64 {
 	}
 	r.nextID++
 	id := r.nextID
-	r.cancels[key] = botRunEntry{id: id, cancel: cancel}
+	startedAt := time.Now()
+	r.cancels[key] = botRunEntry{id: id, cancel: cancel, startedAt: startedAt}
+	if r.activity == nil {
+		r.activity = make(map[string]botRunActivity)
+	}
+	r.activity[key] = botRunActivity{startedAt: startedAt, at: startedAt}
 	return id
+}
+
+// setActivity records the latest tool activity label for a live run. Events
+// arrive on agent goroutines; the snapshot is read on the UI thread.
+func (r *botActiveRuns) setActivity(key, label string) {
+	if label == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	act, ok := r.activity[key]
+	if !ok {
+		return // run already finished and was reaped
+	}
+	act.label = label
+	act.at = time.Now()
+	r.activity[key] = act
+}
+
+func (r *botActiveRuns) snapshotActivity(key string) (botRunActivity, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	act, ok := r.activity[key]
+	return act, ok
 }
 
 func (r *botActiveRuns) clear(key string, id uint64, ctx context.Context) bool {
@@ -115,6 +154,7 @@ func (r *botActiveRuns) clear(key string, id uint64, ctx context.Context) bool {
 		return false
 	}
 	delete(r.cancels, key)
+	delete(r.activity, key)
 	return true
 }
 
@@ -122,6 +162,7 @@ func (r *botActiveRuns) cancel(key string) bool {
 	r.mu.Lock()
 	entry, ok := r.cancels[key]
 	delete(r.cancels, key)
+	delete(r.activity, key)
 	r.mu.Unlock()
 	if ok && entry.cancel != nil {
 		entry.cancel()
@@ -482,6 +523,27 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 	return sb.String()
 }
 
+// botRunActivityLabel distills a streaming agent event into a short sidebar
+// activity label; empty for events that should not update the snapshot.
+func botRunActivityLabel(ev agent.Event) string {
+	switch ev.Kind {
+	case agent.EventToolStart, agent.EventToolUpdate:
+		label := strings.TrimSpace(ev.ToolSummary)
+		if label == "" {
+			label = strings.TrimSpace(ev.ToolTarget)
+		}
+		if label == "" && ev.ToolCommand != "" {
+			label = strings.TrimSpace(agent.UnwrapShellCommand(ev.ToolCommand))
+		}
+		if label == "" {
+			label = strings.TrimSpace(ev.ToolLabel)
+		}
+		return label
+	default:
+		return ""
+	}
+}
+
 func (a *App) runBotStream(
 	runKey, msgID, permMode string,
 	req agent.RunRequest,
@@ -573,10 +635,14 @@ func (a *App) runBotStream(
 			}
 		}
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 
 		handle, startErr := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			textMu.Lock()
 			defer textMu.Unlock()
+			// Track what the run is doing right now for sidebar rows and headers.
+			st.runs.setActivity(runKey, botRunActivityLabel(ev))
 			switch ev.Kind {
 			case agent.EventQuestions:
 				if ev.QuestionRequest != nil && len(ev.Questions) == 0 {
@@ -646,7 +712,7 @@ func (a *App) runBotStream(
 			case agent.EventSessionConfig:
 				if ev.SessionConfig != nil && len(ev.SessionConfig.Modes) > 0 && agent.UsesWorkspaceModes(req.Provider) {
 					a.postOnUI(func() {
-						key := modelCatalogKey{Provider(req.Provider), req.WorktreePath}
+						key := modelCatalogKey{provider: Provider(req.Provider), workDir: req.WorktreePath}
 						a.workspaceCatalog(key, a.CLIStatus[req.Provider]).modes = ev.SessionConfig.Modes
 						a.markBots()
 					})
@@ -1216,6 +1282,8 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()
@@ -1326,6 +1394,8 @@ func (a *App) newDesktopMemoryExecutor() bots.AgentExecutor {
 		var outcome agent.TurnOutcome
 		var handleRef *agent.RunHandle
 		handleReady := make(chan struct{})
+		a.applyAntigravityAuth(&req)
+		a.applyCodexAccount(&req, a.DefaultCodexAccount)
 		handle, err := a.Runner.Start(ctx, req, func(ev agent.Event) {
 			outMu.Lock()
 			defer outMu.Unlock()

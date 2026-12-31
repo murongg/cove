@@ -47,13 +47,30 @@ type quotaSource struct {
 }
 
 func ReadQuota(ctx context.Context, cli CLIStatus) (Quota, error) {
+	return ReadQuotaWithEnv(ctx, cli, nil)
+}
+
+// ReadQuotaWithEnv reads account usage for cli, applying extraEnv overrides
+// (such as CODEX_HOME=...) on top of the current process environment.
+func ReadQuotaWithEnv(ctx context.Context, cli CLIStatus, extraEnv []string) (Quota, error) {
 	// The native quota sources can read credentials belonging to a different
 	// account from the one used in the WSL distribution.
 	if !cli.Installed || cli.InWSL() {
 		return Quota{}, ErrQuotaUnavailable
 	}
 	home, _ := os.UserHomeDir()
-	source := quotaSource{home: home, getenv: os.Getenv, run: runQuotaCommand, http: http.DefaultClient}
+	getenv := os.Getenv
+	if len(extraEnv) > 0 {
+		getenv = func(key string) string {
+			for i := len(extraEnv) - 1; i >= 0; i-- {
+				if k, v, ok := strings.Cut(extraEnv[i], "="); ok && k == key {
+					return v
+				}
+			}
+			return os.Getenv(key)
+		}
+	}
+	source := quotaSource{home: home, getenv: getenv, run: runQuotaCommand, http: http.DefaultClient}
 	return source.read(ctx, cli)
 }
 
@@ -250,7 +267,13 @@ func (s quotaSource) codex(ctx context.Context, bin string) (Quota, error) {
 		return Quota{}, ErrQuotaUnavailable
 	}
 	if bin != "" {
-		q, err := probeCodexQuota(ctx, bin)
+		var extraEnv []string
+		if s.getenv != nil {
+			if ch := strings.TrimSpace(s.getenv("CODEX_HOME")); ch != "" {
+				extraEnv = []string{"CODEX_HOME=" + ch}
+			}
+		}
+		q, err := probeCodexQuota(ctx, bin, extraEnv...)
 		if err == nil {
 			return q, nil
 		}
@@ -269,10 +292,10 @@ func (s quotaSource) codexWeb(ctx context.Context, token, account string) (Quota
 	return s.fetch(ctx, codexUsageURL, token, headers, parseCodexWebQuota)
 }
 
-func probeCodexQuota(ctx context.Context, bin string) (Quota, error) {
+func probeCodexQuota(ctx context.Context, bin string, extraEnv ...string) (Quota, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	cmd := quotaCommand(ctx, bin, nil, "-c", "approval_policy=never", "-c", "features.plugins=false", "app-server", "--stdio")
+	cmd := quotaCommand(ctx, bin, extraEnv, "-c", "approval_policy=never", "-c", "features.plugins=false", "app-server", "--stdio")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return Quota{}, errQuotaRead

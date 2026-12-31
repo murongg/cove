@@ -108,10 +108,15 @@ func (a *App) applyGoalReport(t *Thread, msg *Message, ev agent.Event) {
 	}
 }
 
+// quotaBlocked reports whether the thread is idle because its agent ran out of usage.
+func (t *Thread) quotaBlocked() bool {
+	return t.quotaLimited || t.goal != nil && t.goal.Status == "usageLimited"
+}
+
 // Only an explicit, in-memory request can start a turn. Never carry it
 // through a restart, a session switch, another turn or a change of provider.
-func (a *App) resumeLimitedGoals(reading agent.Quota) {
-	if !a.quota.tracked[ProviderCodex] || len(reading.Windows) == 0 || !a.CLIStatus[agent.ProviderCodex].Installed || a.Runner == nil {
+func (a *App) resumeQuotaLimited(p Provider, reading agent.Quota) {
+	if !a.quota.tracked[p] || len(reading.Windows) == 0 || !a.CLIStatus[agent.Provider(p)].Installed || a.Runner == nil {
 		return
 	}
 	for _, window := range reading.Windows {
@@ -120,14 +125,49 @@ func (a *App) resumeLimitedGoals(reading agent.Quota) {
 		}
 	}
 	for _, t := range a.Threads {
-		if !t.resumeOnQuota || t.Provider != ProviderCodex || t.goal == nil || t.goal.Status != "usageLimited" {
+		if !t.resumeOnQuota || t.Provider != p || !t.quotaBlocked() {
 			continue
 		}
 		t.resumeOnQuota = false
 		if busy, _ := threadActiveRun(t); busy || t.IsDemo || t.Status != StatusReady || t.SessionID == "" || t.ForkPending || len(t.Queue) > 0 || a.isRemovingWorktree(t) {
 			continue
 		}
-		a.dispatchPromptToThread(nil, t, "/goal resume", nil, nil)
+		if !a.dispatchQueuedMessage(nil, t, QueuedMessage{Text: a.quotaResumePrompt(t), quotaResume: true}) {
+			continue
+		}
+		a.toast(a.tf("quota.recoveredToast", map[string]any{"title": t.displayTitle()}))
+		a.notifyQuotaResumed(t)
 		a.markChat()
 	}
+}
+
+// A saved goal continues through its own resume command. Any other thread is
+// asked to carry on inside the same session.
+func (a *App) quotaResumePrompt(t *Thread) string {
+	if t.goal != nil && (t.Provider == ProviderCodex && !t.goalUnsupported || t.supportsGoal()) {
+		for _, control := range t.goalControls() {
+			if control.LabelKey == "goal.resume" {
+				return t.goalControlPrompt(control)
+			}
+		}
+	}
+	return a.t("quota.continuePrompt")
+}
+
+// Recovery is detected through the agent's usage reading, so tracking turns
+// on together with the request.
+func (a *App) toggleQuotaResume(t *Thread) {
+	t.resumeOnQuota = !t.resumeOnQuota
+	if t.resumeOnQuota {
+		if a.quota.tracked[t.Provider] {
+			a.refreshQuotaReading(t.Provider)
+		} else {
+			a.setAgentQuotaTracking(t.Provider, true)
+		}
+	}
+	// The status pill and banner follow the request without a turn change.
+	if a.canSyncSignals() {
+		bumpSig(t.turnRev)
+	}
+	a.markChat()
 }

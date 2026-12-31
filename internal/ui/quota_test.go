@@ -122,6 +122,48 @@ func TestAgentQuotaPopoverEmpty(t *testing.T) {
 	}
 }
 
+func TestAgentQuotaPopoverHidesDisabledAgents(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	t.Cleanup(app.Close)
+	app.CLIStatus = agentQuotaTestCLIs()
+	app.quota.tracked = map[Provider]bool{ProviderCodex: true, ProviderClaude: true}
+	app.quota.entries = map[Provider]*quotaEntry{
+		ProviderCodex:  {checkedAt: time.Now(), reading: agent.Quota{Plan: "Sample plan"}},
+		ProviderClaude: {checkedAt: time.Now(), reading: agent.Quota{Details: []string{"Claude example reading"}}},
+	}
+	app.EnabledAgents[ProviderClaude] = false
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Agent usage"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Sample plan") {
+		t.Error("popover dropped an enabled tracked agent")
+	}
+	if tester.HasText("Claude example reading") {
+		t.Error("popover lists a disabled agent")
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		tester.Advance(260 * time.Millisecond)
+		savePNG(t, filepath.Join(dir, "cove-quota-popover-disabled.png"), tester.Image())
+	}
+	// Re-enabling the agent restores its card while tracking stayed on throughout.
+	app.EnabledAgents[ProviderClaude] = true
+	app.markSettings()
+	tester.Frame()
+	if !tester.HasText("Claude example reading") {
+		t.Error("popover did not restore the re-enabled agent")
+	}
+	// Tracking alone is not enough: tracked but disabled agents leave the empty state.
+	app.EnabledAgents[ProviderCodex] = false
+	app.EnabledAgents[ProviderClaude] = false
+	app.markSettings()
+	tester.Frame()
+	if !tester.HasExactText("Usage tracking is off for all agents.") {
+		t.Error("tracked but disabled agents did not fall back to the empty state")
+	}
+}
+
 func TestAgentQuotaSettings(t *testing.T) {
 	for _, theme := range []struct {
 		name, locale string
@@ -319,6 +361,54 @@ func TestAgentQuotaPollsOnlyTrackedAgentsOnTheirOwnSchedule(t *testing.T) {
 		app.setAgentQuotaTracking(ProviderClaude, false)
 		if app.quota.timer != nil {
 			t.Fatal("quota timer is still armed with tracking off")
+		}
+	})
+}
+
+func TestAgentQuotaSkipsDisabledAgents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app := NewApp()
+		app.DisableLiveTerminal()
+		defer app.Close()
+		app.CLIStatus = agentQuotaTestCLIs()
+		calls := make(chan agent.Provider, 8)
+		app.quota.read = func(_ context.Context, status agent.CLIStatus) (agent.Quota, error) {
+			calls <- status.Provider
+			return agent.Quota{}, nil
+		}
+		app.setAgentQuotaTracking(ProviderCodex, true)
+		synctest.Wait()
+		if got := <-calls; got != agent.ProviderCodex {
+			t.Fatalf("got %s probe, want codex", got)
+		}
+		// A disabled agent keeps its tracking opt-in but is neither polled nor listed.
+		app.EnabledAgents[ProviderCodex] = false
+		app.refreshAgentQuotas(false)
+		synctest.Wait()
+		if entry := app.quota.entries[ProviderCodex]; entry != nil {
+			t.Fatalf("disabled agent kept a quota entry: %+v", entry)
+		}
+		<-time.After(2 * quotaPollInterval)
+		synctest.Wait()
+		select {
+		case p := <-calls:
+			t.Fatalf("probed a disabled agent: %s", p)
+		default:
+		}
+		if app.quota.timer != nil {
+			t.Fatal("quota timer stayed armed without an enabled tracked agent")
+		}
+		// Re-enabling resumes polling on the saved tracking preference.
+		app.EnabledAgents[ProviderCodex] = true
+		app.refreshAgentQuotas(false)
+		synctest.Wait()
+		select {
+		case p := <-calls:
+			if p != agent.ProviderCodex {
+				t.Fatalf("got %s probe, want codex", p)
+			}
+		default:
+			t.Fatal("re-enabled agent was not probed again")
 		}
 	})
 }

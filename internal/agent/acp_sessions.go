@@ -10,7 +10,8 @@ import (
 )
 
 type acpInitialization struct {
-	Meta struct {
+	RawResult json.RawMessage `json:"-"`
+	Meta      struct {
 		Steering struct {
 			Supported bool `json:"supported"`
 		} `json:"steering"`
@@ -61,6 +62,7 @@ func (w *acpPersistentWorker) initialize(ctx context.Context, provider Provider)
 		return init, fmt.Errorf("%s initialize: %s", w.label, resp.Error.Message)
 	}
 	// Some older agents omit capabilities. They can still run ordinary prompts.
+	init.RawResult = resp.Result
 	_ = json.Unmarshal(resp.Result, &init)
 	return init, nil
 }

@@ -727,7 +727,7 @@ func TestAntigravityStreamPlanToolErrorSubagentCheckpointUsage(t *testing.T) {
 }
 
 func TestScanLinesContinuesAfterOversizedOutput(t *testing.T) {
-	input := "first\r\n" + strings.Repeat("x", 4*1024*1024+1) + "\nlast"
+	input := "first\r\n" + strings.Repeat("x", defaultAgentLineLimit+1) + "\nlast"
 	var lines []string
 	var diagnostics []error
 	scanLines(strings.NewReader(input), func(line string) { lines = append(lines, line) }, func(err error) {
@@ -735,6 +735,9 @@ func TestScanLinesContinuesAfterOversizedOutput(t *testing.T) {
 	})
 	if len(diagnostics) != 1 {
 		t.Fatalf("expected one oversized line diagnostic, got %v", diagnostics)
+	}
+	if !isLineSkip(diagnostics[0]) {
+		t.Fatalf("expected a recoverable line-skip diagnostic, got %v", diagnostics[0])
 	}
 	if strings.Join(lines, "|") != "first|last" {
 		t.Fatalf("wanted both valid lines, got %q", lines)
@@ -1036,6 +1039,45 @@ echo '{"type":"item.completed","item":{"id":"mock","type":"agent_message","text"
 		t.Fatal(err)
 	}
 	<-h.Done()
+	if text != "mock result" {
+		t.Fatal(text)
+	}
+}
+
+func TestOversizedStreamFrameIsNonFatal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	dir := t.TempDir()
+	bin := writeWSLTestScript(t, filepath.Join(dir, "mock-codex"), `
+[ "$1" = exec ] && [ "$(cat)" = 'mock-private' ] || exit 1
+dd if=/dev/zero bs=1048576 count=25 2>/dev/null | tr '\0' 'x'
+echo ''
+echo '{"type":"item.completed","item":{"id":"mock","type":"agent_message","text":"mock result"}}'
+`)
+	var logs, errs []string
+	var text string
+	req := RunRequest{Provider: ProviderCodex, GoalResearch: true, WorktreePath: dir, Prompt: "mock-private"}
+	h, err := new(ExecRunner).startProvider(t.Context(), CLIStatus{Path: bin}, req, func(e Event) {
+		switch e.Kind {
+		case EventText:
+			text += e.Text
+		case EventLog:
+			logs = append(logs, e.Text)
+		case EventError:
+			errs = append(errs, e.Err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.Done()
+	if len(errs) != 0 {
+		t.Fatalf("oversized frame must not fail the run, got %v", errs)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "exceeded") {
+		t.Fatalf("expected one skip log, got %v", logs)
+	}
 	if text != "mock result" {
 		t.Fatal(text)
 	}
