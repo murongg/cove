@@ -13,10 +13,12 @@ import (
 )
 
 type blockingWorkerRunner struct {
+	started   atomic.Bool
 	cancelled atomic.Bool
 }
 
 func (r *blockingWorkerRunner) Start(ctx context.Context, _ agent.RunRequest, _ func(agent.Event)) (*agent.RunHandle, error) {
+	r.started.Store(true)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -154,7 +156,7 @@ func TestBotsWorkerMissingStatusAndRemoveFlow(t *testing.T) {
 			a.Runner = runner
 			a.startBotWorkerTurn(cur, wkAlive.ID, "keep running")
 			frameUntil(t, tt, "worker run active", func() bool {
-				return a.isBotRunActive(a.botRunKey(botViewWorker, wkAlive.ID))
+				return runner.started.Load() && a.isBotRunActive(a.botRunKey(botViewWorker, wkAlive.ID))
 			})
 			tt.Frame()
 
