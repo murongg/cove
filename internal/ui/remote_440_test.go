@@ -85,6 +85,9 @@ func TestRemoteNewChatAndSessionCustomModelUI(t *testing.T) {
 			created := false
 			patched := false
 
+			// Resolve reactive locale bindings on the UI thread before serving requests.
+			claudePermissions := core.ConvertPermissionChoices(agent.ProviderClaude, app.t)
+			codexPermissions := core.ConvertPermissionChoices(agent.ProviderCodex, app.t)
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /api/v1/snapshot", func(w http.ResponseWriter, r *http.Request) {
 				json.NewEncoder(w).Encode(core.Snapshot{
@@ -100,12 +103,12 @@ func TestRemoteNewChatAndSessionCustomModelUI(t *testing.T) {
 								{ID: "claude-remote-custom-4-6", Label: "claude-remote-custom-4-6", Efforts: []string{"low", "high"}},
 								{ID: "sonnet", Label: "Claude Sonnet", DefaultEffort: "medium", Efforts: []string{"low", "medium", "high"}},
 							},
-							Permissions: core.ConvertPermissionChoices(agent.ProviderClaude, app.t),
+							Permissions: claudePermissions,
 						},
 						{
 							ID: "codex", Name: "Codex", Label: "Codex CLI", Enabled: true, Installed: true,
 							Models:      []core.ModelOption{{ID: "", Label: "Default (CLI)"}, {ID: "gpt-5.4", Label: "GPT-5.4"}},
-							Permissions: core.ConvertPermissionChoices(agent.ProviderCodex, app.t),
+							Permissions: codexPermissions,
 						},
 					},
 					Threads: []core.Thread{

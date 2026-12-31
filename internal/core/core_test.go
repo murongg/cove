@@ -1590,6 +1590,8 @@ func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
 	}
 
 	// Lowercase "pretooluse" with wait=1 must register an approval and unblock once resolved.
+	_, _, events, unsubscribe := eng.Bus().Subscribe(0)
+	defer unsubscribe()
 	hookURL := hs.ThreadURL("th-lower") + "?wait=1"
 	respCh := make(chan string, 1)
 	errCh := make(chan error, 1)
@@ -1611,18 +1613,20 @@ func TestEngineHookPreToolUseCaseInsensitiveAndNoDeadlock(t *testing.T) {
 		respCh <- string(b)
 	}()
 
+	// Snapshot also probes installed CLIs, which can outlast the hook request.
 	var apID string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		snap := eng.Snapshot()
-		if len(snap.Approvals) > 0 {
-			apID = snap.Approvals[0].ID
-			break
+	deadline := time.After(2 * time.Second)
+	for apID == "" {
+		select {
+		case ev := <-events:
+			if ev.Kind == "approval.requested" {
+				apID = ev.Payload.(Approval).ID
+			}
+		case err := <-errCh:
+			t.Fatal(err)
+		case <-deadline:
+			t.Fatal("expected lowercase pretooluse hook to register an approval")
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if apID == "" {
-		t.Fatal("expected lowercase pretooluse hook to register an approval")
 	}
 	if _, err := eng.ResolveApproval(apID, "approved"); err != nil {
 		t.Fatalf("ResolveApproval: %v", err)
