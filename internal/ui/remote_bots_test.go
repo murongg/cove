@@ -14,6 +14,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/remote"
 	"github.com/egoist/mygo/ui"
@@ -32,6 +33,48 @@ func (fakeRemoteBotRunner) Start(ctx context.Context, req agent.RunRequest, onEv
 		onEvent(agent.Event{Kind: agent.EventText, Text: "Remote host checked: **all tests green**."})
 	}()
 	return agent.NewRunHandle(func() {}, done), nil
+}
+
+func TestEmbeddedRemoteBotUsesCodexIsolationPreference(t *testing.T) {
+	app, tester := newHeadlessApp(false, "en")
+	defer app.Close()
+	tmp := t.TempDir()
+	app.PrefsPath = filepath.Join(tmp, "prefs.json")
+	prefs := config.DefaultPreferences()
+	want := !prefs.CodexIsolationOn()
+	prefs.IsolateCodex = &want
+	if err := config.Save(app.PrefsPath, prefs); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := bots.NewManager(filepath.Join(tmp, "bots"), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock Bot", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.InitBotsManager(mgr)
+	app.Runner = fakeRemoteBotRunner{}
+	app.tailscaleDetect = nil
+	if err := app.StartRemoteServer("127.0.0.1:0", filepath.Join(tmp, "devices.json")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	host, err := remote.PairHost(ctx, "http://"+app.remote.listenAddr, app.remote.pairingCode, "Mock Client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.SendBotChatMessage(ctx, bot.ID, bot.Chats[0].ID, "mock prompt"); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, tester, "remote bot completion", func() bool {
+		chat := mgr.BotByID(bot.ID).Chats[0]
+		return chat.SessionID != "" && !chat.Messages[len(chat.Messages)-1].Streaming
+	})
+	if got := mgr.BotByID(bot.ID).Chats[0].CodexPrivate; got != want {
+		t.Fatalf("remote bot isolation = %v, want %v", got, want)
+	}
 }
 
 func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {

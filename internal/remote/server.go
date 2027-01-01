@@ -52,12 +52,15 @@ func (s *Server) setControlTracker(ct *controlTracker) {
 
 // SetBots attaches a Bots runtime manager and CLI runner so authenticated
 // remote desktop clients can view, chat with, and administer this host's Bots.
-func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner) {
+func (s *Server) SetBots(mgr *bots.Manager, runner agent.Runner, prefsPath ...string) {
 	if mgr == nil {
 		s.bots = nil
 		return
 	}
 	s.bots = newBotsHub(mgr, runner)
+	if len(prefsPath) > 0 {
+		s.bots.prefsPath = prefsPath[0]
+	}
 }
 
 func (s *Server) setBotsHub(h *botsHub) {

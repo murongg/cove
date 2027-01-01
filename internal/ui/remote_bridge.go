@@ -99,7 +99,7 @@ func (a *App) StartRemoteServer(listenAddr, devicesPath string) error {
 	_ = bus
 	handler := remote.NewServer(&desktopRemoteAdapter{app: a}, auth)
 	if a.bots != nil && a.bots.mgr != nil {
-		handler.SetBots(a.bots.mgr, a.Runner)
+		handler.SetBots(a.bots.mgr, a.Runner, a.PrefsPath)
 	}
 	serverCtx, serverCancel := context.WithCancel(context.Background())
 	srv := &http.Server{
