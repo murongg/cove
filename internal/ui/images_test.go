@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -623,6 +624,8 @@ func TestInlineImageCopyAndDismiss(t *testing.T) {
 			tester.ClickAt(ui.Point{X: 10, Y: 150})
 		} else {
 			tester.ClickAt(app.currentWinBounds().Center())
+			tester.Advance(600 * time.Millisecond)
+			tester.Frame()
 		}
 		if app.LightboxImagePath != "" {
 			t.Fatalf("preview stayed open (backdrop=%v)", backdrop)
@@ -783,7 +786,7 @@ func TestUserAttachmentChipClickOpensLightbox(t *testing.T) {
 func TestLightboxLeftRightNavigatesConversationImages(t *testing.T) {
 	tmp := t.TempDir()
 	now := time.Now().Truncate(time.Second)
-	img1 := filepath.Join(tmp, "01-user-att.png")
+	img1 := filepath.Join(tmp, strings.Repeat("sample-", 16)+"01-user-att.png")
 	img2 := filepath.Join(tmp, "02-inline-md.png")
 	img3 := filepath.Join(tmp, "03-linked-gallery.png")
 	writeSolidPNG(t, img1, 200, 120, color.RGBA{R: 220, G: 50, B: 50, A: 255}, now)
@@ -894,6 +897,25 @@ func TestLightboxLeftRightNavigatesConversationImages(t *testing.T) {
 	tester.Frame()
 	if app.LightboxImagePath != img1 || app.LightboxIndex != 0 {
 		t.Fatalf("after clicking ‹ expected img1 (idx=0), got path=%q idx=%d", app.LightboxImagePath, app.LightboxIndex)
+	}
+
+	// A long filename must leave room for dimensions and navigation on narrow windows.
+	tester.Resize(880, 580)
+	tester.Frame()
+	dialog, _ := tester.AccessByRole(ui.RoleDialog, "")
+	if dialog.Bounds.W >= 850 {
+		t.Errorf("filename expanded dialog to %v", dialog.Bounds)
+	}
+	// Hover near the right edge to navigate without returning to the toolbar.
+	tester.MoveTo(ui.Point{X: dialog.Bounds.X + dialog.Bounds.W - 22, Y: dialog.Bounds.Center().Y + 24})
+	if arrow, ok := tester.Find("下一张图片"); !ok || math.Abs(float64(arrow.Center().Y-dialog.Bounds.Center().Y-24)) > 3 {
+		t.Errorf("expected next arrow midway down the image, got %+v", arrow)
+	}
+	if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+		savePNG(t, filepath.Join(dir, "lightbox-edge.png"), tester.Image())
+	}
+	if err := tester.Click("下一张图片"); err != nil || app.LightboxImagePath != img2 {
+		t.Fatal("edge navigation did not advance to the second image")
 	}
 
 	// Esc closes lightbox and clears gallery state.
@@ -1413,5 +1435,152 @@ func TestTransparentInlineImageVisibleOnLightAndDark(t *testing.T) {
 				t.Fatalf("%s (bot chat): expected transparent glyph (%+v) to contrast with backdrop (%+v), got delta=%d", tc.name, botCenter, botBg, botDiff)
 			}
 		})
+	}
+}
+
+func openTestLightbox(t *testing.T, w, h int, dark bool) (*App, *ui.Tester) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "sample.png")
+	writeSolidPNG(t, p, w, h, color.RGBA{R: 60, G: 130, B: 230, A: 255}, time.Now())
+	app, tester := newHeadlessApp(dark, "en")
+	app.activeThread().Messages = []*Message{{ID: "image", Text: "![Sample](" + testFileURL(p) + ")"}}
+	app.Sync()
+	tester.Frame()
+	if err := tester.Click("Sample"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	return app, tester
+}
+
+// AccessAll clips to the viewport. The full bounds identify the pixel under the cursor.
+func lightboxImageBounds(t *testing.T, tester *ui.Tester) ui.Rect {
+	t.Helper()
+	for _, node := range tester.Access().Nodes {
+		if node.Role == ui.RoleImage && node.Label == "sample.png" {
+			r := node.Bounds
+			return ui.Rect{X: float32(r.X), Y: float32(r.Y), W: float32(r.W), H: float32(r.H)}
+		}
+	}
+	t.Fatal("lightbox image missing")
+	return ui.Rect{}
+}
+
+func TestLightboxZoomLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+		dark bool
+	}{
+		{"portrait", 910, 2000, false}, {"landscape", 3000, 800, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, tester := openTestLightbox(t, tc.w, tc.h, tc.dark)
+			panel, _ := tester.AccessByRole(ui.RoleDialog, "")
+			before := lightboxImageBounds(t, tester)
+			pt := ui.Point{X: before.X + before.W*0.7, Y: before.Y + before.H*0.7}
+			tester.Wheel(pt, 0, -10, false, 0)
+			tester.Frame()
+			after := lightboxImageBounds(t, tester)
+			zoomed, _ := tester.AccessByRole(ui.RoleDialog, "")
+			if after.W <= before.W || math.Abs(float64(zoomed.Bounds.W-panel.Bounds.W)) > 20 || math.Abs(float64(zoomed.Bounds.H-panel.Bounds.H)) > 20 {
+				t.Errorf("panel jumped from %+v to %+v", panel.Bounds, zoomed.Bounds)
+			}
+			x, y := after.X+after.W*0.7, after.Y+after.H*0.7
+			if tc.w < tc.h {
+				x, pt.X = after.Center().X, before.Center().X
+			} else {
+				y, pt.Y = after.Center().Y, before.Center().Y
+			}
+			if math.Abs(float64(x-pt.X)) > 2 || math.Abs(float64(y-pt.Y)) > 2 {
+				t.Errorf("lost focus: want %v got %v,%v", pt, x, y)
+			}
+			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {
+				savePNG(t, filepath.Join(dir, "lightbox-"+tc.name+".png"), tester.Image())
+			}
+			badgeVisible := func() bool {
+				for _, el := range tester.AccessAll() {
+					if strings.HasSuffix(el.Name, "%") && el.Bounds.Y > after.Center().Y && math.Abs(float64(el.Bounds.Center().X-zoomed.Bounds.Center().X)) < 2 {
+						return true
+					}
+				}
+				return false
+			}
+			if !badgeVisible() {
+				t.Error("expected zoom badge at bottom center")
+			}
+			tester.Advance(time.Second)
+			tester.Frame()
+			tester.Advance(250 * time.Millisecond)
+			tester.Frame()
+			if badgeVisible() {
+				t.Error("zoom badge did not disappear")
+			}
+			tester.Key(0, ui.Key0)
+			tester.Frame()
+			if got := lightboxImageBounds(t, tester); got != before {
+				t.Errorf("reset: got %+v, want %+v", got, before)
+			}
+		})
+	}
+}
+
+func TestLightboxLongImage(t *testing.T) {
+	app, tester := openTestLightbox(t, 800, 8000, false)
+	initial := lightboxImageBounds(t, tester)
+	tester.Pinch(initial.Center(), 1.1)
+	tester.Frame()
+	if app.LightboxZoom <= 0 || app.LightboxZoom >= 0.1 {
+		t.Errorf("first pinch jumped to %.3f", app.LightboxZoom)
+	}
+	if err := tester.Click("Fit width"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	got := lightboxImageBounds(t, tester)
+	if got.W < 1150 || got.W > 1170 || math.Abs(float64(got.Y-initial.Y)) > 2 {
+		t.Errorf("expected full width from top, got %+v", got)
+	}
+	tester.Scroll(initial.Center(), 0, 100)
+	tester.Frame()
+	if next := lightboxImageBounds(t, tester); next.Y >= got.Y {
+		t.Errorf("trackpad did not pan: %+v", next)
+	}
+}
+
+func TestLightboxDoubleClickAndPan(t *testing.T) {
+	app, tester := openTestLightbox(t, 2000, 1400, true)
+	r := lightboxImageBounds(t, tester)
+	p := r.Center()
+	doubleClick := func() {
+		tester.ClickAt(p)
+		tester.PressButton(p, 0, 2)
+		tester.ReleaseButton(p, 0)
+		tester.Advance(600 * time.Millisecond)
+		tester.Frame()
+	}
+	doubleClick()
+	if app.LightboxZoom != 1 || app.LightboxImagePath == "" {
+		t.Fatalf("double click should show actual size, got %v", app.LightboxZoom)
+	}
+	before := lightboxImageBounds(t, tester)
+	tester.Drag(p, ui.Point{X: p.X - 60, Y: p.Y + 40})
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	after := lightboxImageBounds(t, tester)
+	if math.Abs(float64(after.X-before.X+60)) > 2 || math.Abs(float64(after.Y-before.Y-40)) > 2 {
+		t.Errorf("pan moved image from %+v to %+v", before, after)
+	}
+	focus := ui.Point{X: p.X + 120, Y: p.Y - 100}
+	tester.Pinch(focus, 1.25)
+	tester.Frame()
+	zoom := lightboxImageBounds(t, tester)
+	if math.Abs(float64(zoom.X+(focus.X-after.X)*1.25-focus.X)) > 2 || math.Abs(float64(zoom.Y+(focus.Y-after.Y)*1.25-focus.Y)) > 2 {
+		t.Errorf("pinch moved focus after pan: %+v -> %+v", after, zoom)
+	}
+	doubleClick()
+	if app.LightboxZoom != 0 || app.LightboxImagePath == "" {
+		t.Error("second double click should restore fit")
 	}
 }

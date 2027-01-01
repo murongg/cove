@@ -1552,6 +1552,12 @@ func lightboxDisplayTitle(target string) string {
 }
 
 func stepLightboxZoom(current float32, dir int) float32 {
+	if current < lightboxMinZoom && dir > 0 {
+		return min(lightboxMinZoom, current*1.25)
+	}
+	if current <= lightboxMinZoom && dir < 0 {
+		return current / 1.25
+	}
 	steps := []float32{0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0}
 	if dir > 0 {
 		for _, s := range steps {
@@ -1583,29 +1589,6 @@ func wheelZoomFactor(dy, sensitivity float32) float32 {
 	return f
 }
 
-func (a *App) applyLightboxZoomFactor(fitScale, factor float32) {
-	if math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) || factor <= 0 || factor == 1 {
-		return
-	}
-	// Read live LightboxZoom instead of a frame-captured scalar so multiple rapid
-	// 120Hz trackpad pinch events delivered before the next frame compound cleanly.
-	cur := a.LightboxZoom
-	if cur <= 0 {
-		cur = fitScale
-	}
-	next := cur * factor
-	if next < lightboxMinZoom {
-		next = lightboxMinZoom
-	}
-	if next > lightboxMaxZoom {
-		next = lightboxMaxZoom
-	}
-	a.LightboxZoom = next
-	if a.sig.inited && a.sig.lightboxZoom != nil {
-		a.sig.lightboxZoom.Set(next)
-	}
-}
-
 func (a *App) setLightboxZoom(next float32) {
 	a.LightboxZoom = next
 	if a.sig.inited && a.sig.lightboxZoom != nil {
@@ -1619,19 +1602,22 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 			a.closeImageLightbox()
 			a.markOverlays()
 		}
-		var curFitScale float32 = 1
+		v := lightboxViewport{scroll: ui.NewScrollState()}
 		var hasImage bool
-		effectiveZoom := func() float32 {
-			if z := a.LightboxZoom; z > 0 {
-				return z
+		step := func(dir int) {
+			if hasImage {
+				next := stepLightboxZoom(v.scale(a.LightboxZoom), dir)
+				v.zoom(a, next, v.view.LayoutBounds().Center())
 			}
-			return curFitScale
 		}
-		zoomIn := func() {
-			if !hasImage {
+		zoomIn := func() { step(1) }
+		zoomOut := func() { step(-1) }
+		factor := func(x, y, f float32) {
+			if !hasImage || f <= 0 || f == 1 || math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
 				return
 			}
-			a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), +1))
+			// Compound rapid wheel and pinch events against the live scale.
+			v.zoom(a, v.scale(a.LightboxZoom)*f, ui.Point{X: x, Y: y})
 		}
 		// Scroll and pinch handlers make the backdrop a hit target, bypassing
 		// DialogBase's automatic outside-press dismissal.
@@ -1652,17 +1638,12 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 			}).
 			OverlayShortcut(0, ui.KeyEqual, zoomIn).
 			OverlayShortcut(ui.Shift, ui.KeyEqual, zoomIn).
-			OverlayShortcut(0, ui.KeyMinus, func() {
-				if !hasImage {
-					return
-				}
-				a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), -1))
-			}).
+			OverlayShortcut(0, ui.KeyMinus, zoomOut).
 			OverlayShortcut(0, ui.Key0, func() {
 				if !hasImage {
 					return
 				}
-				a.setLightboxZoom(0)
+				v.zoom(a, 0, ui.Point{})
 			}).
 			Style(
 				style.Background(style.RGBA(0, 0, 0, 0.72)),
@@ -1670,10 +1651,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				style.Justify(style.Center),
 				components.ModalBackdropTransition,
 			).OnPinch(func(p ui.Pinch) {
-			if !hasImage {
-				return
-			}
-			a.applyLightboxZoomFactor(curFitScale, p.Scale)
+			factor(p.X, p.Y, p.Scale)
 		}).OnScroll(func(ev ui.ScrollEvent) bool {
 			if !hasImage {
 				return false
@@ -1684,12 +1662,12 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 			switch {
 			case !ev.Precise:
 				if ev.DY != 0 {
-					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.004))
+					factor(ev.X, ev.Y, wheelZoomFactor(ev.DY, 0.004))
 				}
 				return true
 			case ev.Precise && ev.Mods&(ui.Cmd|ui.Ctrl) != 0:
 				if !ev.Momentum && ev.DY != 0 {
-					a.applyLightboxZoomFactor(curFitScale, wheelZoomFactor(ev.DY, 0.006))
+					factor(ev.X, ev.Y, wheelZoomFactor(ev.DY, 0.006))
 				}
 				return true
 			default:
@@ -1712,7 +1690,7 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 					hasImage = false
 					return
 				}
-				winBounds := a.currentWinBounds()
+				winBounds := a.uiCtx.Size().Get()
 				isRemoteOrData := isRemoteOrDataImageURL(imgTarget)
 				isDataURI := strings.HasPrefix(strings.ToLower(strings.TrimSpace(imgTarget)), "data:")
 				baseName := lightboxDisplayTitle(imgTarget)
@@ -1722,38 +1700,16 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 				src, natW, natH, hasAlpha := entry.src, entry.w, entry.h, entry.hasAlpha
 				entry.mu.Unlock()
 
-				maxW := float32(840)
-				maxH := float32(620)
-				if winBounds.W > 240 {
-					maxW = winBounds.W * 0.88
+				v.maxW = max(280, winBounds.Width*0.88)
+				v.maxH = max(220, winBounds.Height*0.86-56)
+				v.width, v.height = natW, natH
+				if natW <= 0 || natH <= 0 {
+					v.width, v.height = v.maxW, v.maxH
 				}
-				if winBounds.H > 240 {
-					maxH = winBounds.H*0.86 - 56
-				}
-				if maxW < 280 {
-					maxW = 280
-				}
-				if maxH < 220 {
-					maxH = 220
-				}
-
-				fitW, fitH := fitImageSize(natW, natH, maxW, maxH)
-				fitScale := float32(1)
-				if natW > 0 {
-					fitScale = fitW / natW
-				}
-				toggleZoom := func() {
-					if a.LightboxZoom > 0 {
-						a.setLightboxZoom(0)
-					} else if fitScale < 0.99 {
-						a.setLightboxZoom(1.0)
-					} else {
-						a.setLightboxZoom(2.0)
-					}
-				}
-
-				curFitScale = fitScale
+				fitW, _ := fitImageSize(v.width, v.height, v.maxW, v.maxH)
+				v.fit = fitW / v.width
 				hasImage = src != nil
+				toggleZoom := func() { v.toggle(a, v.view.LayoutBounds().Center()) }
 
 				ui.Column().Key("img-lightbox-card").Children(func() {
 					// Absorb clicks between toolbar buttons before they reach the backdrop.
@@ -1768,9 +1724,12 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 						style.BorderWidth(0, 0, 1, 0),
 					).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-							ui.Text(baseName).Style(style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text), style.SingleLine(true))
+							ui.Text(baseName).Tooltip(baseName).Style(
+								style.MinWidth(0), style.MaxWidth(200), style.SingleLine(true),
+								style.FontSize(12.5), style.FontWeight(components.WeightMedium), style.TextColor(pal.Text),
+							)
 							if natW > 0 && natH > 0 {
-								ui.Textf("%.0f×%.0f", natW, natH).Style(style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
+								ui.Textf("%.0f×%.0f", natW, natH).Style(style.NoShrink(true), style.Font(pal.EffectiveMonoFont()), style.FontSize(11), style.TextColor(pal.TextMuted), style.SingleLine(true))
 							}
 						})
 						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -1844,22 +1803,17 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									style.Cursor(style.CursorPointer),
 									style.Hover(style.Background(pal.SurfaceHover)),
 									components.HoverTransition,
-								).OnClick(func() {
-									a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), -1))
-								})
+								).OnClick(zoomOut)
 								zoomOutBtn.Children(func() {
 									ui.Text("−").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
 								})
 
 								ui.Dynamic(func() {
 									z := a.sig.lightboxZoom.Get()
-									eff := fitScale
-									if z > 0 {
-										eff = z
-									}
+									eff := v.scale(z)
 									pctLabel := fmt.Sprintf("%.0f%%", eff*100)
 									zoomResetBtn := ui.ButtonBase().Key("img-lightbox-zoom-reset").Label(pctLabel).Style(
-										style.Padding(3, 7),
+										style.Width(52), style.Padding(3, 0),
 										style.Radius(7),
 										style.Align(style.Center),
 										style.Justify(style.Center),
@@ -1881,11 +1835,14 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 									style.Cursor(style.CursorPointer),
 									style.Hover(style.Background(pal.SurfaceHover)),
 									components.HoverTransition,
-								).OnClick(func() {
-									a.setLightboxZoom(stepLightboxZoom(effectiveZoom(), +1))
-								})
+								).OnClick(zoomIn)
 								zoomInBtn.Children(func() {
 									ui.Text("+").Style(style.FontSize(13), style.FontWeight(components.WeightMedium), style.TextColor(pal.TextSecondary), style.SingleLine(true))
+								})
+								label := a.t("chat.fitWidth")
+								components.IconButton(pal, label, icons.maximize, false).Key("img-lightbox-fit-width").Tooltip(label).Style(style.Width(24), style.Height(24)).OnClick(func() {
+									a.setLightboxZoom(min(lightboxMaxZoom, v.maxW/v.width))
+									v.scroll.ScrollTo(0, 0)
 								})
 
 								ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 4), style.Background(pal.BorderSubtle))
@@ -1944,59 +1901,9 @@ func (a *App) renderImageLightbox(pal components.Palette) {
 						})
 					})
 
-					// Keep dismissal inside the viewport so toolbar controls stay independent.
 					if src != nil {
-						imgSrc := src
-						// Subscribe only the image viewport to lightboxZoom so
-						// 120Hz trackpad pinch/scroll does not rebuild the
-						// header toolbar or trigger syncScalarSignals().
-						ui.Dynamic(func() {
-							z := a.sig.lightboxZoom.Get()
-							eff := fitScale
-							if z > 0 {
-								eff = z
-							}
-							dispW, dispH := fitW, fitH
-							if natW > 0 && natH > 0 {
-								dispW = max(1, natW*eff)
-								dispH = max(1, natH*eff)
-							}
-							renderImg := func() {
-								wrap := ui.Box().Key("img-lightbox-frame").Style(
-									style.Radius(8),
-									style.BorderWidth(1),
-									style.BorderColor(pal.BorderSubtle),
-									style.Overflow(style.Clip),
-								)
-								if hasAlpha {
-									wrap.Draw(func(p *ui.Painter, r ui.Rect) {
-										components.PaintAlphaBackdrop(p, pal, r, 8)
-									})
-								}
-								wrap.Children(func() {
-									ui.Image(func() ui.ImageSource { return imgSrc }).Key("img-lightbox-img").
-										Label(baseName).
-										Style(style.Width(dispW), style.Height(dispH), style.Cursor(style.CursorPointer)).
-										OnClick(dismiss)
-								})
-							}
-							if dispW > maxW+1 || dispH > maxH+1 {
-								ui.ScrollView().Key("img-lightbox-scroll").Style(
-									style.Overflow(style.ScrollBoth),
-									style.Width(maxW),
-									style.Height(maxH),
-									style.Background(pal.SurfaceMuted),
-									style.Padding(14),
-								).OnClick(dismiss).Children(renderImg)
-							} else {
-								ui.Box().Key("img-lightbox-body").Style(
-									style.Padding(14),
-									style.Background(pal.SurfaceMuted),
-									style.Align(style.Center),
-									style.Justify(style.Center),
-								).OnClick(dismiss).Children(renderImg)
-							}
-						})
+						// Keep high-frequency zoom updates local to the viewport and percentage.
+						ui.Dynamic(func() { v.render(a, pal, src, baseName, hasAlpha, dismiss) })
 					} else {
 						ui.Box().Key("img-lightbox-loading").Style(
 							style.Width(320),

@@ -236,7 +236,7 @@ type App struct {
 	LightboxImagePath     string
 	LightboxImages        []string
 	LightboxIndex         int
-	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (0.25..4.0)
+	LightboxZoom          float32 // 0 = fit to viewport; >0 = explicit scale factor (up to 4.0)
 	imageCache            imageCache
 	remoteImageCache      imageCache
 	lightboxImage         *cachedImage
