@@ -827,6 +827,8 @@
   "settings.appearance.compact": "コンパクト",
   "settings.appearance.diffLayout": "既定の Diff 表示",
   "settings.appearance.diffLayoutDesc": "変更パネルの既定レイアウト（統合 / 分割）を選択します。",
+  "settings.agents.isolateCodex": "Codex セッションを分離",
+  "settings.agents.isolateCodexDesc": "Cove の新しいセッションを Codex の履歴に表示しません。既存のセッションには影響しません。",
   "settings.agents.subtitle": "Cove で有効化するローカル CLI Agent と、各 Agent のデフォルトモデルを設定します。",
   "settings.agents.defaultModel": "デフォルトモデル",
   "settings.agents.redetect": "再検出",

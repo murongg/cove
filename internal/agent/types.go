@@ -257,6 +257,7 @@ type RunRequest struct {
 	Images       []string
 	Files        []string // Non-image local file attachments (e.g. ACP resource_link)
 	SessionID    string
+	CodexPrivate bool `json:",omitempty"`
 	ForkSession  bool // Fork SessionID into a new session when supported
 	Model        string
 	ServiceTier  string // Empty leaves speed to the CLI.

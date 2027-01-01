@@ -33,13 +33,14 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 		provider Provider
 		session  string
 		timers   agent.TimerSource
+		isolated bool
 	}
 	current := ui.NewMemo(func() scope {
 		a.trackChat(&t.sessionRev)
 		if t.IsDemo || t.ForkPending || t.SessionID == "" {
 			return scope{}
 		}
-		return scope{t.Provider, t.SessionID, t.sessionTimers}
+		return scope{t.Provider, t.SessionID, t.sessionTimers, t.CodexPrivate}
 	})
 	key := "timer-" + pane.ID + "-" + tab.ID
 	ui.DynamicOn(current.Get, func(src scope) {
@@ -58,7 +59,11 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 						stop()
 					}
 				})
-				a.loadSessionTimers(src.provider, src.session, func(rows []agent.Schedule) {
+				req := agent.SessionHistoryRequest{
+					Provider: agent.Provider(src.provider), SessionID: src.session,
+					CodexPrivate: src.isolated, CLI: a.CLIStatus[agent.Provider(src.provider)],
+				}
+				a.loadSessionTimers(req, func(rows []agent.Schedule) {
 					jobs = rows
 					bumpSig(updated)
 					if !running && len(rows) == 0 {
@@ -118,7 +123,7 @@ func (a *App) renderSessionTimers(p components.Palette, pane *ChatPane, tab *Cha
 	})
 }
 
-func (a *App) loadSessionTimers(p Provider, session string, apply func([]agent.Schedule)) {
+func (a *App) loadSessionTimers(req agent.SessionHistoryRequest, apply func([]agent.Schedule)) {
 	list := a.listSchedules
 	if list == nil {
 		return
@@ -126,7 +131,7 @@ func (a *App) loadSessionTimers(p Provider, session string, apply func([]agent.S
 	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	ui.OnCleanup(cancel)
 	go func() {
-		rows, err := list(ctx, agent.Provider(p), session)
+		rows, err := list(ctx, req)
 		if ctx.Err() != nil {
 			return
 		}

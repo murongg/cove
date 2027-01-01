@@ -1148,6 +1148,7 @@ func (d *desktopRemoteAdapter) convertThreadWithDiffsLocked(th *Thread, repoName
 		AvailableCommands: slices.Clone(th.AvailableCommands),
 		ReviewNotes:       slices.Clone(th.ReviewNotes),
 		SessionID:         th.SessionID,
+		CodexPrivate:      d.app.isolateCodex(th),
 		Status:            status,
 		UpdatedAt:         updatedAt,
 		Added:             added,

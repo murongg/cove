@@ -126,6 +126,7 @@ func (s *Server) resolveTerminalCommand(threadID, kind string) (pty.Options, err
 			Provider:     prov,
 			WorktreePath: th.WorktreePath,
 			SessionID:    th.SessionID,
+			CodexPrivate: th.CodexPrivate,
 			Model:        th.ModelID,
 			Effort:       th.Effort,
 			Mode:         th.PermissionMode,

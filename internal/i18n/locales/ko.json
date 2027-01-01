@@ -827,6 +827,8 @@
   "settings.appearance.compact": "좁게",
   "settings.appearance.diffLayout": "기본 Diff 레이아웃",
   "settings.appearance.diffLayoutDesc": "변경 패널의 기본 비교 레이아웃(통합 / 분할)을 선택합니다.",
+  "settings.agents.isolateCodex": "Codex 세션 분리",
+  "settings.agents.isolateCodexDesc": "Cove에서 시작한 새 세션을 Codex 기록에 표시하지 않습니다. 기존 세션은 그대로 유지됩니다.",
   "settings.agents.subtitle": "Cove에서 활성화할 로컬 CLI Agent와 각 Agent의 기본 모델을 설정합니다.",
   "settings.agents.defaultModel": "기본 모델",
   "settings.agents.redetect": "다시 감지",

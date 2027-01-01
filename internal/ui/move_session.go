@@ -100,6 +100,11 @@ type sessionDragPayload struct {
 	ThreadID string
 }
 
+type movedSession struct {
+	id            string
+	isolatedCodex bool
+}
+
 type threadLocationSnapshot struct {
 	repoID           string
 	workspace        WorkspaceMode
@@ -109,6 +114,7 @@ type threadLocationSnapshot struct {
 	importedDir      *string
 	isDemo           bool
 	sessionID        string
+	isolatedCodex    bool
 	contextCarryover bool
 	worktreeMissing  bool
 }
@@ -128,6 +134,7 @@ func snapshotThreadLocation(th *Thread) threadLocationSnapshot {
 		importedDir:      imp,
 		isDemo:           th.IsDemo,
 		sessionID:        th.SessionID,
+		isolatedCodex:    th.CodexPrivate,
 		contextCarryover: th.ContextCarryover,
 		worktreeMissing:  th.worktreeMissing,
 	}
@@ -142,6 +149,7 @@ func restoreThreadLocation(th *Thread, snap threadLocationSnapshot) {
 	th.ImportedDir = snap.importedDir
 	th.IsDemo = snap.isDemo
 	th.SessionID = snap.sessionID
+	th.CodexPrivate = snap.isolatedCodex
 	th.ContextCarryover = snap.contextCarryover
 	th.worktreeMissing = snap.worktreeMissing
 }
@@ -360,10 +368,10 @@ func (a *App) moveThread(th *Thread, target MoveSessionTarget) bool {
 		// drop followed by dragging right back restores the native CLI session.
 		if th.SessionID != "" && oldDir != "" {
 			if th.movedSessions == nil || th.movedSessionMsgCount != len(th.Messages) {
-				th.movedSessions = make(map[string]string)
+				th.movedSessions = make(map[string]movedSession)
 				th.movedSessionMsgCount = len(th.Messages)
 			}
-			th.movedSessions[oldDir] = th.SessionID
+			th.movedSessions[oldDir] = movedSession{th.SessionID, th.CodexPrivate}
 		}
 		a.closeBackgroundThread(th)
 		if closer, ok := a.Runner.(interface{ CloseThread(string) }); ok {
@@ -381,8 +389,8 @@ func (a *App) moveThread(th *Thread, target MoveSessionTarget) bool {
 		// on the next turn so continuing in the new project never fails.
 		th.resetAgentSession()
 		if th.movedSessions != nil && th.movedSessionMsgCount == len(th.Messages) {
-			if restored := th.movedSessions[newDir]; restored != "" {
-				th.SessionID = restored
+			if restored := th.movedSessions[newDir]; restored.id != "" {
+				th.SessionID, th.CodexPrivate = restored.id, restored.isolatedCodex
 				th.ContextCarryover = false
 			} else if len(th.Messages) > 0 {
 				th.ContextCarryover = true

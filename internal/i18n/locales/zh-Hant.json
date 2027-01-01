@@ -827,6 +827,8 @@
   "settings.appearance.compact": "精簡",
   "settings.appearance.diffLayout": "預設 Diff 版面",
   "settings.appearance.diffLayoutDesc": "選擇右側變更面板預設使用單欄或雙欄比對。",
+  "settings.agents.isolateCodex": "隔離 Codex 工作階段",
+  "settings.agents.isolateCodexDesc": "在 Cove 新建的工作階段不會出現在 Codex 歷史記錄中。現有工作階段不受影響。",
   "settings.agents.subtitle": "啟用要在 Cove 中使用的本機 CLI Agent，並為每個 Agent 設定預設模型。",
   "settings.agents.defaultModel": "預設模型",
   "settings.agents.redetect": "重新偵測",

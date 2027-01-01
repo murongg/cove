@@ -584,7 +584,7 @@ func TestResidentBotExecutorAutoAllowsNonClaudeAndRejectsCustomOpenCodeYolo(t *t
 					return handle, nil
 				},
 			}
-			exec := newResidentBotExecutor(runner, nil)
+			exec := newResidentBotExecutor(runner, nil, "")
 			_, err := exec(t.Context(), &bots.Bot{
 				ID:             "bot-syn",
 				Name:           "Syn",

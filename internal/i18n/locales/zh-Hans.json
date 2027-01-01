@@ -827,6 +827,8 @@
   "settings.appearance.compact": "紧凑",
   "settings.appearance.diffLayout": "默认 Diff 布局",
   "settings.appearance.diffLayoutDesc": "选择右侧变更面板默认使用单栏还是双栏对比。",
+  "settings.agents.isolateCodex": "隔离 Codex 会话",
+  "settings.agents.isolateCodexDesc": "在 Cove 新建的会话不会出现在 Codex 历史记录中。已有会话不受影响。",
   "settings.agents.subtitle": "启用要在 Cove 中使用的本机 CLI Agent，并为每个 Agent 设置默认模型。",
   "settings.agents.defaultModel": "默认模型",
   "settings.agents.redetect": "重新检测",

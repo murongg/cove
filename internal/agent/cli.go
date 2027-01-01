@@ -10,6 +10,13 @@ import (
 
 // resolveCLICommand handles installs that need a runtime or a platform-specific launcher.
 func resolveCLICommand(req RunRequest, bin string, args []string, inWSL bool) (string, []string, error) {
+	if req.Provider == ProviderCodex && req.CodexPrivate {
+		if inWSL {
+			return "/bin/sh", append([]string{"-ec", codexWSLLaunch, "cove", bin}, args...), nil
+		}
+		// An explicit sqlite_home in config.toml wins over CODEX_SQLITE_HOME.
+		args = append([]string{"-c", fmt.Sprintf("sqlite_home=%q", req.codexHome())}, args...)
+	}
 	if inWSL {
 		if req.Provider == ProviderZCode && zcodeScript(bin) {
 			return "node", append([]string{bin}, args...), nil
@@ -63,6 +70,13 @@ func newCLIProcess(req RunRequest, bin string, args, extraEnv []string) (*agentP
 		env = append(env, "COVE_THREAD_ID="+req.ThreadID)
 	}
 	env = append(env, extraEnv...)
+	if req.Provider == ProviderCodex && req.CodexPrivate && req.wsl == nil {
+		overrides, err := req.codexEnv()
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, overrides...)
+	}
 	if req.wsl != nil {
 		env = append(env, wslEnv(req.getenv("WSLENV"), env))
 	}

@@ -1437,6 +1437,9 @@ func startCodexAppServerWithArgs(
 			if req.RequireResume && !req.ForkSession && (sid == "" || sid != req.SessionID) {
 				return fmt.Errorf("codex app-server: could not resume imported session")
 			}
+			if req.CodexPrivate && req.SessionID != "" && (sid == "" || !req.ForkSession && sid != req.SessionID) {
+				return fmt.Errorf("codex app-server: could not restore isolated session")
+			}
 			if sid == "" && req.SessionID != "" && command == "goal" {
 				return fmt.Errorf("codex app-server: could not restore goal session")
 			}

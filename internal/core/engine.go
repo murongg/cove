@@ -687,6 +687,8 @@ func (e *Engine) CreateThread(ctx context.Context, in CreateThreadInput) (Thread
 	}
 
 	e.mu.Lock()
+	// Remote clients may open the TUI before submitting a chat turn.
+	th.CodexPrivate = provider == agent.ProviderCodex && e.prefs.CodexIsolationOn()
 	e.threads = append([]*Thread{th}, e.threads...)
 	e.persistLocked()
 	created := cloneThread(th, true)
@@ -838,6 +840,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, th *Thread, userMsg Messag
 		Images:       images,
 		Files:        files,
 		SessionID:    th.SessionID,
+		CodexPrivate: th.CodexPrivate,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
 		ServiceTier:  th.serviceTier,
@@ -1805,6 +1808,9 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			}
 			queue = append(queue, queuedMessage{message: msg, input: SendMessageInput{Text: q.Text, QuotedFiles: q.QuotedFiles, PermissionMode: q.PermissionMode, AttachedSummary: q.AttachedSummary}, attachments: q.Attachments})
 		}
+		if st.SessionID == "" && st.TUIStartedAt == "" && st.Provider == string(agent.ProviderCodex) {
+			st.CodexPrivate = p.CodexIsolationOn()
+		}
 		e.threads = append(e.threads, &Thread{
 			queue:          queue,
 			saved:          &st,
@@ -1827,6 +1833,7 @@ func (e *Engine) hydrateFromPreferences(p config.Preferences) {
 			serviceTier:    st.ServiceTier,
 			PermissionMode: savedThreadMode(st),
 			SessionID:      st.SessionID,
+			CodexPrivate:   st.CodexPrivate,
 			Unread:         st.Unread,
 			Status:         "ready",
 			UpdatedAt:      updatedAt,
@@ -1909,6 +1916,7 @@ func (e *Engine) persistLocked() {
 		item.ModeKey = string(t.PermissionMode)
 		item.ModelLabel = t.Model
 		item.SessionID = t.SessionID
+		item.CodexPrivate = t.CodexPrivate
 		item.Unread = t.Unread
 		item.ReviewNotes = t.reviewNotes
 		item.Queue = nil

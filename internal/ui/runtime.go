@@ -31,7 +31,7 @@ import (
 // the first desktop frame never flashes mock repos, while letting
 // EnableLiveRuntime defer CLI/PATH probing until after the window is visible.
 func (a *App) PrepareLiveWorkspace() {
-	a.listSchedules = agent.ListSchedules
+	a.listSchedules = agent.ListSessionSchedules
 	a.deleteOpenCodeSchedule = agent.DeleteOpenCodeSchedule
 	a.clearDemoData()
 }
@@ -1035,11 +1035,23 @@ func (a *App) effectiveWorkDir(th *Thread) string {
 	return ""
 }
 
+// A stored session (including an import or fork) belongs to its original home.
+func (a *App) isolateCodex(th *Thread) bool {
+	if th.Provider != ProviderCodex {
+		return false
+	}
+	if th.SessionID != "" || !th.tuiStartedAt.IsZero() {
+		return th.CodexPrivate
+	}
+	return a.IsolateCodex
+}
+
 func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string, images []string, files ...[]string) {
 	useBackground := a.BackgroundRuns && a.background.client != nil && !th.IsDemo && a.PrefsPath != ""
 	if a.Runner == nil && !useBackground {
 		return
 	}
+	th.CodexPrivate = a.isolateCodex(th)
 	th.cancelTurn()
 	th.cancelPendingTUISync()
 	terminalDone := th.closeAgentTUI()
@@ -1077,6 +1089,7 @@ func (a *App) launchAgentTurnWithImages(th *Thread, msg *Message, prompt string,
 		Images:       images,
 		Files:        filePaths,
 		SessionID:    th.SessionID,
+		CodexPrivate: th.CodexPrivate,
 		ForkSession:  th.ForkPending && strings.TrimSpace(th.SessionID) != "",
 		Model:        th.ModelID,
 		Effort:       th.Effort,
@@ -2853,6 +2866,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		return
 	}
 	th.cancelPendingTUISync()
+	th.CodexPrivate = a.isolateCodex(th)
 	th.tuiUsed = true
 	if restart || th.tuiStartedAt.IsZero() {
 		th.tuiStartedAt = time.Now()
@@ -2871,6 +2885,7 @@ func (a *App) ensureAgentTUI(th *Thread, restart bool) {
 		Provider:     agent.Provider(th.Provider),
 		WorktreePath: expandHome(th.WorktreePath),
 		SessionID:    th.SessionID,
+		CodexPrivate: th.CodexPrivate,
 		Model:        th.ModelID,
 		Effort:       th.Effort,
 		ServiceTier:  th.ServiceTier,

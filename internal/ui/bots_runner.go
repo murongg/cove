@@ -12,6 +12,7 @@ import (
 
 	"cove/internal/agent"
 	"cove/internal/bots"
+	"cove/internal/config"
 	"cove/internal/core"
 	"cove/internal/git"
 	"cove/internal/i18n"
@@ -482,6 +483,16 @@ Use these commands whenever the owner asks to create/manage schedules, event tri
 	return sb.String()
 }
 
+func (a *App) isolateBotCodex(prov agent.Provider, session string, isolated bool) bool {
+	if prov != agent.ProviderCodex {
+		return false
+	}
+	if session != "" {
+		return isolated
+	}
+	return a.IsolateCodex
+}
+
 func (a *App) runBotStream(
 	runKey, msgID, permMode string,
 	req agent.RunRequest,
@@ -898,10 +909,12 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 	}
 
 	sessionID, generation := "", ""
+	var isolated bool
 	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			isolated = ch.CodexPrivate
 			generation = ch.SessionCacheGeneration
 			handover = ch.HandoverSummary
 			if history != "" {
@@ -932,6 +945,7 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 		WorktreePath:           workDir,
 		Prompt:                 buildBotTurnPrompt(b, locale, promptWithFiles, sessionID == "", handover),
 		SessionID:              sessionID,
+		CodexPrivate:           a.isolateBotCodex(prov, sessionID, isolated),
 		SessionCacheGeneration: generation,
 		Images:                 imgPaths,
 		Files:                  filePaths,
@@ -963,7 +977,7 @@ func (a *App) runBotChatReply(b *bots.Bot, chatID, userText string, atts []Attac
 				}
 			}
 		},
-		func(sid string) { _ = mgr.SetChatSessionID(botID, chatID, sid) },
+		func(sid string) { _ = mgr.SetChatSession(botID, chatID, sid, req.CodexPrivate) },
 		func(sid, answer string) {
 			current := mgr.BotByID(botID)
 			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
@@ -1043,6 +1057,7 @@ func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText 
 		WorktreePath: workDir,
 		Prompt:       promptWithFiles,
 		SessionID:    wk.SessionID,
+		CodexPrivate: a.isolateBotCodex(prov, wk.SessionID, wk.CodexPrivate),
 		Images:       imgPaths,
 		Files:        filePaths,
 		Model:        model,
@@ -1067,7 +1082,7 @@ func (a *App) startBotWorkerTurnWithAttachments(b *bots.Bot, workerID, userText 
 			r.MCPServers = mgr.ResolveMCPServersContext(ctx, botID)
 			r.Environment = mgr.ControlEnv(botID, wkChatID, nil)
 		},
-		func(sid string) { _ = mgr.SetWorkerSessionID(botID, workerID, sid) },
+		func(sid string) { _ = mgr.SetWorkerSession(botID, workerID, sid, req.CodexPrivate) },
 		func(sid, answer string) {
 			current := mgr.BotByID(botID)
 			if current == nil || current.Paused || parseBotProvider(current.Provider) != prov {
@@ -1112,16 +1127,12 @@ func (a *App) startBotGroupTurnWithAttachments(groupID, userText string, atts []
 	a.markOutgoingBubble(user.ID)
 	responders := mgr.ResolveGroupResponders(groupID, userText)
 	for _, b := range responders {
-		a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, "", atts)
+		a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, "", a.IsolateCodex, atts)
 	}
 	a.markBots()
 }
 
-func (a *App) startBotGroupReply(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string) {
-	a.startBotGroupReplyWithAttachments(mgr, groupID, b, userText, sessionID, nil)
-}
-
-func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string, atts []Attachment) {
+func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID string, b *bots.Bot, userText, sessionID string, isolated bool, atts []Attachment) {
 	msg, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{
 		Kind:      "assistant",
 		BotID:     b.ID,
@@ -1142,6 +1153,7 @@ func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID strin
 		WorktreePath: workDir,
 		Prompt:       buildBotTurnPrompt(b, a.lang(), promptWithFiles, sessionID == ""),
 		SessionID:    sessionID,
+		CodexPrivate: prov == agent.ProviderCodex && isolated,
 		Images:       imgPaths,
 		Files:        filePaths,
 		Model:        model,
@@ -1173,7 +1185,7 @@ func (a *App) startBotGroupReplyWithAttachments(mgr *bots.Manager, groupID strin
 			// A question in a group belongs to the speaking bot, even when its answer mentions another member.
 			if user, err := mgr.AppendGroupMessage(groupID, bots.BotMessage{Kind: "user", Sender: "Owner", Text: answer}); err == nil {
 				a.markOutgoingBubble(user.ID)
-				a.startBotGroupReply(mgr, groupID, current, answer, sid)
+				a.startBotGroupReplyWithAttachments(mgr, groupID, current, answer, sid, req.CodexPrivate, nil)
 			}
 		},
 		func(mutate func(*bots.BotMessage), persist bool) {
@@ -1204,6 +1216,7 @@ func (a *App) newDesktopBotExecutor() bots.AgentExecutor {
 			Provider:     prov,
 			WorktreePath: workDir,
 			Prompt:       buildBotTurnPrompt(b, a.lang(), prompt, true),
+			CodexPrivate: prov == agent.ProviderCodex && config.LoadCodexIsolation(a.PrefsPath),
 			Model:        model,
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),

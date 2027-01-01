@@ -91,6 +91,9 @@ func TestCodexSessionSchedules(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Name != "Check" || got[0].Interval != "15 min" || got[0].Next.UnixMilli() != 2200000000000 {
 		t.Fatalf("schedules: %+v, %v", got, err)
 	}
+	if got, _ := ListSessionSchedules(t.Context(), SessionHistoryRequest{Provider: ProviderCodex, SessionID: "chat", CodexPrivate: true}); len(got) != 0 {
+		t.Fatal("isolated session read shared schedules")
+	}
 	if got, err := ListSchedules(t.Context(), ProviderCodex, ""); err != nil || len(got) != 0 {
 		t.Fatalf("blank session got %+v, %v", got, err)
 	}

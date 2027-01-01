@@ -61,6 +61,7 @@ func (a *App) syncThreadFromTUIAsync(th *Thread, scrollToBottom bool) {
 		Provider:     provider,
 		WorktreePath: a.effectiveWorkDir(th),
 		SessionID:    th.SessionID,
+		CodexPrivate: th.CodexPrivate,
 		CLI:          a.CLIStatus[provider],
 	}
 	if req.SessionID == "" {
@@ -226,6 +227,7 @@ syncNow:
 			Provider:     provider,
 			WorktreePath: a.effectiveWorkDir(th),
 			SessionID:    th.SessionID,
+			CodexPrivate: th.CodexPrivate,
 			CLI:          a.CLIStatus[provider],
 		}
 		if req.SessionID == "" {

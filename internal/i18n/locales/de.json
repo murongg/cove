@@ -827,6 +827,8 @@
   "settings.appearance.compact": "Kompakt",
   "settings.appearance.diffLayout": "Standard-Diff-Ansicht",
   "settings.appearance.diffLayoutDesc": "Einzel- oder geteilte Ansicht für das Änderungs-Panel wählen.",
+  "settings.agents.isolateCodex": "Codex-Sitzungen trennen",
+  "settings.agents.isolateCodexDesc": "Neue Cove-Sitzungen erscheinen nicht im Codex-Verlauf. Bestehende Sitzungen bleiben unverändert.",
   "settings.agents.subtitle": "Lokale CLI-Coding-Agents aktivieren und für jeden Agent das Standardmodell festlegen.",
   "settings.agents.defaultModel": "Standardmodell",
   "settings.agents.redetect": "Neu erkennen",

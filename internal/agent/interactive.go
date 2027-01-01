@@ -84,6 +84,13 @@ func buildInteractiveCommand(req RunRequest, cli CLIStatus, resolvePath bool) (I
 			}
 		}
 	case ProviderCodex:
+		if resolvePath && req.CodexPrivate && !cli.InWSL() {
+			var err error
+			env, err = req.codexEnv()
+			if err != nil {
+				return InteractiveSpec{}, err
+			}
+		}
 		if req.SessionID != "" {
 			args = append(args, "resume")
 		}

@@ -154,6 +154,7 @@ type Thread struct {
 	ModelID           string                   `json:"model_id,omitempty"`
 	Effort            string                   `json:"effort,omitempty"`
 	SessionID         string                   `json:"session_id,omitempty"`
+	CodexPrivate      bool                     `json:"codex_private,omitempty"`
 	Unread            bool                     `json:"unread,omitempty"`
 	Status            string                   `json:"status"` // "waiting", "running", "ready"
 	UpdatedAt         time.Time                `json:"updated_at"`

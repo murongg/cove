@@ -662,7 +662,7 @@ func TestRemoteBotsDeclineQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &botQuestionRunner{}
-	_, err = newResidentBotExecutor(r, mgr)(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
+	_, err = newResidentBotExecutor(r, mgr, "")(t.Context(), &bots.Bot{ID: "mock", Provider: "pi"}, "test", t.TempDir())
 	if err != nil || !r.declined {
 		t.Errorf("resident bot left question pending: %v", err)
 	}

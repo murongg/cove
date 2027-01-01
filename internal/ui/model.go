@@ -511,10 +511,11 @@ type Thread struct {
 	CurrentTier            string
 	ModelLabel             string
 	SessionID              string
-	ContextCarryover       bool              // Inject prior conversation summary on next turn after moving to a new directory
-	movedSessions          map[string]string // Runtime-only: canonical dir -> SessionID so accidental moves back restore natively
-	movedSessionMsgCount   int               // Runtime-only: message count when movedSessions was captured
-	ForkPending            bool              // Next turn forks SessionID into a new child session
+	CodexPrivate           bool
+	ContextCarryover       bool                    // Inject prior conversation summary on next turn after moving to a new directory
+	movedSessions          map[string]movedSession // Runtime-only: canonical dir -> SessionID so accidental moves back restore natively
+	movedSessionMsgCount   int                     // Runtime-only: message count when movedSessions was captured
+	ForkPending            bool                    // Next turn forks SessionID into a new child session
 	Mode                   agent.PermissionMode
 	SessionMode            agent.PermissionMode
 	ContextWindowID        string

@@ -86,6 +86,7 @@ func (t *Thread) resetAgentSession() {
 	t.cancelPendingTUISync()
 	t.cacheGeneration = rand.Text()
 	t.SessionID, t.SessionMode, t.ForkPending = "", "", false
+	t.CodexPrivate = false
 	t.liveTimers = nil
 	t.sessionTimers = nil
 	t.ContextUsed, t.ContextWindow = 0, 0

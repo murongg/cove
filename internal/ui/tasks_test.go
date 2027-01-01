@@ -22,8 +22,8 @@ func TestSessionSchedules(t *testing.T) {
 			th := a.activeThread()
 			th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "mock-session"
 			a.deleteOpenCodeSchedule = func(context.Context, string, string) error { return nil }
-			a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
-				if p != agent.ProviderOpenCode || session != "mock-session" {
+			a.listSchedules = func(ctx context.Context, req agent.SessionHistoryRequest) ([]agent.Schedule, error) {
+				if req.Provider != agent.ProviderOpenCode || req.SessionID != "mock-session" {
 					return nil, nil
 				}
 				return []agent.Schedule{{ID: "a", Name: "Check build", Next: time.Date(2090, 1, 1, 10, 30, 0, 0, time.Local), Once: true},
@@ -51,7 +51,7 @@ func TestDeleteSessionTimer(t *testing.T) {
 	th := a.activeThread()
 	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "chat"
 	var attempts atomic.Int32
-	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) {
+	a.listSchedules = func(context.Context, agent.SessionHistoryRequest) ([]agent.Schedule, error) {
 		if attempts.Load() == 2 {
 			return nil, nil
 		}
@@ -97,8 +97,8 @@ func TestSessionTimerRefresh(t *testing.T) {
 	th := a.activeThread()
 	th.IsDemo, th.Provider, th.SessionID = false, ProviderOpenCode, "first"
 	started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
-	a.listSchedules = func(ctx context.Context, p agent.Provider, session string) ([]agent.Schedule, error) {
-		if session == "first" {
+	a.listSchedules = func(ctx context.Context, req agent.SessionHistoryRequest) ([]agent.Schedule, error) {
+		if req.SessionID == "first" {
 			started <- struct{}{}
 			<-ctx.Done()
 			cancelled <- struct{}{}
@@ -117,7 +117,7 @@ func TestSessionTimerRefresh(t *testing.T) {
 	if tt.HasText("Old timer") {
 		t.Fatal("cancelled lookup populated a different session")
 	}
-	a.listSchedules = func(context.Context, agent.Provider, string) ([]agent.Schedule, error) { return nil, nil }
+	a.listSchedules = func(context.Context, agent.SessionHistoryRequest) ([]agent.Schedule, error) { return nil, nil }
 	a.applyAgentEvent(th, &Message{ID: "turn"}, agent.Event{Kind: agent.EventToolEnd, ToolID: "tool", ToolLabel: "automation.delete"}, nil, false)
 	frameUntil(t, tt, "cancelled timer", func() bool { return !tt.HasText("New timer") })
 }

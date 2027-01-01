@@ -467,7 +467,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			{Kind: agent.EventText, BlockID: "b-2", Text: "draft"},
 			{Kind: agent.EventText, BlockID: "b-2", Text: "clean output", ReplaceBlock: true},
 			{Kind: agent.EventDone},
-		}}, mgr)
+		}}, mgr, "")
 		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err != nil || out != "clean output" {
 			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "clean output")
@@ -479,7 +479,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			{Kind: agent.EventText, Text: "partial answer before crash"},
 			{Kind: agent.EventError, Err: "upstream rate limit"},
 			{Kind: agent.EventDone, Outcome: agent.TurnFailed},
-		}}, mgr)
+		}}, mgr, "")
 		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), "upstream rate limit") || out != "" {
 			t.Fatalf("expected error with empty output, got (%q, %v)", out, err)
@@ -491,7 +491,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			{Kind: agent.EventText, Text: "partial"},
 			{Kind: agent.EventError, Text: "fallback error detail"},
 			{Kind: agent.EventDone},
-		}}, mgr)
+		}}, mgr, "")
 		_, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), "fallback error detail") {
 			t.Fatalf("expected fallback error detail, got %v", err)
@@ -502,7 +502,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 		execFn := newResidentBotExecutor(scriptBotRunner{events: []agent.Event{
 			{Kind: agent.EventText, Text: "truncated reply"},
 			{Kind: agent.EventDone, Outcome: agent.TurnInterrupted},
-		}}, mgr)
+		}}, mgr, "")
 		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), string(agent.TurnInterrupted)) || out != "" {
 			t.Fatalf("expected outcome error, got (%q, %v)", out, err)
@@ -516,7 +516,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			{Kind: agent.EventToolEnd, ToolID: "t1"},
 			{Kind: agent.EventText, Text: "OK"},
 			{Kind: agent.EventDone},
-		}}, mgr)
+		}}, mgr, "")
 		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err != nil || out != "OK" {
 			t.Fatalf("got (%q, %v), want (%q, nil)", out, err, "OK")
@@ -529,7 +529,7 @@ func TestResidentBotExecutorBlocksErrorsAndOutcome(t *testing.T) {
 			{Kind: agent.EventToolStart, ToolID: "t1", ToolLabel: "mcp"},
 			{Kind: agent.EventToolEnd, ToolID: "t1"},
 			{Kind: agent.EventDone},
-		}}, mgr)
+		}}, mgr, "")
 		out, err := execFn(t.Context(), bot, "synthetic task", t.TempDir())
 		if err != nil || out != "" {
 			t.Fatalf("got (%q, %v), want (\"\", nil)", out, err)

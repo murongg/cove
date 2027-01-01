@@ -23,12 +23,17 @@ type Schedule struct {
 }
 
 func ListSchedules(ctx context.Context, p Provider, session string) ([]Schedule, error) {
+	return ListSessionSchedules(ctx, SessionHistoryRequest{Provider: p, SessionID: session})
+}
+
+func ListSessionSchedules(ctx context.Context, req SessionHistoryRequest) ([]Schedule, error) {
+	p, session := req.Provider, req.SessionID
 	if strings.TrimSpace(session) == "" {
 		return nil, nil
 	}
 	switch p {
 	case ProviderCodex:
-		return codexSchedules(ctx, session)
+		return codexSchedules(ctx, req.codexHome(), session)
 	case ProviderDSH:
 		return dshSchedules(session)
 	case ProviderHermes:
@@ -67,8 +72,7 @@ func activeSchedules(jobs []Schedule) []Schedule {
 
 var simpleInterval = regexp.MustCompile(`^(?:RRULE:)?FREQ=(MINUTELY|HOURLY);INTERVAL=([1-9][0-9]*)$`)
 
-func codexSchedules(ctx context.Context, session string) ([]Schedule, error) {
-	root := codexHomeRoot()
+func codexSchedules(ctx context.Context, root, session string) ([]Schedule, error) {
 	if root == "" {
 		return nil, os.ErrNotExist
 	}

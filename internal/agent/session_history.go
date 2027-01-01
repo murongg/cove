@@ -51,6 +51,7 @@ type SessionHistoryRequest struct {
 	Provider     Provider
 	WorktreePath string
 	SessionID    string
+	CodexPrivate bool
 	// DiscoveredAfter optionally allows discovering a brand-new session created
 	// inside WorktreePath at or after this timestamp when SessionID is empty.
 	DiscoveredAfter time.Time
@@ -628,22 +629,11 @@ func extractRawText(raw json.RawMessage) string {
 // Codex CLI (~/.codex/sessions/YYYY/MM/DD/rollout-...-<session-id>.jsonl)
 // ---------------------------------------------------------------------------
 
-func codexHomeRoot() string {
-	if d := strings.TrimSpace(os.Getenv("CODEX_HOME")); d != "" {
-		return d
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".codex")
-}
-
 func findCodexSessionFile(ctx context.Context, req SessionHistoryRequest) (string, string) {
 	if ctx.Err() != nil {
 		return "", req.SessionID
 	}
-	root := codexHomeRoot()
+	root := req.codexHome()
 	if root == "" {
 		return "", req.SessionID
 	}

@@ -5355,3 +5355,30 @@ func TestBotInterruptedFirstTurnPersistsSessionAndShowsStopped(t *testing.T) {
 		t.Fatalf("provider-aborted empty assistant text = %q, want %q", abortedMsg.Text, want)
 	}
 }
+
+func TestCodexIsolationBotResume(t *testing.T) {
+	a, tt := newHeadlessApp(false, "en")
+	defer a.Close()
+	mgr, err := bots.NewManager(t.TempDir(), bots.NewMemorySecretStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.InitBotsManager(mgr)
+	fake := &fakeBotRunner{reply: "mock reply", sessionID: "mock-session"}
+	a.Runner = fake
+	bot, err := mgr.CreateBot(bots.CreateBotInput{Name: "Mock Bot", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := bot.Chats[0].ID
+	a.openBotChat(bot.ID, id)
+	for _, share := range []bool{false, true} {
+		a.IsolateCodex = !share
+		a.bots.composerDraft.Set("mock prompt")
+		a.sendBotChatPrompt(bot.ID, id)
+		frameUntil(t, tt, "bot completion", func() bool { return !a.isBotRunActive(a.botRunKey(botViewChat, bot.ID+":"+id)) })
+		if !fake.seenReq.CodexPrivate || (share && fake.seenReq.SessionID != fake.sessionID) {
+			t.Fatalf("share=%v: session=%q isolated=%v", share, fake.seenReq.SessionID, fake.seenReq.CodexPrivate)
+		}
+	}
+}

@@ -827,6 +827,8 @@
   "settings.appearance.compact": "Compact",
   "settings.appearance.diffLayout": "Disposition du diff",
   "settings.appearance.diffLayoutDesc": "Choisissez la vue unifiée ou côte à côte pour le panneau Modifications.",
+  "settings.agents.isolateCodex": "Isoler les sessions Codex",
+  "settings.agents.isolateCodexDesc": "Les nouvelles sessions Cove restent hors de l’historique Codex. Les sessions existantes ne changent pas.",
   "settings.agents.subtitle": "Choisissez les agents CLI locaux activés et définissez le modèle par défaut de chacun.",
   "settings.agents.defaultModel": "Modèle par défaut",
   "settings.agents.redetect": "Re-détecter",

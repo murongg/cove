@@ -134,12 +134,13 @@ func startResident(opts core.Options, auth *AuthStore, runner agent.Runner, lock
 			log.Printf("bots: no registered bots in %s", botsDir)
 		}
 		if runner != nil {
-			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr))
+			botsMgr.SetExecutor(newResidentBotExecutor(runner, botsMgr, opts.PrefsPath))
 			botsMgr.SetMemoryExecutor(newResidentMemoryExecutor(runner))
 			botsMgr.SetGoalExecutor(bots.NewGoalExecutor(runner))
 		}
 		_, _ = botsMgr.StartControlServer()
 		hub = newBotsHub(botsMgr, runner)
+		hub.prefsPath = opts.PrefsPath
 	} else {
 		log.Printf("bots runtime unavailable: %v", bmErr)
 	}
@@ -908,7 +909,7 @@ func parseResidentBotProvider(raw string) agent.Provider {
 
 // newResidentBotExecutor bridges bots.Manager automations, look-around checks,
 // and live inbound connectors (Webhook / Telegram / Feishu) to the local CLI runner.
-func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentExecutor {
+func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager, prefsPath string) bots.AgentExecutor {
 	return func(ctx context.Context, bot *bots.Bot, prompt, workDir string) (string, error) {
 		if runner == nil || bot == nil {
 			return "", errors.New("agent runner unavailable")
@@ -973,6 +974,7 @@ func newResidentBotExecutor(runner agent.Runner, mgr *bots.Manager) bots.AgentEx
 			ServiceTier:  strings.TrimSpace(bot.ServiceTier),
 			Mode:         normMode,
 			ThreadID:     "bot-resident-" + bot.ID,
+			CodexPrivate: prov == agent.ProviderCodex && config.LoadCodexIsolation(prefsPath),
 			MCPServers:   mcpServers,
 			Environment:  ctrlEnv,
 		}, func(ev agent.Event) {
@@ -1144,4 +1146,14 @@ func newResidentMemoryExecutor(runner agent.Runner) bots.AgentExecutor {
 		}
 		return text, nil
 	}
+}
+
+func (h *botsHub) isolateCodex(provider agent.Provider, session string, isolated bool) bool {
+	if provider != agent.ProviderCodex {
+		return false
+	}
+	if session != "" {
+		return isolated
+	}
+	return config.LoadCodexIsolation(h.prefsPath)
 }

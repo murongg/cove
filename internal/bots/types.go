@@ -323,6 +323,7 @@ type BotChat struct {
 	ChannelLabel           string       `json:"channel_label,omitempty"`
 	ExternalKey            string       `json:"external_key,omitempty"`
 	SessionID              string       `json:"session_id,omitempty"` // CLI agent session ID for multi-turn resume
+	CodexPrivate           bool         `json:"codex_private,omitempty"`
 	SessionCacheGeneration string       `json:"session_cache_generation,omitempty"`
 	ThreadID               string       `json:"thread_id,omitempty"` // optional link to live coveui/core Thread
 	LastDistilledMsgID     string       `json:"last_distilled_msg_id,omitempty"`
@@ -1118,6 +1119,7 @@ type BotWorker struct {
 	BotID        string       `json:"bot_id"`
 	ChatID       string       `json:"chat_id"`
 	SessionID    string       `json:"session_id,omitempty"`
+	CodexPrivate bool         `json:"codex_private,omitempty"`
 	ThreadID     string       `json:"thread_id,omitempty"`
 	RepoName     string       `json:"repo_name"`
 	RepoPath     string       `json:"repo_path,omitempty"`

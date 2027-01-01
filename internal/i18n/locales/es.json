@@ -827,6 +827,8 @@
   "settings.appearance.compact": "Compacto",
   "settings.appearance.diffLayout": "Vista de diff por defecto",
   "settings.appearance.diffLayoutDesc": "Elige vista unificada o dividida para el panel de Cambios.",
+  "settings.agents.isolateCodex": "Aislar sesiones de Codex",
+  "settings.agents.isolateCodexDesc": "Las nuevas sesiones de Cove no aparecen en el historial de Codex. Las existentes no cambian.",
   "settings.agents.subtitle": "Elige qué agentes CLI locales están habilitados y define el modelo predeterminado de cada uno.",
   "settings.agents.defaultModel": "Modelo predeterminado",
   "settings.agents.redetect": "Volver a detectar",

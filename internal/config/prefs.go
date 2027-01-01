@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -184,6 +185,7 @@ type SavedThread struct {
 	ModelLabel       string            `json:"model_label"`
 	ImportedDir      *string           `json:"imported_dir,omitempty"`
 	SessionID        string            `json:"session_id,omitempty"`
+	CodexPrivate     bool              `json:"codex_private,omitempty"`
 	ContextCarryover bool              `json:"context_carryover,omitempty"`
 	AnalyticsDay     string            `json:"analytics_day,omitempty"`
 	TUIStartedAt     string            `json:"tui_started_at,omitempty"`
@@ -277,6 +279,7 @@ type Preferences struct {
 	Onboarded         bool              `json:"onboarded"`
 	Locale            string            `json:"locale"` // "" = follow system, "en", "zh-Hans"
 	HistoryChecked    map[string]bool   `json:"history_checked,omitempty"`
+	IsolateCodex      *bool             `json:"isolate_codex,omitempty"`
 	EnabledAgents     []string          `json:"enabled_agents"`
 	QuotaAgents       []string          `json:"quota_agents,omitempty"`
 	LastProvider      string            `json:"last_provider,omitempty"`
@@ -333,6 +336,25 @@ type Preferences struct {
 	DiffPanelChatPercent float32 `json:"diff_panel_chat_percent,omitempty"`
 	DiffSplitPercent     float32 `json:"diff_split_percent,omitempty"`
 	BotPanelWidth        float32 `json:"bot_panel_width,omitempty"`
+}
+
+// Windows often requires Developer Mode or elevation for symlinks, so opt in there.
+func (p Preferences) CodexIsolationOn() bool {
+	if p.IsolateCodex != nil {
+		return *p.IsolateCodex
+	}
+	return runtime.GOOS != "windows"
+}
+
+// LoadCodexIsolation avoids hydrating transcripts for independent Bot jobs.
+func LoadCodexIsolation(path string) bool {
+	var p struct {
+		IsolateCodex *bool `json:"isolate_codex"`
+	}
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &p) == nil && p.IsolateCodex != nil {
+		return *p.IsolateCodex
+	}
+	return DefaultPreferences().CodexIsolationOn()
 }
 
 // BotsResidentOn reports whether Bots stay active inside resident cove serve (default true).

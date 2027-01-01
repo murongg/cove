@@ -1839,3 +1839,23 @@ func TestConvertAgentModelsPreservesSourceLabels(t *testing.T) {
 		t.Fatalf("localized label = %q, want %q", ja[2].Label, "GLM-5.3-Flash · API キー")
 	}
 }
+
+func TestCodexIsolationBeforeFirstTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	enabled := true
+	if err := config.Save(path, config.Preferences{IsolateCodex: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := NewEngine(Options{PrefsPath: path, HookPort: "0", Runner: &fakeRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	thread, err := eng.CreateThread(t.Context(), CreateThreadInput{WorkspaceMode: "quick", Provider: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !thread.CodexPrivate {
+		t.Fatal("a TUI opened before the first chat would use shared history")
+	}
+}

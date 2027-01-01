@@ -2,6 +2,7 @@ package coveui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"cove/internal/agent"
@@ -1261,16 +1262,14 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 		})
 	}
 	defaultModelLabel := a.t("settings.agents.defaultModel")
+	isolationTitle, isolationDesc := a.t("settings.agents.isolateCodex"), a.t("settings.agents.isolateCodexDesc")
+	isolationMatch := matchesQuery(q, isolationTitle, isolationDesc)
 	quotaMatch := matchesQuery(q, a.t("quota.title"), a.t("quota.tracking"), "quota", "usage")
-	anyMatch := false
-	for _, m := range availableModels {
+	matchesAgent := func(m modelOption) bool {
 		modelText, _, _ := a.settingsDefaultModelDisplay(pal, m.Provider)
-		if quotaMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, a.t("history.import"), "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
-			anyMatch = true
-			break
-		}
+		return quotaMatch || m.Provider == ProviderCodex && isolationMatch || matchesQuery(q, m.Name, m.CLI, a.t(m.DescKey), defaultModelLabel, modelText, a.t("history.import"), "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装")
 	}
-	if !anyMatch {
+	if !slices.ContainsFunc(availableModels, matchesAgent) {
 		return false
 	}
 
@@ -1335,8 +1334,7 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 			m := item
 			desc := a.t(m.DescKey)
 			prov := m.Provider
-			modelText, _, _ := a.settingsDefaultModelDisplay(pal, prov)
-			if !quotaMatch && !matchesQuery(q, m.Name, m.CLI, desc, defaultModelLabel, modelText, a.t("history.import"), "agent", "model", "default", "update", "version", "install", "更新", "版本", "安装") {
+			if !matchesAgent(m) {
 				continue
 			}
 			known, installed := a.isCLIInstalled(prov)
@@ -1404,6 +1402,18 @@ func (a *App) renderSettingsAgents(pal components.Palette, q string) bool {
 				if known && installed {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Align(s.Center)).Children(func() {
 						a.renderHistoryImportAction(pal, prov)
+					})
+				}
+				if prov == ProviderCodex {
+					ui.Column().Key("codex-isolation").Style(s.Width(s.Fill), s.Padding(0, 0, 0, 44), s.Gap(3)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							ui.Text(isolationTitle).Style(s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text))
+							components.Switch(pal, "sw-codex-isolation", ui.NewSignal(a.IsolateCodex), isolationTitle, func(enabled bool) {
+								a.IsolateCodex = enabled
+								a.savePreferences()
+							})
+						})
+						ui.Text(isolationDesc).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 					})
 				}
 				a.renderAgentQuota(pal, m, installed)

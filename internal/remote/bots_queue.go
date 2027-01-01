@@ -226,10 +226,12 @@ func (h *botsHub) startChatTurnWithAttachments(b *bots.Bot, chatID, sender, text
 	}
 	sessionID := ""
 	generation := ""
+	var isolated bool
 	handover := ""
 	for _, ch := range b.Chats {
 		if ch.ID == chatID {
 			sessionID = ch.SessionID
+			isolated = ch.CodexPrivate
 			generation = ch.SessionCacheGeneration
 			handover = ch.HandoverSummary
 			break
@@ -257,6 +259,7 @@ func (h *botsHub) startChatTurnWithAttachments(b *bots.Bot, chatID, sender, text
 		Images:                 images,
 		Files:                  files,
 		SessionID:              sessionID,
+		CodexPrivate:           h.isolateCodex(prov, sessionID, isolated),
 		SessionCacheGeneration: generation,
 		Model:                  h.resolveModel(b, prov),
 		Effort:                 strings.TrimSpace(b.Effort),
@@ -274,7 +277,7 @@ func (h *botsHub) startChatTurnWithAttachments(b *bots.Bot, chatID, sender, text
 		botID,
 		chatID,
 		"",
-		func(sid string) { _ = h.mgr.SetChatSessionID(botID, chatID, sid) },
+		func(sid string) { _ = h.mgr.SetChatSession(botID, chatID, sid, req.CodexPrivate) },
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = h.mgr.UpdateChatMessage(botID, chatID, assistantMsg.ID, mutate, persist)
 		},
@@ -362,6 +365,7 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 		WorktreePath: workDir,
 		Prompt:       text,
 		SessionID:    wk.SessionID,
+		CodexPrivate: h.isolateCodex(prov, wk.SessionID, wk.CodexPrivate),
 		Model:        h.resolveModel(b, prov),
 		Effort:       strings.TrimSpace(b.Effort),
 		ServiceTier:  strings.TrimSpace(b.ServiceTier),
@@ -378,7 +382,7 @@ func (h *botsHub) startWorkerTurn(b *bots.Bot, workerID, text string) (bots.BotM
 		botID,
 		"",
 		workerID,
-		func(sid string) { _ = h.mgr.SetWorkerSessionID(botID, workerID, sid) },
+		func(sid string) { _ = h.mgr.SetWorkerSession(botID, workerID, sid, req.CodexPrivate) },
 		func(mutate func(*bots.BotMessage), persist bool) {
 			_ = h.mgr.UpdateWorkerMessage(botID, workerID, assistantMsg.ID, mutate, persist)
 		},
@@ -471,6 +475,7 @@ func (h *botsHub) startGroupTurn(groupID, sender, text string) (int, error) {
 			Provider:     prov,
 			WorktreePath: workDir,
 			Prompt:       buildRemoteBotFirstTurnPrompt(b, text),
+			CodexPrivate: h.isolateCodex(prov, "", false),
 			Model:        h.resolveModel(b, prov),
 			Effort:       strings.TrimSpace(b.Effort),
 			ServiceTier:  strings.TrimSpace(b.ServiceTier),
