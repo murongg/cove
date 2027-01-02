@@ -122,7 +122,7 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 			rev:                 ui.NewSignal(0),
 			searchQuery:         ui.NewSignal(""),
 			filterSeg:           ui.NewSignal(0),
-			inspectorOpen:       true,
+			inspectorOpen:       false,
 			inspectorTab:        ui.NewSignal(botInspHome),
 			memoryFileTab:       ui.NewSignal(botMemSoul),
 			composerDraft:       ui.NewSignal(""),
@@ -169,6 +169,16 @@ func (r *remoteWorkspace) ensureBots() *remoteBotsState {
 func (r *remoteWorkspace) toggleBotsInspector() {
 	rb := r.ensureBots()
 	rb.inspectorOpen = !rb.inspectorOpen
+	bumpSig(rb.rev)
+}
+
+func (r *remoteWorkspace) toggleBotInspectorModule(rb *remoteBotsState, mod int) {
+	if rb.inspectorOpen && rb.inspectorTab.Peek() == mod {
+		rb.inspectorOpen = false
+	} else {
+		rb.inspectorTab.Set(mod)
+		rb.inspectorOpen = true
+	}
 	bumpSig(rb.rev)
 }
 
@@ -694,12 +704,39 @@ func (r *remoteWorkspace) renderBots(pal components.Palette) {
 					})
 				}, func() *bots.Bot {
 					rb.rev.Get()
-					if !rb.inspectorOpen || rb.unsupported || !rb.loaded {
+					if rb.unsupported || !rb.loaded || rb.viewKind == botViewGroup {
 						return nil
 					}
 					return rb.botByID(rb.activeBotID)
+				}, func() bool {
+					rb.rev.Get()
+					return rb.inspectorOpen
 				}, func(b *bots.Bot) {
 					r.renderRemoteBotInspector(pal, rb, b)
+				}, func(botID string) {
+					a.renderBotInspectorRail(pal, "rb-", rb.inspectorTab,
+						func() bool {
+							rb.rev.Get()
+							return rb.inspectorOpen
+						},
+						func() int {
+							rb.rev.Get()
+							if cur := rb.botByID(botID); cur != nil {
+								return botNeedsCount(cur)
+							}
+							return 0
+						},
+						func() bool {
+							rb.rev.Get()
+							if cur := rb.botByID(botID); cur != nil {
+								return len(cur.Workers) > 0
+							}
+							return false
+						},
+						func(mod int) {
+							r.toggleBotInspectorModule(rb, mod)
+						},
+					)
 				})
 			})
 		})
@@ -760,8 +797,13 @@ func (r *remoteWorkspace) renderRemoteBotsTopBar(pal components.Palette, rb *rem
 			components.IconButton(pal, a.t("bots.diff.refresh"), icons.refresh, false).Key("rb-refresh").OnClick(func() {
 				r.refreshBots()
 			})
-			components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, false).Key("rb-toggle-insp").OnClick(func() {
-				r.toggleBotsInspector()
+			ui.DynamicOn(func() bool {
+				rb.rev.Get()
+				return rb.inspectorOpen
+			}, func(open bool) {
+				components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, open).Key("rb-toggle-insp").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
+					r.toggleBotsInspector()
+				})
 			})
 		})
 	})
@@ -2429,27 +2471,15 @@ func (r *remoteWorkspace) renderRemoteBotInspector(pal components.Palette, rb *r
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(func() string {
-				rb.rev.Get()
-				needs := 0
-				if cur := rb.botByID(botID); cur != nil {
-					needs = botNeedsCount(cur)
-				}
-				return fmt.Sprintf("%s:%d", a.sig.locale.Get(), needs)
-			}, func(_ string) {
-				needs := 0
-				if cur := rb.botByID(botID); cur != nil {
-					needs = botNeedsCount(cur)
-				}
-				homeLbl := a.t("bots.insp.home")
-				if needs > 0 {
-					homeLbl = fmt.Sprintf("%s %d", homeLbl, needs)
-				}
-				components.Segmented(pal, rb.inspectorTab, true,
-					homeLbl, a.t("bots.insp.connectors"), a.t("bots.insp.memory"), a.t("bots.insp.security"), a.t("bots.insp.diff"),
-				)
-			})
+		a.renderBotInspectorHeader(pal, "rb-", rb.inspectorTab, func() int {
+			rb.rev.Get()
+			if cur := rb.botByID(botID); cur != nil {
+				return botNeedsCount(cur)
+			}
+			return 0
+		}, func() {
+			rb.inspectorOpen = false
+			bumpSig(rb.rev)
 		})
 		ui.ScrollView().Key("rb-insp-scroll-"+botID).TrackScroll(inspScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
@@ -2467,14 +2497,20 @@ func (r *remoteWorkspace) renderRemoteBotInspector(pal components.Palette, rb *r
 							return
 						}
 						switch rb.inspectorTab.Peek() {
-						case botInspHome:
-							r.renderRemoteInspHome(pal, rb, cur)
+						case botInspGoals:
+							r.renderRemoteInspGoals(pal, rb, cur)
+						case botInspAutomations:
+							r.renderRemoteInspAutomations(pal, rb, cur)
 						case botInspConnectors:
 							r.renderRemoteInspConnectors(pal, rb, cur)
+						case botInspDiff:
+							r.renderRemoteInspDiff(pal, rb, cur)
+						case botInspActivity:
+							a.renderBotInspActivity(pal, cur)
 						case botInspSecurity:
 							r.renderRemoteInspSecurity(pal, rb, cur)
 						default:
-							r.renderRemoteInspDiff(pal, rb, cur)
+							r.renderRemoteInspHome(pal, rb, cur)
 						}
 					})
 				})
@@ -2531,7 +2567,10 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 			})
 		}
 	}
+}
 
+func (r *remoteWorkspace) renderRemoteInspGoals(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
+	a := r.app
 	var draft *ui.Signal[string]
 	if rb.viewKind == botViewChat {
 		draft = rb.composerDraft
@@ -2539,6 +2578,10 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 	a.renderBotGoals(pal, b, rb.snap.Goals[b.ID], rb.snap.Bots, &rb.goals, draft, func() { bumpSig(rb.rev) }, func(change bots.GoalChange, ok func()) {
 		r.runRemoteBotAction(func(ctx context.Context, h remote.Host) error { return h.ChangeBotGoal(ctx, b.ID, change) }, ok)
 	})
+}
+
+func (r *remoteWorkspace) renderRemoteInspAutomations(pal components.Palette, rb *remoteBotsState, b *bots.Bot) {
+	a := r.app
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(a.tf("bots.insp.automations", map[string]any{"count": len(b.Automations)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 		components.GhostButton(pal, "+ "+a.t("bots.new"), nil, pal.TextSecondary, false).Key("rb-auto-new").OnClick(func() {
@@ -2549,6 +2592,12 @@ func (r *remoteWorkspace) renderRemoteInspHome(pal components.Palette, rb *remot
 			bumpSig(rb.rev)
 		})
 	})
+	if len(b.Automations) == 0 {
+		components.Inset(pal).Style(s.Padding(10, 12)).Children(func() {
+			ui.Text(a.t("bots.insp.noAutomations")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
+		})
+		return
+	}
 	for _, auItem := range b.Automations {
 		au := auItem
 		enSig := ui.NewSignal(au.Enabled)

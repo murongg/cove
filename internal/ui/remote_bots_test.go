@@ -223,7 +223,11 @@ func TestRemoteBotsWorkspaceAndScreenshots(t *testing.T) {
 				savePNG(t, filepath.Join(dir, "remote-bots-main-"+tc.name+".png"), tester.Image())
 			}
 
-			// Resolve the remote Needs-You decision card.
+			// Open the Needs-You drawer from the slim right rail and resolve the decision card.
+			if err := tester.Click(app.t("bots.insp.needsTab")); err != nil {
+				t.Fatalf("open remote needs-you drawer from right rail: %v", err)
+			}
+			tester.Frame()
 			if err := tester.Click("Approve push"); err != nil {
 				t.Fatalf("click remote needs-you action: %v", err)
 			}

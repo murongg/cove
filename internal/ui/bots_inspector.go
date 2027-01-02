@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,19 +18,83 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-const defaultBotPanelWidth float32 = 420
+const (
+	defaultBotPanelWidth  float32 = 420
+	botInspectorRailWidth float32 = 44
+)
 
-func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector func(*bots.Bot)) {
+var botRailTooltipPlacement = ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8}
+
+var botRailPrimaryModules = []int{
+	botInspHome,
+	botInspGoals,
+	botInspMemory,
+	botInspAutomations,
+	botInspConnectors,
+	botInspDiff,
+	botInspActivity,
+}
+
+func (a *App) botInspModuleMeta(mod int) (*ui.SVG, string) {
+	switch mod {
+	case botInspGoals:
+		return icons.goal, a.t("bots.goals.title")
+	case botInspMemory:
+		return icons.brain, a.t("bots.insp.memory")
+	case botInspAutomations:
+		return icons.schedule, a.t("bots.insp.automationsTab")
+	case botInspConnectors:
+		return icons.puzzle, a.t("bots.insp.connectors")
+	case botInspDiff:
+		return icons.fileDiff, a.t("bots.insp.diff")
+	case botInspActivity:
+		return icons.listChecks, a.t("bots.insp.activityTab")
+	case botInspSecurity:
+		return icons.shield, a.t("bots.insp.security")
+	default:
+		return icons.alertCircle, a.t("bots.insp.needsTab")
+	}
+}
+
+func (a *App) renderBotSplit(
+	content func(),
+	currentBot func() *bots.Bot,
+	inspectorOpen func() bool,
+	inspector func(*bots.Bot),
+	rail func(botID string),
+) {
 	center := func() {
 		ui.Column().Key("bots-center-stage").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(content)
 	}
-	// Only visibility changes should rebuild the split, never streaming updates.
-	ui.Show(func() bool { return current() != nil }, func() {
-		ui.Split(a.sig.botPanelWidth, center, func() {
-			// Key the inspector by bot ID so streaming chunks and resident refreshes
-			// update sections in place without remounting the ScrollView or file editors.
+	// Keep the outer row and narrow icon rail stably mounted so streaming ticks
+	// never remount the split, ScrollView, or file editors.
+	ui.Row().Key("bots-split-row").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		// Only drawer visibility changes should rebuild the split, never streaming updates.
+		ui.Show(func() bool { return currentBot() != nil && inspectorOpen() }, func() {
+			ui.Split(a.sig.botPanelWidth, center, func() {
+				// Key the inspector by bot ID so streaming chunks and resident refreshes
+				// update sections in place without remounting the ScrollView or file editors.
+				ui.DynamicOn(func() string {
+					if b := currentBot(); b != nil {
+						return b.ID
+					}
+					return ""
+				}, func(botID string) {
+					if botID == "" {
+						return
+					}
+					if b := ui.Untrack(currentBot); b != nil {
+						inspector(b)
+					}
+				})
+			}).Second().Gap(0).Reset(defaultBotPanelWidth).
+				Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 300}).
+				Key("bots-inspector-split").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+		}, center)
+
+		if rail != nil {
 			ui.DynamicOn(func() string {
-				if b := current(); b != nil {
+				if b := currentBot(); b != nil {
 					return b.ID
 				}
 				return ""
@@ -37,14 +102,131 @@ func (a *App) renderBotSplit(content func(), current func() *bots.Bot, inspector
 				if botID == "" {
 					return
 				}
-				if b := ui.Untrack(current); b != nil {
-					inspector(b)
+				rail(botID)
+			})
+		}
+	})
+}
+
+func (a *App) renderBotInspectorRail(
+	pal components.Palette,
+	keyPrefix string,
+	tabSig *ui.Signal[int],
+	isOpen func() bool,
+	needsCount func() int,
+	hasDiff func() bool,
+	onSelect func(mod int),
+) {
+	railTips := &components.TooltipGroup{}
+	ui.Column().Key(keyPrefix+"insp-rail").Style(
+		s.Width(botInspectorRailWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.Background(pal.Stage), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
+		s.Align(s.Center), s.Padding(10, 0), s.Gap(5),
+	).Children(func() {
+		ui.DynamicOn(a.sig.locale.Get, func(_ string) {
+			renderBtn := func(mod int) {
+				icon, label := a.botInspModuleMeta(mod)
+				ui.Box().Key(fmt.Sprintf("%srail-slot-%d", keyPrefix, mod)).Style(s.Width(32), s.Height(32)).Children(func() {
+					btn := components.IconButton(pal, label, icon, false).
+						Key(fmt.Sprintf("%srail-btn-%d", keyPrefix, mod)).
+						Style(
+							s.Width(32), s.Height(32), s.FontSize(15), s.Radius(9),
+							s.Dynamic(func() s.Attr {
+								if isOpen() && tabSig.Get() == mod {
+									return s.Of(
+										s.Background(pal.Surface),
+										s.BorderWidth(1), s.BorderColor(pal.Border),
+										s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: pal.ShadowSoft}),
+										s.TextColor(pal.Text),
+										s.Hover(s.Background(pal.Surface), s.TextColor(pal.Text)),
+									)
+								}
+								return s.Of(
+									s.Background(s.Transparent),
+									s.BorderWidth(0),
+									s.TextColor(pal.TextMuted),
+									s.Hover(s.Background(pal.SurfaceHover), s.TextColor(pal.Text)),
+								)
+							}),
+						).OnClick(func() {
+						onSelect(mod)
+					})
+					railTips.Attach(btn, label, botRailTooltipPlacement)
+
+					if mod == botInspHome && needsCount != nil {
+						ui.Show(func() bool { return needsCount() > 0 }, func() {
+							ui.Box().PassThrough(true).Style(
+								s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(7), s.Height(7),
+								s.Radius(components.RadiusPill), s.Background(pal.Warning),
+								components.StatusMorphTransition,
+							)
+						})
+					}
+					if mod == botInspDiff && hasDiff != nil {
+						ui.Show(hasDiff, func() {
+							ui.Box().PassThrough(true).Style(
+								s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(7), s.Height(7),
+								s.Radius(components.RadiusPill), s.Background(pal.Success),
+								components.StatusMorphTransition,
+							)
+						})
+					}
+				})
+			}
+
+			for _, mod := range botRailPrimaryModules {
+				renderBtn(mod)
+			}
+			ui.Box().Key(keyPrefix+"rail-sep").Style(
+				s.Width(20), s.Height(1), s.Margin(4, 0), s.Background(pal.Border), s.NoShrink(true),
+			)
+			renderBtn(botInspSecurity)
+		})
+	})
+}
+
+func (a *App) renderBotInspectorHeader(
+	pal components.Palette,
+	keyPrefix string,
+	tabSig *ui.Signal[int],
+	needsCount func() int,
+	onClose func(),
+) {
+	ui.Row().Key(keyPrefix+"insp-header").Style(
+		s.Width(s.Fill), s.Height(44), s.Padding(0, 10, 0, 14),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+	).Children(func() {
+		ui.DynamicOn(func() string {
+			mod := tabSig.Get()
+			needs := 0
+			if mod == botInspHome && needsCount != nil {
+				needs = needsCount()
+			}
+			return fmt.Sprintf("%s:%d:%d", a.sig.locale.Get(), mod, needs)
+		}, func(_ string) {
+			mod := tabSig.Peek()
+			icon, label := a.botInspModuleMeta(mod)
+			ui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(pal.TextSecondary), s.NoShrink(true))
+				ui.Text(label).Style(
+					s.FontSize(13), s.FontWeight(components.WeightMedium), s.TextColor(pal.Text),
+					s.SingleLine(true), s.MinWidth(0),
+				)
+				if mod == botInspHome && needsCount != nil {
+					if n := needsCount(); n > 0 {
+						components.Badge(pal.WarningBg, pal.Warning, strconv.Itoa(n))
+					}
 				}
 			})
-		}).Second().Gap(0).Reset(defaultBotPanelWidth).
-			Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 300}).
-			Key("bots-inspector-split").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
-	}, center)
+		})
+		ui.DynamicOn(a.sig.locale.Get, func(_ string) {
+			components.IconButton(pal, a.t("common.close"), icons.closeX, false).
+				Key(keyPrefix + "insp-close").
+				Tooltip(a.t("common.close")).
+				OnClick(onClose)
+		})
+	})
 }
 
 func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
@@ -61,35 +243,18 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(pal.Background), s.BorderWidth(0, 0, 0, 1), s.BorderColor(pal.BorderSubtle),
 	).Children(func() {
-		// 5-Tab Segmented Bar
-		ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(pal.BorderSubtle), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(func() string {
-				a.sig.botsRev.Get()
-				needsCount := 0
-				if cur := st.mgr.BotByID(botID); cur != nil {
-					needsCount = botNeedsCount(cur)
-				}
-				return fmt.Sprintf("%s:%d", a.sig.locale.Get(), needsCount)
-			}, func(_ string) {
-				needsCount := 0
-				if cur := st.mgr.BotByID(botID); cur != nil {
-					needsCount = botNeedsCount(cur)
-				}
-				homeLbl := a.t("bots.insp.home")
-				if needsCount > 0 {
-					homeLbl = fmt.Sprintf("%s %d", homeLbl, needsCount)
-				}
-				components.Segmented(pal, st.inspectorTab, true,
-					homeLbl,
-					a.t("bots.insp.connectors"),
-					a.t("bots.insp.memory"),
-					a.t("bots.insp.security"),
-					a.t("bots.insp.diff"),
-				)
-			})
+		a.renderBotInspectorHeader(pal, "bot-", st.inspectorTab, func() int {
+			a.sig.botsRev.Get()
+			if cur := st.mgr.BotByID(botID); cur != nil {
+				return botNeedsCount(cur)
+			}
+			return 0
+		}, func() {
+			st.inspectorOpen = false
+			a.markBots()
 		})
 
-		// Tab Body — keep the outer ScrollView stably mounted and TrackScroll-backed
+		// Module Body — keep the outer ScrollView stably mounted and TrackScroll-backed
 		// so botsRev refreshes preserve the user's reading position.
 		ui.ScrollView().Key("bot-insp-scroll-"+botID).TrackScroll(inspScroll).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
@@ -108,12 +273,18 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 							return
 						}
 						switch st.inspectorTab.Peek() {
+						case botInspGoals:
+							a.renderBotInspGoals(pal, cur)
+						case botInspAutomations:
+							a.renderBotInspAutomations(pal, cur)
 						case botInspConnectors:
 							a.renderBotInspConnectors(pal, cur)
-						case botInspSecurity:
-							a.renderBotInspSecurity(pal, cur)
 						case botInspDiff:
 							a.renderBotInspDiff(pal, cur)
+						case botInspActivity:
+							a.renderBotInspActivity(pal, cur)
+						case botInspSecurity:
+							a.renderBotInspSecurity(pal, cur)
 						default:
 							a.renderBotInspHome(pal, cur)
 						}
@@ -122,18 +293,13 @@ func (a *App) renderBotInspector(pal components.Palette, b *bots.Bot) {
 			})
 		})
 
-		// Footer
+		// Quiet Footer: active bot directory path (Simulate lives in the top bar and sidebar footer).
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true),
+			s.Width(s.Fill), s.Padding(7, 14), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.BorderSubtle),
+			s.Align(s.Center), s.Gap(8), s.NoShrink(true),
 		).Children(func() {
 			dir := st.mgr.Store().BotDir(b.Slug)
 			ui.Text(shortenLocalDisplayPath(dir, "")).Tooltip(dir).Style(s.Font(pal.EffectiveMonoFont()), s.FontSize(11), s.TextColor(pal.TextMuted), s.SingleLine(true), s.MinWidth(0))
-			ui.DynamicOn(a.sig.locale.Get, func(_ string) {
-				components.SecondaryButton(pal, a.t("bots.simulateShort"), nil).Key("insp-foot-sim").OnClick(func() {
-					a.openSimInboundModal()
-				})
-			})
 		})
 	})
 }
@@ -256,7 +422,11 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 			})
 		}
 	}
+}
 
+func (a *App) renderBotInspGoals(pal components.Palette, b *bots.Bot) {
+	st := a.ensureBotsState()
+	mgr := a.ensureBotsManager()
 	var draft *ui.Signal[string]
 	if st.viewKind == botViewChat {
 		draft = st.composerDraft
@@ -276,7 +446,10 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 			})
 		}()
 	})
+}
 
+func (a *App) renderBotInspAutomations(pal components.Palette, b *bots.Bot) {
+	mgr := a.ensureBotsManager()
 	// AUTOMATIONS (New + Edit + Switch + Run Now)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(a.tf("bots.insp.automations", map[string]any{"count": len(b.Automations)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
@@ -330,7 +503,9 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 			})
 		})
 	}
+}
 
+func (a *App) renderBotInspActivity(pal components.Palette, b *bots.Bot) {
 	// ACTIVITY LOG
 	ui.Text(a.tf("bots.insp.activity", map[string]any{"count": len(b.Activity)})).Style(s.FontSize(11), s.FontWeight(components.WeightMedium), s.TextColor(pal.TextMuted))
 	components.Card(pal).Style(s.Padding(6, 12)).Children(func() {
@@ -339,7 +514,7 @@ func (a *App) renderBotInspHome(pal components.Palette, b *bots.Bot) {
 				ui.Text(a.t("bots.insp.noActivity")).Style(s.FontSize(12), s.TextColor(pal.TextMuted))
 				return
 			}
-			maxRows := min(len(b.Activity), 6)
+			maxRows := min(len(b.Activity), 20)
 			for i := 0; i < maxRows; i++ {
 				act := b.Activity[i]
 				dot := pal.Success
