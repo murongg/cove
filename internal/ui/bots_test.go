@@ -91,25 +91,27 @@ func TestBotLiveRunnerStreamingAndSessionResume(t *testing.T) {
 
 func checkBotInspectorResize(t *testing.T, a *App, tt *ui.Tester, tab *ui.Signal[int], name string) {
 	t.Helper()
-	tab.Set(botInspConnectors)
-	tt.Advance(300 * time.Millisecond)
-	tabX := func() float32 {
-		t.Helper()
-		tab, ok := tt.Find(a.t("bots.insp.memory"))
-		if !ok {
-			t.Fatal("missing inspector tabs")
-		}
-		return tab.Center().X
+	if err := tt.Click(a.t("bots.insp.connectors")); err != nil {
+		t.Fatalf("open connectors drawer from right rail: %v", err)
 	}
-	initial := tabX()
+	tt.Advance(300 * time.Millisecond)
+	drawerX := func() float32 {
+		t.Helper()
+		hdr, ok := tt.Find(a.t("bots.insp.connectors"))
+		if !ok {
+			t.Fatal("missing inspector drawer header")
+		}
+		return hdr.X
+	}
+	initial := drawerX()
 	zoom := float32(a.EffectiveFontSize()) / components.BaseFontSize
-	start := ui.Point{X: 1320 - 420*zoom, Y: 240}
+	start := ui.Point{X: 1320 - (botInspectorRailWidth+defaultBotPanelWidth)*zoom, Y: 240}
 	left := ui.Point{X: start.X - 80, Y: start.Y}
 	tt.Drag(start, left)
 	tt.Frame()
-	wide := tabX()
+	wide := drawerX()
 	if wide >= initial-20 {
-		t.Fatalf("dragging left did not widen inspector: tab moved from %.1f to %.1f", initial, wide)
+		t.Fatalf("dragging left did not widen inspector: header moved from %.1f to %.1f", initial, wide)
 	}
 	if a.remoteWorkspace() == nil {
 		b := a.activeBot()
@@ -128,19 +130,19 @@ func checkBotInspectorResize(t *testing.T, a *App, tt *ui.Tester, tab *ui.Signal
 		}
 		tt.Frame()
 	}
-	if got := tabX(); got != wide {
+	if got := drawerX(); got != wide {
 		t.Fatalf("reopened inspector shifted from %.1f to %.1f", wide, got)
 	}
 	right := ui.Point{X: start.X + 40, Y: start.Y}
 	tt.Drag(left, right)
 	tt.Frame()
-	if got := tabX(); got <= initial {
-		t.Fatalf("dragging right did not narrow inspector: tab at %.1f", got)
+	if got := drawerX(); got <= initial {
+		t.Fatalf("dragging right did not narrow inspector: header at %.1f", got)
 	}
 	tt.ClickCount(right, 2)
 	tt.Frame()
-	if got := tabX(); got != initial {
-		t.Fatalf("double-click left tab at %.1f, want %.1f", got, initial)
+	if got := drawerX(); got != initial {
+		t.Fatalf("double-click left header at %.1f, want %.1f", got, initial)
 	}
 	tab.Set(botInspHome)
 	tt.Frame()
@@ -387,7 +389,11 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 			a.openBotChat(scout.ID, inRes.ChatID)
 			tt.Frame()
 
-			// Exercise New / Edit / Delete Automation modal in Inspector Home tab.
+			// Exercise New / Edit / Delete Automation modal in Inspector Automations drawer.
+			if err := tt.Click(a.t("bots.insp.automationsTab")); err != nil {
+				t.Fatalf("open Automations drawer from right rail: %v", err)
+			}
+			tt.Frame()
 			if err := tt.Click(a.t("bots.auto.newBtn")); err != nil {
 				t.Fatalf("click + New automation: %v", err)
 			}
@@ -413,13 +419,14 @@ func TestBotsPageFullFlowAndUnifiedInbox(t *testing.T) {
 				t.Fatalf("expected Morning PR Summary automation persisted on Scout")
 			}
 
-			// Exercise all 5 Inspector tabs without duplicate key panics, including native editor.DiffView in Diff tab.
+			// Exercise all 8 Inspector drawer modules without duplicate key panics, including native editor.DiffView in Diff module.
 			wkID := mgr.BotByID(scout.ID).Workers[0].ID
 			a.bots.diffWorkerID = wkID
 			a.bots.diffFiles = []*DiffFile{
 				newDiffFile("cookie.go", "internal/auth/cookie.go", "M", "package auth\n\nconst SameSite = \"Strict\"\n", "package auth\n\nconst SameSite = \"Lax\"\n"),
 			}
-			for _, tabIdx := range []int{botInspConnectors, botInspMemory, botInspSecurity, botInspDiff, botInspHome} {
+			a.bots.inspectorOpen = true
+			for _, tabIdx := range []int{botInspGoals, botInspAutomations, botInspConnectors, botInspMemory, botInspActivity, botInspSecurity, botInspDiff, botInspHome} {
 				a.bots.inspectorTab.Set(tabIdx)
 				tt.Frame()
 				if tabIdx == botInspDiff {
@@ -2161,6 +2168,7 @@ func TestBotEditors(t *testing.T) {
 			}
 			a.openBotChat(b.ID, "")
 			st := a.bots
+			st.inspectorOpen = true
 			st.inspectorTab.Set(botInspMemory)
 			tt.Frame()
 			shot := func(name string) {
@@ -2319,6 +2327,7 @@ func TestBotGoalsHome(t *testing.T) {
 				}
 				tt.Frame()
 			}
+			click("bots.goals.title")
 			click("bots.goals.new")
 			a.bots.goals.draft.Set("Track releases of the mock toolkit")
 			tt.Frame()
@@ -2727,6 +2736,7 @@ func TestBlockedSenderApproval(t *testing.T) {
 			a.resident = &residentDesktop{}
 			a.applyResidentStatus(remote.SyncStatus{ConnectorStatus: map[string]string{b.ID + ":feishu": "missingSecret"}})
 			defer func() { a.resident = nil }()
+			a.bots.inspectorOpen = true
 			a.bots.inspectorTab.Set(botInspConnectors)
 			tt.Advance(300 * time.Millisecond)
 			if dir := os.Getenv("COVE_SCREENSHOT_DIR"); dir != "" {

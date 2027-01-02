@@ -148,7 +148,9 @@ func TestDesktopConnectorEditPreservesMetadataAndSurfacesErrors(t *testing.T) {
 	// (using a directory blocker so persistence fails on both POSIX and Windows NTFS).
 	sec.setErr = nil
 	st.connectorOpen.Set(false)
+	st.inspectorOpen = true
 	st.inspectorTab.Set(botInspConnectors)
+	a.markBots()
 	tt.Frame()
 	connectorsJSON := filepath.Join(mgr.Store().BotDir(b.Slug), "connectors.json")
 	origConnectorsJSON, err := os.ReadFile(connectorsJSON)

@@ -45,6 +45,7 @@ func TestPanelSizesRestoreAcrossRestarts(t *testing.T) {
 			}
 			a.InitBotsManager(mgr)
 			a.openBotChat(bot.ID, "")
+			a.toggleBotInspectorModule(botInspHome)
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

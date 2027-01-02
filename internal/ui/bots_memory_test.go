@@ -25,6 +25,7 @@ func TestBotHeartbeatRefresh(t *testing.T) {
 	}
 	a.openBotChat(b.ID, "")
 	st := a.bots
+	st.inspectorOpen = true
 	st.inspectorTab.Set(botInspMemory)
 	tt.Frame()
 	if err := mgr.UpdateHeartbeat(b.ID, "Mock update"); err != nil {
@@ -105,6 +106,7 @@ func TestBotMemoryInspector(t *testing.T) {
 			}
 			last := b.Memories[127].Fact
 			a.openBotChat(b.ID, "")
+			a.bots.inspectorOpen = true
 			a.bots.inspectorTab.Set(botInspMemory)
 			a.bots.memoryFileTab.Set(botMemMemory)
 			tt.Frame()
@@ -220,6 +222,7 @@ func TestBotMemoryAddRetry(t *testing.T) {
 	}
 	b.Memories = nil
 	a.openBotChat(b.ID, "")
+	a.bots.inspectorOpen = true
 	a.bots.inspectorTab.Set(botInspMemory)
 	a.bots.memoryFileTab.Set(botMemMemory)
 	tt.Frame()

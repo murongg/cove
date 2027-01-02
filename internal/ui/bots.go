@@ -36,10 +36,13 @@ const (
 
 const (
 	botInspHome = iota
-	botInspConnectors
+	botInspGoals
 	botInspMemory
-	botInspSecurity
+	botInspAutomations
+	botInspConnectors
 	botInspDiff
+	botInspActivity
+	botInspSecurity
 )
 
 const (
@@ -272,7 +275,7 @@ func (a *App) ensureBotsState() *botsUIState {
 			questions:             make(map[string]*botQuestions),
 			queues:                make(map[string][]QueuedMessage),
 			editorOpen:            ui.NewSignal(false),
-			inspectorOpen:         true,
+			inspectorOpen:         false,
 			collapsed:             ui.NewSignal(false),
 			searchQuery:           ui.NewSignal(""),
 			filterSeg:             ui.NewSignal(0),
@@ -854,6 +857,17 @@ func (a *App) toggleBotsInspector() {
 	a.markBots()
 }
 
+func (a *App) toggleBotInspectorModule(mod int) {
+	st := a.ensureBotsState()
+	if st.inspectorOpen && st.inspectorTab.Peek() == mod {
+		st.inspectorOpen = false
+	} else {
+		st.inspectorTab.Set(mod)
+		st.inspectorOpen = true
+	}
+	a.markBots()
+}
+
 func (a *App) closeBotsTransientMenus() bool {
 	if a.bots == nil {
 		return false
@@ -1212,12 +1226,6 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					}
 				}, func(k botsHeaderActionsKey) {
 					if k.show {
-						components.GhostButton(pal, a.t("bots.addConnector"), icons.plus, pal.TextSecondary, false).Key("bots-hdr-conn").OnClick(func() {
-							a.openAddConnectorModal()
-						})
-						components.GhostButton(pal, a.t("bots.simulateInbound"), nil, pal.TextSecondary, false).Key("bots-hdr-sim").OnClick(func() {
-							a.openSimInboundModal()
-						})
 						components.IconButton(pal, a.t("bots.toggleInspector"), icons.panelRight, k.inspectorOpen).Key("bots-hdr-inspector").Tooltip(a.t("bots.toggleInspector")).OnClick(func() {
 							a.toggleBotsInspector()
 						})
@@ -1237,12 +1245,39 @@ func (a *App) renderBotsPage(pal components.Palette) {
 					})
 				}, func() *bots.Bot {
 					a.sig.botsRev.Get()
-					if st.viewKind == botViewGroup || !st.inspectorOpen {
+					if st.viewKind == botViewGroup {
 						return nil
 					}
 					return a.activeBot()
+				}, func() bool {
+					a.sig.botsRev.Get()
+					return st.inspectorOpen
 				}, func(b *bots.Bot) {
 					a.renderBotInspector(pal, b)
+				}, func(botID string) {
+					a.renderBotInspectorRail(pal, "bot-", st.inspectorTab,
+						func() bool {
+							a.sig.botsRev.Get()
+							return st.inspectorOpen
+						},
+						func() int {
+							a.sig.botsRev.Get()
+							if cur := st.mgr.BotByID(botID); cur != nil {
+								return botNeedsCount(cur)
+							}
+							return 0
+						},
+						func() bool {
+							a.sig.botsRev.Get()
+							if cur := st.mgr.BotByID(botID); cur != nil {
+								return len(cur.Workers) > 0
+							}
+							return false
+						},
+						func(mod int) {
+							a.toggleBotInspectorModule(mod)
+						},
+					)
 				})
 			})
 		})
